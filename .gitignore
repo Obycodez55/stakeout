@@ -1,0 +1,36 @@
+# Environment and secrets
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# Node
+node_modules/
+.next/
+.output/
+.wxt/
+dist/
+build/
+*.tsbuildinfo
+
+# Media and recordings (large files stay out of git)
+replays/**/media/
+*.wav
+*.mp3
+*.mp4
+*.m4a
+*.opus
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json

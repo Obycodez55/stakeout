@@ -1,0 +1,429 @@
+# Stakeout — Design Doc
+
+> **Status:** Draft v1 · **Date:** 2026-12-06 · **Scope:** v1 (first public iteration)
+>
+> *Stakeout: we stake out the stream for you.* "The system" below means Stakeout.
+
+---
+
+## 1. Summary
+
+**Paste a live link. Walk away. We'll watch it for you.**
+
+The system takes a link to a live stream (YouTube, Twitch, any HLS stream, and, through the browser extension, almost any site), watches it in real time, and turns it into a **structured, searchable timeline of moments**. Users get:
+
+- alerts when things they care about happen (plain-English triggers),
+- "Should I tune in?" alerts when the stream gets exciting,
+- catch-ups ("What did I miss?"), answers to questions about the stream, and a recap at the end.
+
+Every alert and moment links back to the exact second in the stream.
+
+The core idea: **the timeline is the product.** Alerts, summaries, Q&A and recaps are all different ways of reading it.
+
+---
+
+## 2. Problem and users
+
+**Users:** everyday viewers. Fans of creators, music, events, launches, podcasts, conferences: anyone who wants to follow a long live stream without sitting through all of it.
+
+**Problem:** live streams are long, and the moments people care about are short and unpredictable. Today you either:
+- watch the whole thing,
+- miss the moment and find out later from social media, or
+- rely on platform catch-up features that only work while you're actively watching, inside that one platform.
+
+**What exists (as of Dec 2026):**
+
+| Product | What it does | Gap |
+|---|---|---|
+| YouTube "Ask" on live streams, AI chat summary | Answers questions based on where you are in the stream | You must be watching; YouTube only |
+| Twitch AI recaps (announced at TwitchCon 2026) | Text recap of earlier parts of a broadcast | Catch-up only, no alerts; Twitch only |
+| TL;DR, Reka, other clipping tools | Real-time highlight clipping | Built for streamers, not viewers |
+| "Live Notification"-type apps | Tell you when a stream starts | Nothing about what happens during it |
+
+**The gap we fill:** watches *while you're away*, *across platforms*, on *your own terms*, and links you back to the exact moment.
+
+---
+
+## 3. Goals and non-goals (v1)
+
+### Goals
+1. Accept YouTube Live, Twitch and raw HLS links (server capture), and any site through the browser extension.
+2. Produce a live moments timeline with timestamps that deep-link into the stream.
+3. Plain-English triggers with high accuracy, plus automatic key-moment alerts.
+4. A hype meter and "Should I tune in?" alerts.
+5. "What did I miss?" for any time range, ask-anything Q&A, and a post-stream recap.
+6. Delivery through a live companion web app (PWA), web push and Telegram.
+7. End-to-end latency under ~20 seconds (p90) from moment to alert.
+8. Each stream processed once, shared by all its followers.
+9. A replay harness that measures trigger accuracy and latency on recorded streams.
+
+### Non-goals (v1)
+- Native mobile apps (the PWA covers v1).
+- WhatsApp delivery (per-message cost and template approval; later).
+- External data feeds (sports scores, etc.). Those become **templates** later, not part of the core.
+- Social features, monetization, public API.
+- Video clip generation and redistribution (copyright risk; we deep-link instead).
+
+---
+
+## 4. Architecture overview
+
+```
+                ┌──────────────── Capture (pluggable) ────────────────┐
+ link ─────────►│ ServerCapture   ExtensionCapture   FileReplayCapture │
+                └───────────────────────┬─────────────────────────────┘
+                                        │ MediaSegment (audio ~5s + frames)
+ YouTube/Twitch official chat ──► ChatSource ─────────┐
+                                        ▼             ▼
+                              ┌──────── Perception ────────┐
+                              │ Speech (STT + speakers)     │
+                              │ Vision (frames → text)      │
+                              │ Chat stats (rate, emotes)   │
+                              │ Audio energy                │
+                              └─────────────┬───────────────┘
+                                            ▼
+                              ┌──────── Understanding ─────┐
+                              │ Moments timeline            │
+                              │ Layered memory (min→seg→all)│
+                              │ Hype meter                  │
+                              └─────────────┬───────────────┘
+                                            ▼
+                              ┌──────── Trigger engine ────┐
+                              │ cheap filters → Haiku → Sonnet│
+                              │ dedupe, cooldowns, confidence │
+                              └─────────────┬───────────────┘
+                                            ▼
+                      Delivery: companion web app (SSE) · web push · Telegram
+```
+
+All stages communicate over **Redis Streams**, keyed by `stream_id`. Each stage is an independent worker that can be scaled or restarted on its own.
+
+---
+
+## 5. Capture layer
+
+### 5.1 The contract
+
+Every capture source emits the same thing:
+
+```
+MediaSegment {
+  stream_id     // canonical ID: "yt:<videoId>", "twitch:<channel>/<broadcastId>", "hls:<hash>"
+  source        // "server" | "extension" | "file"
+  capture_id    // which capture session produced it
+  seq           // monotonically increasing per capture session
+  stream_time   // seconds from stream start (for deep links)
+  wall_time     // capture time (UTC)
+  audio         // ~5s, 16 kHz mono PCM / Opus
+  frames[]      // 0..n JPEG keyframes (scheduled every ~20–30s, plus scene changes)
+}
+```
+
+Downstream stages never know which source produced a segment. Contracts live in `packages/contracts` as JSON Schema, with Python (Pydantic) and TypeScript types generated from them.
+
+### 5.2 Sources
+
+**ServerCapture**
+- One worker per active stream: `yt-dlp` (YouTube) or `streamlink` (Twitch, HLS) → `ffmpeg` → segments.
+- Shared by every user following that stream.
+- **Per-platform kill switch** in config (`capture.server.youtube.enabled = false`), so a risky platform can be turned off instantly without a release.
+
+**ExtensionCapture** (Chrome first, Manifest V3)
+- The user clicks "Watch this for me" on a stream tab.
+- `chrome.tabCapture` plus an offscreen document captures the tab's audio and video. Audio is re-routed so the user still hears playback. Audio is encoded to Opus and frames are sampled at a low rate.
+- A content script reads the canonical stream URL and player position (for `stream_time`).
+- Segments go to the backend over an authenticated WebSocket.
+- A clear "being watched" indicator; only the chosen tab is ever captured.
+
+**FileReplayCapture**
+- Replays a recorded stream (audio, frames and chat log) in real time or faster.
+- Powers the replay harness and local development.
+
+### 5.3 Arbitration (several sources, one stream)
+
+- A link resolves to one `stream_id`, so all users share one timeline.
+- **One primary source per stream.** Server capture is preferred when it's enabled and healthy; extensions on the same stream send heartbeats only.
+- **Failover:** if the primary stops sending segments for N seconds, the healthiest standby is promoted to primary. Coverage gaps are marked on the timeline.
+- **Timestamps** always use `stream_time`, so deep links are right regardless of source.
+- **Trust:** extension uploads need an authenticated user, are rate-limited, and are checked for consistency against stream metadata and chat activity. Suspicious sources are demoted.
+
+### 5.4 Chat (separate from capture)
+
+- **YouTube:** official Live Chat API (`liveChatMessages.streamList`, server streaming).
+- **Twitch:** official chat over IRC/EventSub.
+- Always runs server-side, in both capture modes. Produces per-window stats (messages per second, top emotes, keyword bursts) and a sample of messages.
+
+---
+
+## 6. Perception
+
+| Signal | How | Output |
+|---|---|---|
+| Speech | `stt` role in the model layer (§11.1): local `mlx-whisper`/`faster-whisper` in dev; hosted (Groq Whisper, Deepgram, OpenAI) as adapters | Timestamped transcript chunks with speaker labels |
+| Vision | `vision` role in the model layer: a fast multimodal model on sampled frames | On-screen text, scene description, who/what is on screen |
+| Scene change | ffmpeg scene detection / frame diff | Extra frames at visual changes |
+| Audio energy | RMS/loudness over each segment | Energy curve (crowd noise, music, shouting) |
+| Chat | Chat stats from §5.4 | Rate, emotes, bursts, sample messages |
+
+Every perception output is stored with `stream_id` and `stream_time`.
+
+---
+
+## 7. Understanding
+
+### 7.1 Moments timeline
+Every ~10–20 seconds, a **fuser** merges recent perception outputs into candidate moments:
+
+```
+Moment {
+  id, stream_id, stream_time_start, stream_time_end,
+  kind        // "statement" | "announcement" | "appearance" | "reaction" | "scene" | ...
+  title       // "Announced the release date: March 3"
+  detail
+  evidence[]  // transcript quotes, frame refs, chat stats
+  confidence  // 0..1
+  hype        // hype score at that time
+}
+```
+
+### 7.2 Layered memory
+- **Minute notes** (fast tier): a short summary of each minute.
+- **Segment summaries** (strong tier): every ~10 minutes, built from the minute notes.
+- **Stream summary** (strong tier): rolling, built from the segment summaries.
+
+"What did I miss?" for any range picks the right layer, so it answers in about a second instead of re-reading hours of transcript.
+
+### 7.3 Hype meter
+A 0–100 score per ~10-second window, combining (with weights tuned on replays):
+- chat rate relative to the stream's own baseline,
+- emote and keyword bursts,
+- audio energy relative to baseline,
+- speech intensity (exclamations, pace),
+- moment density.
+
+A sharp rise above baseline triggers "Should I tune in?" (with cooldowns).
+
+---
+
+## 8. Trigger engine
+
+### 8.1 Trigger types
+- **Plain-English** user triggers: "tell me when they reveal the price".
+- **Automatic** key moments: high-confidence, high-hype moments, for users who set nothing.
+- **Hype** triggers: "Should I tune in?"
+- **Lifecycle:** stream started, stream ended (with recap).
+
+### 8.2 Compilation
+When a user creates a trigger, a strong-tier call compiles it into:
+- keywords/synonyms and patterns for cheap prefiltering (transcript, on-screen text, chat),
+- a precise yes/no question for the verifier,
+- the trigger's type (one-shot or repeating) and a cooldown.
+
+### 8.3 Evaluation cascade (per new moment / transcript window)
+1. **Prefilter** (no model): keyword/pattern match and hype threshold. Most windows stop here.
+2. **Fast-tier verifier:** "Does this evidence satisfy the trigger? Answer yes/no/unsure with a confidence and a one-line reason."
+3. **Strong-tier confirmation** only when the result is unsure or close to the threshold.
+4. **Dedupe and cooldowns:** one event fires one alert; repeating triggers respect a cooldown.
+
+### 8.4 Alert payload
+Title, one-line context, a quote or on-screen text as evidence, stream time, a deep link (e.g. YouTube `?t=` / DVR position), and 👍/👎 buttons for feedback.
+
+---
+
+## 9. Delivery and the companion app
+
+- **Companion web app (Next.js PWA):** live timeline (via SSE), hype graph over the whole stream, moment cards with deep links, "What did I miss?" slider, ask-anything box with timestamped answers, trigger management, and a recap page after the stream.
+- **Web push** (VAPID) for alerts.
+- **Telegram bot:** connect your account, follow streams, receive alerts, 👍/👎 feedback, `/missed 20m` catch-ups.
+- **Feedback** from every channel feeds the evaluation dataset.
+
+---
+
+## 10. Data model (Postgres)
+
+| Table | Purpose |
+|---|---|
+| `users` | Accounts, linked Telegram chat, push subscriptions |
+| `streams` | Canonical `stream_id`, platform, URL, title, status (scheduled/live/ended) |
+| `capture_sessions` | Source type, owner (for extension), health, primary/standby |
+| `segments` | Segment metadata (audio and frames live in object storage) |
+| `transcript_chunks` | Text, speaker, `stream_time`, embedding (pgvector) |
+| `frame_notes` | Vision output per frame |
+| `chat_windows` | Chat stats per window |
+| `moments` | The timeline (§7.1), with embedding |
+| `summaries` | Layered memory: level (minute/segment/stream), range, text |
+| `hype_points` | Hype score time series |
+| `follows` | User ↔ stream |
+| `triggers` | User triggers + compiled form |
+| `alerts` | Fired alerts, delivery status per channel, latency |
+| `feedback` | 👍/👎 on alerts and moments |
+
+Media (audio chunks, frames) goes to S3-compatible object storage with short retention (e.g. 7 days), except replay recordings, which are kept for testing.
+
+---
+
+## 11. Tech stack
+
+| Area | Choice | Why |
+|---|---|---|
+| Pipeline and API | **Python 3.12**, **FastAPI**, `asyncio` workers | Best ecosystem for media, STT and the Anthropic SDK |
+| Python tooling | **uv**, Ruff, mypy, pytest | Fast, modern, simple |
+| Web app | **Next.js** (App Router) + **TypeScript**, Tailwind, shadcn/ui, Framer Motion | Polished UI fast; PWA support |
+| Charts | uPlot or visx | Smooth live hype graph |
+| Browser extension | **WXT** (Manifest V3) + TypeScript | Modern extension framework with hot reload |
+| JS tooling | **pnpm** workspaces | Monorepo for web, extension, generated types |
+| Contracts | JSON Schema → Pydantic + TS types | One source of truth across languages |
+| Bus and cache | **Redis Streams** | Simple, fast, also gives pub/sub for live updates |
+| Database | **Postgres 16 + pgvector**, SQLAlchemy 2, Alembic | Relational data and semantic search in one place |
+| Object storage | MinIO locally, **Cloudflare R2** in production | S3-compatible, no egress fees |
+| Media | ffmpeg, yt-dlp, streamlink | Standard tools for capture and segmentation |
+| Speech-to-text | **mlx-whisper** (Apple Silicon) / faster-whisper locally; Groq Whisper, Deepgram and OpenAI as hosted adapters | Free during development; pluggable for scale |
+| AI models | **Provider-agnostic model layer** (§11.1): Anthropic, OpenAI, Groq, Google and local models behind one interface; each job picks its model by replay evals | No lock-in; best price/quality per job |
+| Live updates | SSE (web app), authenticated WebSocket (extension ingest) | Simple and reliable |
+| Notifications | Telegram Bot API (aiogram), Web Push (pywebpush) | Free, instant |
+| Auth | Auth.js in the web app (Google sign-in + magic link); JWTs verified by the API | Minimal custom auth code |
+| Local environment | Docker Compose (Postgres, Redis, MinIO) | One command to run everything |
+| Hosting (v1) | One VPS (e.g. Hetzner) running Docker Compose; Cloudflare for DNS and R2; web app on Vercel or the same VPS | Low cost (~$5–20/mo) |
+| Observability | Sentry (errors), structured logs, latency metrics per stage | Find and fix problems fast |
+| CI | GitHub Actions: lint, type-check, tests, replay regression suite | Every change checked against replays |
+
+### 11.1 Model layer (provider-agnostic)
+
+Code never calls a provider directly. It asks for a **role**, and config maps each role to a provider and model, with fallbacks:
+
+| Role | Job | Needs | Starting candidates |
+|---|---|---|---|
+| `verifier` | Trigger yes/no checks, minute notes | Very fast, cheap, structured output | Claude Haiku 5.5, Groq-hosted open models, small OpenAI models |
+| `vision` | Read frames | Image input, cheap | Claude Haiku 5.5, Gemini Flash-class, small OpenAI models |
+| `compiler` | Turn plain-English triggers into rules | Strong reasoning, structured output | Claude Sonnet 5.5, OpenAI and Gemini equivalents |
+| `summarizer` | Segment/stream summaries, recaps | Strong writing, long context | Claude Sonnet 5.5, OpenAI and Gemini equivalents |
+| `qa` | Ask-anything answers with timestamps | Strong reasoning, long context, citations | Claude Sonnet 5.5, OpenAI and Gemini equivalents |
+| `stt` | Speech-to-text | Low latency, accuracy | Local Whisper, Groq Whisper, Deepgram, OpenAI transcription |
+| `embed` | Embeddings for search | Cheap, good retrieval | OpenAI / Voyage / local embedding models |
+
+Design rules:
+- **One small internal interface** (`generate`, `generate_structured`, `see`, `transcribe`, `embed`) with one adapter per provider: Anthropic, OpenAI, Groq, Google, Ollama/MLX (local). Each adapter uses that provider's official SDK.
+- **Config per role**, e.g. `verifier: [groq:<model>, anthropic:claude-haiku-5-5]`: the first is primary, the rest are fallbacks on errors, rate limits or timeouts.
+- **Evals decide, not opinions:** the replay harness (§14) runs every role against candidate models and reports accuracy, latency and cost, so switching a model is a config change backed by numbers.
+- **Per-call logging:** provider, model, tokens, cost, latency, outcome. This makes the cost per stream-hour real, not estimated.
+- **Local mode:** every role can run on local models (Ollama/MLX), so development can cost $0.
+
+### 11.2 Why Python and not Go (for now)
+
+Go was considered for the capture workers and the extension ingest gateway, where many concurrent connections and long-lived processes are its strength. For v1, everything stays in Python because:
+- ffmpeg, yt-dlp and streamlink do the heavy media work, so Go's speed gains would be small;
+- one backend language is much faster for a solo builder;
+- the STT, model SDKs and evaluation tooling are strongest in Python.
+
+The capture and ingest services only talk through the contracts in `packages/contracts`, so either can be rewritten in Go later without touching the rest. The trigger to do it: the ingest gateway struggling with concurrent extension WebSockets, or capture workers using too much memory per stream.
+
+---
+
+## 12. Repository layout
+
+```
+<repo>/
+├── apps/
+│   ├── web/                # Next.js companion app (PWA)
+│   └── extension/          # WXT browser extension
+├── services/
+│   ├── api/                # FastAPI: REST, SSE, extension WebSocket ingest
+│   └── workers/
+│       ├── capture/        # server capture, arbitration
+│       ├── perception/     # STT, vision, chat, audio energy
+│       ├── understanding/  # fuser, memory, hype meter
+│       ├── triggers/       # compiler, cascade, dedupe
+│       └── delivery/       # Telegram, web push
+├── packages/
+│   └── contracts/          # JSON Schemas + generated Python/TS types
+├── replays/                # recorded streams + labeled expectations
+├── infra/                  # docker-compose, deploy scripts
+├── docs/
+│   ├── DESIGN.md
+│   └── adr/                # architecture decision records
+└── README.md
+```
+
+---
+
+## 13. Budgets
+
+### 13.1 Latency (p90 target: under ~20s from moment to alert)
+
+| Stage | Budget |
+|---|---|
+| Capture + segmenting | ~5s (segment length) |
+| STT | ~2–4s |
+| Fuser + prefilter | ~1s |
+| Haiku verifier | ~1–2s |
+| Sonnet confirmation (only some alerts) | ~3–5s |
+| Delivery | ~1s |
+
+### 13.2 Cost per stream-hour (estimates, shared by all followers)
+
+| Item | Estimate |
+|---|---|
+| Fast tier (e.g. Haiku 5.5 or Groq): verifiers, minute notes, vision frames | ~$0.05–0.10 |
+| Strong tier (e.g. Sonnet 5.5): compilation, summaries, Q&A, recaps | ~$0.20–0.40 |
+| STT | $0 self-hosted / ~$0.45 hosted |
+| **Total** | **~$0.30–1.00** |
+
+Free tier: a cap of a few stream-hours per user per week for streams nobody else is following.
+
+**Monthly cash while building:** ~$20–50 (VPS, LLM usage during testing, domain).
+
+---
+
+## 14. Testing and evaluation
+
+- **Replay harness:** recorded streams (audio, frames, chat log) with labeled expectations ("price revealed at 00:41:12", "guest appears at 01:03:40").
+- **Metrics per run:** trigger precision and recall, timing error, false-alert rate, end-to-end latency, cost per stream-hour.
+- **Regression suite in CI:** a short replay set runs on every pull request; a full set runs nightly.
+- **Live feedback loop:** 👍/👎 from users flows into new labeled cases.
+- **Unit and integration tests:** pytest (services), Vitest and Playwright (web app, extension).
+
+---
+
+## 15. Security, privacy and legal
+
+- **Server capture** of YouTube and Twitch is against those platforms' terms. Acceptable for a private beta; for public launch, rely on per-platform kill switches, extension capture, and creator opt-in partnerships.
+- **Extension capture** only processes the tab the user chose, with a visible indicator, and only while they keep it on.
+- **No redistribution of stream media:** we store short-lived audio/frames for processing and show text, timestamps and deep links, not clips.
+- **Data retention:** raw media ~7 days; transcripts and moments for the stream's lifetime plus a set period; users can delete their data.
+- **Auth:** all extension uploads and API calls authenticated; rate limits per user and per stream.
+- **Secrets** in environment variables / a secret manager; never in the repo.
+
+---
+
+## 16. Build plan (v1, ~10–12 weeks full-time)
+
+| # | Milestone | Done when |
+|---|---|---|
+| 1 | Core: contracts, FileReplayCapture, Redis bus, Postgres, MinIO, Compose | A recorded stream flows through as segments |
+| 2 | ServerCapture (YouTube/Twitch/HLS), STT, moments timeline | A real live stream produces a timeline |
+| 3 | Chat sources + hype meter | Hype graph tracks real moments on replays |
+| 4 | Trigger compiler + cascade + Telegram/web push | A plain-English trigger fires correctly on replays |
+| 5 | Companion web app | Live timeline, hype graph, deep links working |
+| 6 | Browser extension + arbitration + failover | Stream continues seamlessly when server capture is switched off |
+| 7 | Vision, "What did I miss?", Q&A, recap, polish | Full v1 experience; beta with real users |
+
+---
+
+## 17. After v1
+
+- Native mobile app (Expo).
+- More capture adapters (Kick, X live, Facebook) and extension support for Firefox/Safari.
+- WhatsApp delivery and group-chat alerts.
+- **Event templates** with optional external data: sports (live-score feeds, fantasy), music, launches, debates.
+- Shareable moment cards, voice-note recaps, alert tone modes.
+- Creator partnerships (opt-in, official access), premium tier.
+
+---
+
+## 18. Open questions
+
+1. Product name and domain.
+2. Hosted STT provider for production (Deepgram vs. alternatives) once self-hosting stops scaling.
+3. Free-tier limits and what premium unlocks.
+4. Data retention periods.
+5. Which creators/communities to recruit for the beta.
