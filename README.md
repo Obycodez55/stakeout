@@ -55,7 +55,9 @@ Requirements: Docker, Python 3.12 + [uv](https://docs.astral.sh/uv/), Node 22 + 
 brew install just mprocs ffmpeg gitleaks
 ```
 
-Every command runs through `just` (the `justfile` lands with the repo tooling); `just dev` will start the whole stack.
+Every command runs through `just`: `just lint`, `just fmt`, `just typecheck`, `just test`, `just test-unit`. Install the Python workspace with `uv sync`. `just dev` will start the whole stack.
+
+Optional: run Ruff and a gitleaks scan on every commit with [pre-commit](https://pre-commit.com/) (`uv tool install pre-commit && pre-commit install`).
 
 Start the local infrastructure (Postgres + pgvector, Redis, MinIO):
 

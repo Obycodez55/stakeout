@@ -1,0 +1,60 @@
+[project]
+name = "stakeout"
+version = "0.0.0"
+requires-python = ">=3.12"
+
+[tool.uv]
+package = false
+
+[tool.uv.workspace]
+members = ["services/shared", "packages/testing"]
+
+[dependency-groups]
+dev = [
+    "mypy>=1.13",
+    "pydantic>=2.9",
+    "pytest>=8.3",
+    "import-linter>=2.1",
+    "pytest-asyncio>=0.24",
+    "ruff>=0.8",
+    "stakeout-shared",
+    "stakeout-testing",
+]
+
+[tool.uv.sources]
+stakeout-shared = { workspace = true }
+stakeout-testing = { workspace = true }
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["services/*/src", "services/workers/*/src", "packages/*/src", "packages/contracts/python/src"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "ASYNC", "RUF"]
+
+[tool.mypy]
+strict = true
+files = ["services", "packages"]
+explicit_package_bases = true
+mypy_path = ["services/shared/src", "packages/testing/src"]
+plugins = ["pydantic.mypy"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["services", "packages"]
+markers = ["integration: needs real Postgres, Redis or MinIO (Testcontainers)"]
+
+[tool.importlinter]
+root_packages = ["stakeout_shared", "stakeout_testing"]
+
+# Independence contract: lands with the first service package, listing every service package.
+# Each later service only adds its module name to the root_packages above and to this contract.
+
+[[tool.importlinter.contracts]]
+name = "stakeout_shared imports no service package"
+type = "forbidden"
+source_modules = ["stakeout_shared"]
+# Add each service package here as it lands.
+forbidden_modules = []

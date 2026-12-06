@@ -46,8 +46,8 @@ Backlog → Todo → In Progress → In Review → Done. Closing as "not planned
 ## From issue to merged code
 
 1. Assign the issue to yourself and move it to **In Progress**.
-2. Create the branch from the issue, cut from the milestone's feature branch (`gh issue develop 123 --base m1-foundations --checkout`), so its name starts with the issue number: `123-redis-streams-bus`.
-3. Open a PR into the feature branch with `Fixes #123` in the description. (GitHub closes issues automatically only for PRs into `main`, so close the sub-issue when its PR merges.)
+2. A slice that runs alone is built directly on the milestone's feature branch, in the main checkout. Slices running in parallel each get a branch cut from the feature branch (`gh issue develop 123 --base m1-foundations --checkout`), named with the issue number (`123-redis-streams-bus`), in its own git worktree.
+3. A parallel slice opens a PR into the feature branch with `Fixes #123` in the description. GitHub closes issues automatically only for PRs into `main`, so close each sub-issue by hand once it's on the feature branch and CI is green.
 4. CI must pass. The required check is `ci` (see [CONVENTIONS.md](CONVENTIONS.md#ci)).
 5. Review:
    - The repo owner can merge their own PR once CI passes.
@@ -60,7 +60,8 @@ Keep each slice PR to one sub-issue, reviewed and merged into the feature branch
 ### Branching: a feature branch per milestone
 
 - `main` is the only permanent branch and changes only through PRs that pass CI. No environment branches.
-- Each milestone gets one feature branch cut from `main`, named after it (`m1-foundations`). Every slice of that milestone branches from it and merges back into it through its own PR.
+- Each milestone gets one feature branch cut from `main`, named after it (`m1-foundations`). A slice that runs alone is committed straight onto it; parallel slices branch from it and merge back through their own PRs.
+- The milestone's PR into `main` is opened as a draft as soon as the feature branch has its first commit, so every push to the feature branch runs CI. It's marked ready once the milestone is done.
 - When every slice is in and the milestone is audited, tidied and tested end to end, one PR takes the feature branch to `main`, with `Fixes #…` for the milestone's feature issues. Merge `main` into the feature branch to keep it current; never rebase it.
 
 ---
@@ -78,7 +79,7 @@ Keep each slice PR to one sub-issue, reviewed and merged into the feature branch
    A choice with real alternatives that outlives the feature also becomes an ADR.
 3. **Record the outcome** in the docs on the feature branch (reviewed before commit), then create the sub-issues, each with its own done-when check, one area label and the decisions it must follow.
 4. **Slice vertically.** Each sub-issue is a whole working flow that can be reviewed alone, not a horizontal layer ("all the tables, then all the workers").
-5. **Build each slice in its own Claude Code session** (Sonnet), test-first (`tdd`). Slices that don't depend on each other run at the same time, each in its own git worktree; dependent slices wait for what they need to merge.
+5. **Build each slice in its own Claude Code session** (Sonnet), test-first (`tdd`). Slices that don't depend on each other run at the same time, each in its own git worktree; dependent slices wait for what they need to merge. A slice running alone works in the main checkout on the feature branch.
 6. **Review each slice in the milestone's main session** when it's done. Read the diff, not the session's summary. Merge it into the feature branch only once it passes review and its done-when check.
 7. **Stop on an architectural smell** (`codebase-design`, `domain-modeling`). Name what's overloaded and why it'll get worse, weigh real alternatives, record the decision as an ADR, and fold the refactor into the work in flight.
 8. **Audit the whole milestone with fresh eyes** (`code-review`) once every slice is in. Verify every finding yourself before acting on it, and fix critical findings first, with a test for the gap.

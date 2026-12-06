@@ -21,7 +21,7 @@ Rules every part of the codebase follows without re-deciding them each time. The
 - Pre-commit hook: format and lint staged files, then a gitleaks scan of staged changes (skipped if gitleaks isn't installed; CI scans everything anyway).
 - Generated code (contract types) is committed and checked for drift in CI.
 - **Python workspace:** one uv workspace at the root; the root `pyproject.toml` holds only the workspace and shared tool config (Ruff, mypy, pytest). Each member has its own `pyproject.toml` and a `src/` layout, named `stakeout-<name>` / `stakeout_<name>` (`stakeout-shared`, `stakeout-api`, `stakeout-capture`, `stakeout-contracts` at `packages/contracts/python`, and the dev-only `stakeout-testing` at `packages/testing`). Command lines come from `[project.scripts]` and are called by `just` through `uv run`.
-- **Import boundaries are enforced in CI** by Ruff's banned-module rules: services (the API and every worker) import only `stakeout_contracts` and `stakeout_shared`, never each other.
+- **Import boundaries are enforced in CI** by import-linter (`lint-imports`, run by `just lint`): services (the API and every worker) import only `stakeout_contracts` and `stakeout_shared`, never each other.
 - Ruff: line length 100, rules `E,F,I,UP,B,SIM,ASYNC,RUF`. mypy: `strict` with the pydantic plugin. pytest: `asyncio_mode = "auto"`.
 - A tooling ecosystem arrives with its first package: the pnpm workspace and TypeScript tooling land with the web app.
 
