@@ -3,7 +3,7 @@ from pathlib import Path
 from typing import Any
 
 from dotenv import dotenv_values
-from pydantic import BaseModel, SecretStr, ValidationError, field_validator
+from pydantic import BaseModel, Field, SecretStr, ValidationError, field_validator
 from pydantic_settings import (
     BaseSettings,
     PydanticBaseSettingsSource,
@@ -51,6 +51,13 @@ class StorageSettings(BaseModel):
     bucket: str
 
 
+class BusSettings(BaseModel):
+    retention_hours: int = Field(default=48, gt=0)
+    claim_idle_seconds: float = Field(default=30, gt=0)
+    max_deliveries: int = Field(default=5, ge=1)
+    lag_log_interval_seconds: float = Field(default=30, gt=0)
+
+
 class _FlatNamesSource(PydanticBaseSettingsSource):
     """Maps the flat `.env.example` names onto their groups."""
 
@@ -78,6 +85,7 @@ class Settings(BaseSettings):
     database: DatabaseSettings
     redis: RedisSettings
     storage: StorageSettings
+    bus: BusSettings = Field(default_factory=BusSettings)
 
     @classmethod
     def settings_customise_sources(

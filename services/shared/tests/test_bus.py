@@ -1,0 +1,406 @@
+import asyncio
+import contextlib
+import os
+import signal
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable
+from typing import Any
+
+import pytest
+import structlog
+from pydantic import BaseModel
+
+from stakeout_contracts import MediaSegment
+from stakeout_shared.bus import (
+    CAPTURE_SEGMENT,
+    consume,
+    dlq_stream,
+    log_unknown_value,
+    publish,
+    stop_on_signals,
+)
+from stakeout_shared.redis import create_redis
+from stakeout_shared.settings import BusSettings, Settings
+
+pytestmark = pytest.mark.integration
+
+STREAM = "stakeout.test.ping"
+STAGE = "test"
+GROUP = "test-group"
+
+
+class Ping(BaseModel):
+    stream_id: str
+    n: int
+
+
+@pytest.fixture
+async def redis(settings: Settings) -> AsyncIterator[Any]:
+    client = create_redis(settings.redis)
+    yield client
+    await client.aclose()
+
+
+FAST = BusSettings(claim_idle_seconds=0.2, max_deliveries=3, lag_log_interval_seconds=60)
+
+
+async def wait_for(condition: Callable[[], Awaitable[bool]], within: float = 10) -> None:
+    deadline = time.monotonic() + within
+    while not await condition():
+        assert time.monotonic() < deadline, "condition not met in time"
+        await asyncio.sleep(0.05)
+
+
+@contextlib.asynccontextmanager
+async def running(
+    redis: Any,
+    handler: Callable[[Any], Awaitable[None]],
+    *,
+    model: type[BaseModel] = Ping,
+    stream: str = STREAM,
+    consumer: str = "c1",
+    bus: BusSettings = FAST,
+) -> AsyncIterator[asyncio.Event]:
+    stop = asyncio.Event()
+    task = asyncio.create_task(
+        consume(
+            redis,
+            stage=STAGE,
+            stream=stream,
+            group=GROUP,
+            consumer=consumer,
+            model=model,
+            handler=handler,
+            bus=bus,
+            stop=stop,
+        )
+    )
+    try:
+        yield stop
+    finally:
+        stop.set()
+        await asyncio.wait_for(task, 10)
+
+
+async def pending(redis: Any, stream: str = STREAM) -> int:
+    return int((await redis.xpending(stream, GROUP))["pending"])
+
+
+async def test_publish_writes_exactly_type_id_data(redis: Any) -> None:
+    await publish(redis, STREAM, "Ping", "m1", Ping(stream_id="s", n=1), FAST)
+    await publish(redis, STREAM, "Ping", "m2", {"stream_id": "s", "n": 2}, FAST)
+    entries = await redis.xrange(STREAM)
+    assert len(entries) == 2
+    for _, fields in entries:
+        assert set(fields) == {b"type", b"id", b"data"}
+    assert entries[0][1][b"id"] == b"m1"
+    assert entries[1][1][b"data"] == b'{"stream_id": "s", "n": 2}'
+
+
+async def test_publish_trims_by_minid_not_count(redis: Any) -> None:
+    default_node_size = (await redis.config_get("stream-node-max-entries"))[
+        "stream-node-max-entries"
+    ]
+    await redis.config_set("stream-node-max-entries", 2)
+    try:
+        for ms in range(1, 7):
+            await redis.xadd(STREAM, {"type": "Ping", "id": f"old{ms}", "data": "{}"}, id=f"{ms}-0")
+        await publish(redis, STREAM, "Ping", "fresh", {"stream_id": "s", "n": 1}, FAST)
+        ids = [fields[b"id"] for _, fields in await redis.xrange(STREAM)]
+    finally:
+        await redis.config_set("stream-node-max-entries", default_node_size)
+    assert b"fresh" in ids
+    assert b"old1" not in ids
+    assert len(ids) < 7
+
+
+async def test_consumes_validates_and_acks_after_success(redis: Any) -> None:
+    seen: list[Ping] = []
+    contexts: list[dict[str, Any]] = []
+
+    async def handler(msg: Ping) -> None:
+        seen.append(msg)
+        contexts.append(structlog.contextvars.get_contextvars())
+
+    await publish(redis, STREAM, "Ping", "m1", {"stream_id": "yt:abc", "n": 7}, FAST)
+    with structlog.testing.capture_logs() as logs:
+        async with running(redis, handler):
+            await wait_for(lambda: _done(seen))
+            await asyncio.sleep(0.1)
+    assert seen[0].n == 7
+    assert await pending(redis) == 0
+    assert contexts[0] == {
+        "stage": STAGE,
+        "stream": STREAM,
+        "msg_id": "m1",
+        "deliveries": 1,
+        "stream_id": "yt:abc",
+    }
+    handled = [entry for entry in logs if entry["event"] == "bus.handled"]
+    assert len(handled) == 1
+    assert handled[0]["duration_ms"] >= 0
+    assert structlog.contextvars.get_contextvars() == {}
+
+
+async def _done(seen: list[Any], count: int = 1) -> bool:
+    return len(seen) >= count
+
+
+async def test_failing_handler_is_retried_then_dead_lettered(redis: Any) -> None:
+    calls: list[int] = []
+
+    async def handler(msg: Ping) -> None:
+        calls.append(msg.n)
+        raise RuntimeError("boom")
+
+    await publish(redis, STREAM, "Ping", "m1", {"stream_id": "s", "n": 1}, FAST)
+    with structlog.testing.capture_logs() as logs:
+        async with running(redis, handler):
+            await wait_for(lambda: _dlq_len(redis, 1))
+    assert len(calls) == FAST.max_deliveries
+    assert await pending(redis) == 0
+    events = [entry["event"] for entry in logs]
+    assert events.count("bus.retry") == FAST.max_deliveries - 1
+    assert events.count("bus.dead_lettered") == 1
+    [(_, dead)] = await redis.xrange(dlq_stream(STAGE))
+    assert dead[b"deliveries"] == str(FAST.max_deliveries).encode()
+    assert b"RuntimeError: boom" in dead[b"error"]
+    assert dead[b"id"] == b"m1"
+
+
+async def _dlq_len(redis: Any, count: int) -> bool:
+    return int(await redis.xlen(dlq_stream(STAGE))) >= count
+
+
+async def test_invalid_payload_goes_to_dlq_without_retries(redis: Any) -> None:
+    calls: list[Ping] = []
+
+    async def handler(msg: Ping) -> None:
+        calls.append(msg)
+
+    await publish(redis, STREAM, "Ping", "bad", {"stream_id": "s", "n": "not-a-number"}, FAST)
+    async with running(redis, handler):
+        await wait_for(lambda: _dlq_len(redis, 1))
+    assert calls == []
+    assert await pending(redis) == 0
+    [(_, dead)] = await redis.xrange(dlq_stream(STAGE))
+    assert set(dead) == {b"type", b"id", b"data", b"error", b"stage", b"deliveries", b"failed_at"}
+    assert dead[b"type"] == b"Ping"
+    assert dead[b"id"] == b"bad"
+    assert dead[b"data"] == b'{"stream_id": "s", "n": "not-a-number"}'
+    assert b"n:" in dead[b"error"]
+    assert b"not-a-number" not in dead[b"error"]
+    assert dead[b"stage"] == STAGE.encode()
+    assert dead[b"deliveries"] == b"1"
+    assert dead[b"failed_at"].endswith(b"+00:00")
+
+
+async def test_unknown_open_set_value_is_handled_and_acked(redis: Any) -> None:
+    seen: list[MediaSegment] = []
+
+    async def handler(segment: MediaSegment) -> None:
+        if segment.source not in {"server", "extension", "file"}:
+            log_unknown_value("source", segment.source)
+        seen.append(segment)
+
+    payload = {
+        "stream_id": "carrier:xyz",
+        "source": "carrier-pigeon",
+        "capture_id": "c1",
+        "seq": 0,
+        "stream_time": 0.0,
+        "wall_time": "2026-01-01T00:00:00Z",
+        "audio": {"uri": "s3://a", "codec": "flac", "sample_rate": 44100, "duration": 2.0},
+    }
+    await publish(redis, CAPTURE_SEGMENT, "MediaSegment", "m1", payload, FAST)
+    with structlog.testing.capture_logs() as logs:
+        async with running(redis, handler, model=MediaSegment, stream=CAPTURE_SEGMENT):
+            await wait_for(lambda: _done(seen))
+            await asyncio.sleep(0.1)
+    assert await pending(redis, CAPTURE_SEGMENT) == 0
+    assert await redis.exists(dlq_stream(STAGE)) == 0
+    unknown = [entry for entry in logs if entry["event"] == "bus.unknown_value"]
+    assert unknown[0]["field"] == "source"
+    assert unknown[0]["value"] == "carrier-pigeon"
+
+
+async def test_message_left_by_a_crashed_consumer_is_reclaimed_and_processed_once(
+    redis: Any,
+) -> None:
+    await publish(redis, STREAM, "Ping", "m1", {"stream_id": "s", "n": 1}, FAST)
+    await redis.xgroup_create(STREAM, GROUP, id="0")
+    delivered = await redis.xreadgroup(GROUP, "crashed", {STREAM: ">"}, count=1)
+    assert len(delivered[0][1]) == 1
+    assert await pending(redis) == 1
+
+    seen: list[tuple[int, dict[str, Any]]] = []
+
+    async def handler(msg: Ping) -> None:
+        seen.append((msg.n, structlog.contextvars.get_contextvars()))
+
+    async with running(redis, handler, consumer="rescuer"):
+        await wait_for(lambda: _done(seen))
+        await asyncio.sleep(0.6)
+    assert len(seen) == 1
+    assert seen[0][1]["deliveries"] == 2
+    assert await pending(redis) == 0
+    assert await redis.exists(dlq_stream(STAGE)) == 0
+
+
+async def test_message_that_exceeded_max_deliveries_is_dead_lettered_unhandled(
+    redis: Any,
+) -> None:
+    await publish(redis, STREAM, "Ping", "poison", {"stream_id": "s", "n": 1}, FAST)
+    await redis.xgroup_create(STREAM, GROUP, id="0")
+    for _ in range(FAST.max_deliveries):
+        await redis.xreadgroup(GROUP, "crashy", {STREAM: ">"}, count=1)
+        await redis.xclaim(STREAM, GROUP, "crashy", 0, [(await redis.xrange(STREAM))[0][0]])
+    calls: list[Ping] = []
+
+    async def handler(msg: Ping) -> None:
+        calls.append(msg)
+
+    async with running(redis, handler):
+        await wait_for(lambda: _dlq_len(redis, 1))
+    assert calls == []
+    [(_, dead)] = await redis.xrange(dlq_stream(STAGE))
+    assert dead[b"error"] == b"max deliveries exceeded"
+
+
+async def test_sigterm_lets_the_in_flight_handler_finish_and_exits_promptly(
+    redis: Any,
+) -> None:
+    started = asyncio.Event()
+    finished: list[int] = []
+
+    async def handler(msg: Ping) -> None:
+        started.set()
+        await asyncio.sleep(1)
+        finished.append(msg.n)
+
+    await publish(redis, STREAM, "Ping", "m1", {"stream_id": "s", "n": 1}, FAST)
+    stop = asyncio.Event()
+    with stop_on_signals(stop):
+        task = asyncio.create_task(
+            consume(
+                redis, stage=STAGE, stream=STREAM, group=GROUP, consumer="c1", model=Ping,
+                handler=handler, bus=FAST, stop=stop,
+            )
+        )  # fmt: skip
+        await asyncio.wait_for(started.wait(), 10)
+        began = time.monotonic()
+        os.kill(os.getpid(), signal.SIGTERM)
+        await asyncio.wait_for(task, 10)
+    assert time.monotonic() - began < 10
+    assert finished == [1]
+    assert await pending(redis) == 0
+
+
+async def test_slow_handler_is_released_unacked_on_shutdown(redis: Any) -> None:
+    started = asyncio.Event()
+
+    async def handler(msg: Ping) -> None:
+        started.set()
+        await asyncio.sleep(60)
+
+    await publish(redis, STREAM, "Ping", "m1", {"stream_id": "s", "n": 1}, FAST)
+    stop = asyncio.Event()
+    task = asyncio.create_task(
+        consume(
+            redis, stage=STAGE, stream=STREAM, group=GROUP, consumer="c1", model=Ping,
+            handler=handler, bus=FAST, stop=stop, shutdown_grace_seconds=0.5,
+        )
+    )  # fmt: skip
+    await asyncio.wait_for(started.wait(), 10)
+    began = time.monotonic()
+    stop.set()
+    await asyncio.wait_for(task, 10)
+    assert time.monotonic() - began < 10
+    assert await pending(redis) == 1
+    assert await redis.exists(dlq_stream(STAGE)) == 0
+
+
+async def test_cancellation_leaves_the_in_flight_message_unacked(redis: Any) -> None:
+    started = asyncio.Event()
+
+    async def handler(msg: Ping) -> None:
+        started.set()
+        await asyncio.sleep(60)
+
+    await publish(redis, STREAM, "Ping", "m1", {"stream_id": "s", "n": 1}, FAST)
+    task = asyncio.create_task(
+        consume(
+            redis, stage=STAGE, stream=STREAM, group=GROUP, consumer="c1", model=Ping,
+            handler=handler, bus=FAST, stop=asyncio.Event(),
+        )
+    )  # fmt: skip
+    await asyncio.wait_for(started.wait(), 10)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 10)
+    assert await pending(redis) == 1
+
+
+async def test_logs_group_lag_and_pending(redis: Any) -> None:
+    async def handler(msg: Ping) -> None:
+        pass
+
+    bus = BusSettings(claim_idle_seconds=0.2, lag_log_interval_seconds=0.2)
+    with structlog.testing.capture_logs() as logs:
+        async with running(redis, handler, bus=bus):
+            await asyncio.sleep(0.8)
+    lag = [entry for entry in logs if entry["event"] == "bus.lag"]
+    assert len(lag) >= 2
+    assert lag[0]["stream"] == STREAM
+    assert "lag" in lag[0]
+    assert "pending" in lag[0]
+
+
+async def test_two_loops_sharing_one_stop_event_both_drain(redis: Any) -> None:
+    started = {"a": asyncio.Event(), "b": asyncio.Event()}
+    finished: list[str] = []
+    stop = asyncio.Event()
+
+    def make(name: str, stream: str) -> asyncio.Task[None]:
+        async def handler(msg: Ping) -> None:
+            started[name].set()
+            await asyncio.sleep(0.5)
+            finished.append(name)
+
+        return asyncio.create_task(
+            consume(
+                redis, stage=name, stream=stream, group=GROUP, consumer="c1", model=Ping,
+                handler=handler, bus=FAST, stop=stop,
+            )
+        )  # fmt: skip
+
+    await publish(redis, "stakeout.test.a", "Ping", "a1", {"stream_id": "s", "n": 1}, FAST)
+    await publish(redis, "stakeout.test.b", "Ping", "b1", {"stream_id": "s", "n": 1}, FAST)
+    tasks = [make("a", "stakeout.test.a"), make("b", "stakeout.test.b")]
+    await asyncio.wait_for(asyncio.gather(*(e.wait() for e in started.values())), 10)
+    stop.set()
+    await asyncio.wait_for(asyncio.gather(*tasks), 10)
+    assert sorted(finished) == ["a", "b"]
+    assert await pending(redis, "stakeout.test.a") == 0
+    assert await pending(redis, "stakeout.test.b") == 0
+
+
+async def test_stream_id_does_not_leak_into_later_logs(redis: Any) -> None:
+    async def handler(msg: Ping) -> None:
+        pass
+
+    await publish(redis, STREAM, "Ping", "m1", {"stream_id": "yt:abc", "n": 1}, FAST)
+    await publish(redis, STREAM, "Ping", "bad", {"n": "x"}, FAST)
+    contexts: list[dict[str, Any]] = []
+
+    def capture(_: Any, __: str, event_dict: dict[str, Any]) -> dict[str, Any]:
+        if event_dict["event"] == "bus.dead_lettered":
+            contexts.append(structlog.contextvars.get_contextvars())
+        return event_dict
+
+    with structlog.testing.capture_logs(processors=[capture]):  # type: ignore[list-item]
+        async with running(redis, handler):
+            await wait_for(lambda: _dlq_len(redis, 1))
+    assert contexts
+    assert "stream_id" not in contexts[0]
+    assert contexts[0]["msg_id"] == "bad"

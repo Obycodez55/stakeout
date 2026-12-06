@@ -45,7 +45,7 @@ Rules every part of the codebase follows without re-deciding them each time. The
 - **Safe to run twice.** Redis Streams redeliver unacknowledged messages, and a deploy can stop a worker mid-message. Before writing a row or sending anything, check state or use a deterministic key (e.g. `alert_id = hash(trigger_id, moment_id)`). A notification sent twice is a bug, not an acceptable cost.
 - Acknowledge a message only after its effects are committed.
 - A message that fails repeatedly goes to the stage's dead-letter stream with the error; it never blocks the stream.
-- Stage code never calls Redis directly: the shared runtime in `stakeout_shared` provides `publish(type, id, payload)` and a consume loop, and a stage only writes a handler. The loop owns ack-after-success, reclaiming, dead-lettering and shutdown.
+- Stage code never calls Redis directly: the shared runtime in `stakeout_shared` provides `publish(redis, stream, type, id, payload)` and a consume loop, and a stage only writes a handler. The loop owns ack-after-success, reclaiming, dead-lettering and shutdown.
 - **Failures:** a payload that fails contract validation goes straight to the dead-letter stream. Any other failure leaves the message unacked; it is reclaimed (`XAUTOCLAIM`) after an idle timeout and dead-lettered after 5 deliveries.
 - Dead-letter streams are per stage, `stakeout.<stage>.dlq`. An entry keeps the original envelope unchanged plus `error`, `stage`, `deliveries` and `failed_at`, so it can be re-driven.
 - **Trimming is by age, not count:** every publish trims with `MINID ~` to a configurable retention (default 48 h). It's a safety net, not retention. Each consume loop logs `bus.lag` (group lag and pending) every 30 seconds.

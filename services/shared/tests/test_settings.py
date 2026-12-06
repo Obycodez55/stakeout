@@ -90,3 +90,14 @@ def test_settings_construct_directly() -> None:
         },
     )
     assert settings.storage.bucket == "c"
+
+
+@pytest.mark.usefixtures("flat_env")
+def test_bus_group_has_defaults_and_reads_double_underscore_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert get_settings().bus.retention_hours == 48
+    monkeypatch.setenv("BUS__RETENTION_HOURS", "6")
+    monkeypatch.setenv("BUS__MAX_DELIVERIES", "2")
+    bus = get_settings().bus
+    assert (bus.retention_hours, bus.max_deliveries) == (6, 2)
