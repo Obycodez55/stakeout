@@ -1,0 +1,124 @@
+# Stakeout v1 — Implementation Plan
+
+> **Status:** Draft · **Date:** 2026-12-06 · **Companion to:** [DESIGN.md](DESIGN.md)
+>
+> The v1 build, broken into small phases. Each phase is **1–3 days** of focused work and ends in something that runs, is tested and is merged to `main`.
+
+---
+
+## How to use this plan
+
+- **Milestones** (M1–M7) match [DESIGN.md §16](DESIGN.md). Each milestone ends in a demo.
+- **Phases** are the unit of work. One phase = one pull request (or a few small ones).
+- Every phase has a **"Done when"** check. A phase isn't finished until that check passes and CI is green.
+- Phases within a milestone mostly run in order. Where a phase can run in parallel, it's marked ∥.
+- If a phase grows past ~3 days, split it before continuing.
+- In GitHub, each milestone is a Milestone, and each phase becomes a sub-issue titled by what it builds (not its number), under a feature issue ([HOW_WE_WORK.md](HOW_WE_WORK.md)). The issues and the Project board are the live status; this doc is the plan.
+
+**Estimated total:** 44 phases, roughly **13–16 weeks full-time** (about double part-time). This is more than the design doc's earlier 10–12 week estimate, now that the work is broken down.
+
+---
+
+## M1 — Foundations
+**Demo:** a recorded video file flows through the system as segments, stored and on the bus.
+
+| # | Phase | Build | Done when |
+|---|---|---|---|
+| 1.1 | Repo tooling | uv workspace (Python), pnpm workspace (TS), Ruff, mypy, pytest, Vitest, pre-commit, `justfile` + `mprocs.yaml`, GitHub Actions with path filters (lint + type-check + tests) | CI runs green on an empty package in each language; `just lint` and `just test` work locally |
+| 1.2 | Contracts | JSON Schemas for `MediaSegment`, `ChatWindow`, `TranscriptChunk`, `Moment`, `Alert`; codegen to Pydantic + TypeScript; CI check that generated code is current | Types import in both languages; changing a schema without regenerating fails CI |
+| 1.3 | Config and storage | Settings module, Postgres connection + Alembic baseline, MinIO bucket bootstrap, Redis client, `/health` API endpoint | `docker compose up` + `/health` reports all three services healthy |
+| 1.4 | Bus and worker runtime | Redis Streams publish/consume with consumer groups, retries, dead-letter stream; shared worker runner; structured logging | A test worker consumes, fails, retries and dead-letters messages as expected |
+| 1.5 | Replay format | Replay folder format (manifest, audio, frames, chat log, expectations); tool to convert a local video file into a replay set | A local `.mp4` becomes a valid replay set |
+| 1.6 | FileReplayCapture | Capture source that plays a replay set as `MediaSegment`s at 1× or faster; uploads media to MinIO | Replaying a set produces ordered segments on the bus with media in storage |
+
+---
+
+## M2 — Server capture, speech and the first timeline
+**Demo:** paste a live YouTube link; a timeline of moments builds up in the database and API.
+
+| # | Phase | Build | Done when |
+|---|---|---|---|
+| 2.1 | Stream registry | Resolve YouTube/Twitch/HLS URLs to canonical `stream_id`; `streams` table; `POST /streams`, `GET /streams/{id}` | Different URL forms of the same stream map to one `stream_id` |
+| 2.2 | ServerCapture | yt-dlp / streamlink → ffmpeg segmenter worker; `capture_sessions`; heartbeats; per-platform kill switch | A live YouTube and a live Twitch stream produce segments; kill switch stops capture |
+| 2.3 | Live recorder ∥ | Save any live capture as a replay set (for the test corpus) | A 30-minute live capture replays identically |
+| 2.4 | Model layer v0 | Role interface (`generate`, `generate_structured`, `see`, `transcribe`, `embed`); Anthropic + Ollama adapters; role config with fallbacks; per-call logging (tokens, cost, latency) | Same call works against cloud and local by changing config; calls are logged with cost |
+| 2.5 | Speech-to-text worker | `stt` role adapters: mlx-whisper (local), Groq (hosted); `transcript_chunks` table with `stream_time` | A replay produces an aligned transcript faster than real time |
+| 2.6 | Minute notes | Fast-tier minute summaries stored in `summaries` (level = minute) | Each minute of a replay has a short, accurate note |
+| 2.7 | Moments v0 | Fuser turns transcript + notes into `moments`; `GET /streams/{id}/timeline` | A replay produces a sensible timeline through the API |
+
+---
+
+## M3 — Chat and the hype meter
+**Demo:** a hype graph that rises at the right moments on real replays.
+
+| # | Phase | Build | Done when |
+|---|---|---|---|
+| 3.1 | YouTube chat | Official Live Chat API (`streamList`) source → per-window stats in `chat_windows`; chat saved into replay sets | Live YouTube chat produces stats every window |
+| 3.2 | Twitch chat ∥ | Official Twitch chat source → `chat_windows` | Live Twitch chat produces stats every window |
+| 3.3 | Audio and scene signals ∥ | Audio energy per segment; ffmpeg scene-change detection (frames flagged `scene_change`) | Energy curve and scene changes stored for a replay |
+| 3.4 | Hype meter v0 | Combine chat, audio, speech and moment density into `hype_points` (0–100, per ~10s, relative to the stream's baseline) | Hype peaks line up with known big moments in 3+ replays |
+| 3.5 | Eval harness v0 | Labeled expectations format; runner reporting moment hits/misses, timing error and hype-peak alignment | One command scores a replay set against its labels |
+
+---
+
+## M4 — Triggers and alerts
+**Demo:** a plain-English trigger fires a Telegram alert at the right moment, with a deep link.
+
+| # | Phase | Build | Done when |
+|---|---|---|---|
+| 4.1 | Users and follows | `users`, `follows`, `triggers` tables; API auth (JWT verification); follow/unfollow endpoints | An authenticated user can follow a stream |
+| 4.2 | Trigger compiler | Strong-tier call turning plain English into keywords/patterns, a verifier question, type and cooldown | 20 sample triggers compile into sensible rules |
+| 4.3 | Evaluation cascade | Prefilter → fast-tier verifier → strong-tier confirmation; confidence thresholds | Triggers fire on the right windows in replays |
+| 4.4 | Dedupe and alerts | Dedupe, cooldowns, one-shot vs. repeating; `alerts` table; deep links (`stream_time` → platform URL) | One real event produces exactly one alert with a working deep link |
+| 4.5 | Automatic and hype alerts | Key-moment alerts for users with no triggers; "Should I tune in?" on hype spikes, with cooldowns | Replays produce a handful of well-timed automatic alerts, not a flood |
+| 4.6 | Telegram bot | Link account, follow a stream by link, receive alerts, 👍/👎 feedback stored in `feedback` | Full flow works from Telegram on a live stream |
+| 4.7 | Web push ∥ | VAPID keys, subscription storage, delivery worker | A browser receives an alert push |
+| 4.8 | Trigger evals in CI | Precision/recall/latency for triggers in the eval runner; short replay suite on every PR, full suite nightly | CI fails when trigger accuracy drops below the set threshold |
+
+---
+
+## M5 — Companion web app
+**Demo:** watch a stream's timeline and hype graph update live in the browser.
+
+| # | Phase | Build | Done when |
+|---|---|---|---|
+| 5.1 | Web scaffold | Next.js app, Tailwind, shadcn/ui, Auth.js (Google + magic link), layout, PWA manifest | Sign in works and the app installs as a PWA |
+| 5.2 | Add and follow | Paste a link, see stream status, follow, manage triggers in plain English | A user goes from link to active triggers in under a minute |
+| 5.3 | Live timeline | SSE endpoint in the API; timeline view with moment cards and deep links | New moments appear within seconds, no refresh |
+| 5.4 | Hype graph | Live hype chart across the whole stream; tap a peak to jump to its moments | Graph updates live and links to moments |
+| 5.5 | Notification settings | Web push opt-in, Telegram linking from the web app, per-stream alert settings | Users control which alerts go where |
+
+---
+
+## M6 — Browser extension and source handover
+**Demo:** switch server capture off mid-stream; the extension takes over and the timeline keeps going.
+
+| # | Phase | Build | Done when |
+|---|---|---|---|
+| 6.1 | Extension scaffold | WXT (Chrome, Manifest V3), sign-in pairing with the web app, detect stream page, URL and player time | The extension shows the right `stream_id` and time on YouTube and Twitch |
+| 6.2 | Tab capture | `tabCapture` + offscreen document; audio re-routed so playback continues; Opus encoding; frame sampling | Audio and frames captured with playback unaffected |
+| 6.3 | Ingest gateway | Authenticated WebSocket endpoint; extension segments become standard `MediaSegment`s | An extension-captured stream produces a timeline like a server capture |
+| 6.4 | Arbitration and failover | One primary source per stream, standby heartbeats, promotion on silence, gaps marked on the timeline | Killing server capture hands over to the extension within seconds |
+| 6.5 | Trust and limits | Per-user and per-stream rate limits; consistency checks; demote suspicious sources | Fake or mismatched uploads are rejected or demoted |
+
+---
+
+## M7 — Full experience, hardening and beta
+**Demo:** the complete v1 experience, running on a server, with real beta users.
+
+| # | Phase | Build | Done when |
+|---|---|---|---|
+| 7.1 | Vision | `vision` role on frames → `frame_notes`, merged into moments (on-screen text, who's on screen) | Slides and on-screen text show up in moments |
+| 7.2 | Layered memory | Segment summaries (~10 min) and a rolling stream summary | Summaries stay accurate over a 3-hour replay |
+| 7.3 | "What did I miss?" | Catch-ups for any range, in the API, web app and Telegram (`/missed 20m`) | Catch-ups return in ~1–2 seconds and match the timeline |
+| 7.4 | Ask anything | Embeddings (pgvector) over transcript and moments; answers with timestamp citations | Answers cite correct timestamps on a labeled question set |
+| 7.5 | Recaps | Post-stream recap: summary, top moments, searchable transcript page | Every ended stream gets a recap page and alert |
+| 7.6 | Scheduled streams ∥ | Follow an upcoming stream; capture starts automatically when it goes live | A scheduled YouTube stream is picked up within ~1 minute of going live |
+| 7.7 | Production deploy | VPS with Docker Compose, Cloudflare DNS + R2, Sentry, backups, data-retention jobs | Stakeout runs on the server and survives a restart |
+| 7.8 | Beta | Invite testers, cost dashboard per stream-hour, feedback review loop | 20+ testers using it on real streams; feedback flowing into evals |
+
+---
+
+## After v1
+
+See [ROADMAP.md](ROADMAP.md) for everything that comes next.

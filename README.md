@@ -12,7 +12,19 @@ Stakeout watches live streams (YouTube, Twitch, HLS, and almost any site through
 
 Every alert links back to the exact second in the stream.
 
-> **Status:** early development. See the [design doc](docs/DESIGN.md).
+> **Status:** early development.
+
+## Docs
+
+- [Design doc](docs/DESIGN.md): what v1 is and how it works
+- [Implementation plan](docs/IMPLEMENTATION_PLAN.md): v1 broken into small phases
+- [Roadmap](docs/ROADMAP.md): future iterations and features
+- [Local models](docs/LOCAL_MODELS.md): running model roles locally on a dev machine
+- [How we work](docs/HOW_WE_WORK.md): issues, branches, PRs, reviews and building a feature
+- [Conventions](docs/CONVENTIONS.md): code, contracts, testing and CI standards
+- [Architecture decisions](docs/adr/)
+
+Work is tracked in [GitHub Issues](https://github.com/Obycodez55/stakeout/issues).
 
 ## Repository layout
 
@@ -37,7 +49,13 @@ docs/                 # design doc, architecture decision records
 
 ## Local development
 
-Requirements: Docker, Python 3.12 + [uv](https://docs.astral.sh/uv/), Node 20+ + [pnpm](https://pnpm.io/), ffmpeg.
+Requirements: Docker, Python 3.12 + [uv](https://docs.astral.sh/uv/), Node 22 + [pnpm](https://pnpm.io/), and these command-line tools:
+
+```bash
+brew install just mprocs ffmpeg gitleaks
+```
+
+Every command runs through `just` (the `justfile` lands with the repo tooling); `just dev` will start the whole stack.
 
 Start the local infrastructure (Postgres + pgvector, Redis, MinIO):
 

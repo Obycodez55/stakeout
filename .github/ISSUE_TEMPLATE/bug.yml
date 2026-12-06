@@ -1,0 +1,27 @@
+name: Bug
+description: Something that behaves wrongly
+labels: ["type: bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Never paste API keys, tokens or other secrets here: this repo is public.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you saw, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: How to reproduce
+      description: Stream link or replay set, stream time, trigger text, steps.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Context
+      description: Logs, alert IDs, screenshots, environment (local / staging), model config.

@@ -267,11 +267,13 @@ Media (audio chunks, frames) goes to S3-compatible object storage with short ret
 | Area | Choice | Why |
 |---|---|---|
 | Pipeline and API | **Python 3.12**, **FastAPI**, `asyncio` workers | Best ecosystem for media, STT and the Anthropic SDK |
-| Python tooling | **uv**, Ruff, mypy, pytest | Fast, modern, simple |
+| Python tooling | **uv** workspace, Ruff, mypy, pytest | Fast, modern, simple |
 | Web app | **Next.js** (App Router) + **TypeScript**, Tailwind, shadcn/ui, Framer Motion | Polished UI fast; PWA support |
 | Charts | uPlot or visx | Smooth live hype graph |
 | Browser extension | **WXT** (Manifest V3) + TypeScript | Modern extension framework with hot reload |
 | JS tooling | **pnpm** workspaces | Monorepo for web, extension, generated types |
+| Monorepo commands | **`just`** (root `justfile`) over the uv and pnpm workspaces ([ADR-0004](adr/0004-monorepo-tooling.md)) | One entry point for both languages, no build system to learn |
+| Local process orchestration | **mprocs**: API, workers and web app natively, one pane each, started by `just dev` | Fast reloads; native access to the GPU for STT and local models |
 | Contracts | JSON Schema → Pydantic + TS types | One source of truth across languages |
 | Bus and cache | **Redis Streams** | Simple, fast, also gives pub/sub for live updates |
 | Database | **Postgres 16 + pgvector**, SQLAlchemy 2, Alembic | Relational data and semantic search in one place |
@@ -282,7 +284,7 @@ Media (audio chunks, frames) goes to S3-compatible object storage with short ret
 | Live updates | SSE (web app), authenticated WebSocket (extension ingest) | Simple and reliable |
 | Notifications | Telegram Bot API (aiogram), Web Push (pywebpush) | Free, instant |
 | Auth | Auth.js in the web app (Google sign-in + magic link); JWTs verified by the API | Minimal custom auth code |
-| Local environment | Docker Compose (Postgres, Redis, MinIO) | One command to run everything |
+| Local infrastructure | Docker Compose (Postgres, Redis, MinIO) only | Containers for stateful services; our code runs natively |
 | Hosting (v1) | One VPS (e.g. Hetzner) running Docker Compose; Cloudflare for DNS and R2; web app on Vercel or the same VPS | Low cost (~$5–20/mo) |
 | Observability | Sentry (errors), structured logs, latency metrics per stage | Find and fix problems fast |
 | CI | GitHub Actions: lint, type-check, tests, replay regression suite | Every change checked against replays |
@@ -306,7 +308,7 @@ Design rules:
 - **Config per role**, e.g. `verifier: [groq:<model>, anthropic:claude-haiku-5-5]`: the first is primary, the rest are fallbacks on errors, rate limits or timeouts.
 - **Evals decide, not opinions:** the replay harness (§14) runs every role against candidate models and reports accuracy, latency and cost, so switching a model is a config change backed by numbers.
 - **Per-call logging:** provider, model, tokens, cost, latency, outcome. This makes the cost per stream-hour real, not estimated.
-- **Local mode:** every role can run on local models (Ollama/MLX), so development can cost $0.
+- **Local mode:** every role can run on local models (Ollama/MLX), so development can cost $0. Machine limits, memory budget and model picks are in [LOCAL_MODELS.md](LOCAL_MODELS.md).
 
 ### 11.2 Why Python and not Go (for now)
 
@@ -338,6 +340,8 @@ The capture and ingest services only talk through the contracts in `packages/con
 │   └── contracts/          # JSON Schemas + generated Python/TS types
 ├── replays/                # recorded streams + labeled expectations
 ├── infra/                  # docker-compose, deploy scripts
+├── justfile                # every command: dev, test, lint, gen-contracts, replay
+├── mprocs.yaml             # local processes started by `just dev`
 ├── docs/
 │   ├── DESIGN.md
 │   └── adr/                # architecture decision records
@@ -395,7 +399,9 @@ Free tier: a cap of a few stream-hours per user per week for streams nobody else
 
 ---
 
-## 16. Build plan (v1, ~10–12 weeks full-time)
+## 16. Build plan (v1, ~13–16 weeks full-time)
+
+The milestones below are broken into 44 small phases (1–3 days each) in **[IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)**.
 
 | # | Milestone | Done when |
 |---|---|---|
@@ -410,6 +416,8 @@ Free tier: a cap of a few stream-hours per user per week for streams nobody else
 ---
 
 ## 17. After v1
+
+The full list of future iterations and features is in **[ROADMAP.md](ROADMAP.md)**. Highlights:
 
 - Native mobile app (Expo).
 - More capture adapters (Kick, X live, Facebook) and extension support for Firefox/Safari.

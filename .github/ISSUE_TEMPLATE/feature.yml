@@ -1,0 +1,30 @@
+name: Feature or slice
+description: A feature, or one buildable slice of a feature
+labels: ["type: feature"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Name the issue after what it builds ("Redis Streams bus and worker runtime"), never "Phase N".
+        Add exactly one `area:` label. See docs/HOW_WE_WORK.md.
+  - type: textarea
+    id: what
+    attributes:
+      label: What
+      description: What this feature or slice is, and who it's for.
+    validations:
+      required: true
+  - type: textarea
+    id: design
+    attributes:
+      label: Design
+      description: Link the section of docs/DESIGN.md or the RFC this is built from. List open design questions, if any.
+  - type: textarea
+    id: done
+    attributes:
+      label: Done when
+      description: The checks that must pass before the PR is opened.
+      placeholder: |
+        - [ ] ...
+    validations:
+      required: true
