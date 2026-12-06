@@ -56,6 +56,7 @@ Watch more of the live internet.
 - **Audio-only live**: X Spaces-style rooms, internet radio, live podcasts.
 - **Safari extension**.
 - Scheduled watching from a **channel**, not just a link ("watch this channel whenever it goes live").
+- **Meetings**: a Stakeout bot joins a Zoom, Google Meet or Teams call as a visible participant and feeds the same pipeline. The result is the same live timeline, triggers ("tell me when my project comes up"), catch-up and Q&A, with a recap at the end. It's a new capture source behind the same `MediaSegment` contract, built on each platform's meeting SDK or a meeting-bot provider. Differs from public streams: content is private, so it needs per-meeting consent, recording-consent laws (some places require everyone's consent), a bot that announces itself, stricter retention, and no shared timeline across users.
 
 ---
 
