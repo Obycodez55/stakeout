@@ -20,6 +20,10 @@ Rules every part of the codebase follows without re-deciding them each time. The
 - Developer tools outside the workspaces: `just`, `mprocs`, `ffmpeg` and `gitleaks`, installed with Homebrew.
 - Pre-commit hook: format and lint staged files, then a gitleaks scan of staged changes (skipped if gitleaks isn't installed; CI scans everything anyway).
 - Generated code (contract types) is committed and checked for drift in CI.
+- **Python workspace:** one uv workspace at the root; the root `pyproject.toml` holds only the workspace and shared tool config (Ruff, mypy, pytest). Each member has its own `pyproject.toml` and a `src/` layout, named `stakeout-<name>` / `stakeout_<name>` (`stakeout-shared`, `stakeout-api`, `stakeout-capture`, `stakeout-contracts` at `packages/contracts/python`, and the dev-only `stakeout-testing` at `packages/testing`). Command lines come from `[project.scripts]` and are called by `just` through `uv run`.
+- **Import boundaries are enforced in CI** by Ruff's banned-module rules: services (the API and every worker) import only `stakeout_contracts` and `stakeout_shared`, never each other.
+- Ruff: line length 100, rules `E,F,I,UP,B,SIM,ASYNC,RUF`. mypy: `strict` with the pydantic plugin. pytest: `asyncio_mode = "auto"`.
+- A tooling ecosystem arrives with its first package: the pnpm workspace and TypeScript tooling land with the web app.
 
 ---
 
@@ -27,16 +31,41 @@ Rules every part of the codebase follows without re-deciding them each time. The
 
 - `packages/contracts/schemas/*.schema.json` is the source of truth for anything that crosses a stage boundary. Python (Pydantic) and TypeScript types are generated from it; never hand-edit generated files.
 - **Changes are additive.** New fields are optional. Consumers ignore unknown fields. Never change a field's type or meaning: add a new field instead. Remove or rename over two releases, keeping the old consumer working for one.
+- **Open sets stay open.** A set of values expected to grow (platform prefixes in `stream_id`, `source`, frame `reason`, codecs, sample rates) is written as known values plus a string fallback, so an unknown value parses. Adding a value to an open set is additive; consumers must accept unknown values. A consumer that meets a value it can't act on logs `bus.unknown_value` and acks; it never dead-letters it. Formats such as the `stream_id` prefix are validated by their producers, not by the shared contract. Truly closed facts (required fields, `seq ≥ 0`, `duration > 0`) stay strict.
+- Schemas never set `additionalProperties: false`; generated Pydantic models ignore extra fields. Strictness against typos belongs in producer tests.
+- **The only versioning mechanism is a new type name** (e.g. `MediaSegment2`) for a change that can't be made additively, published alongside the old one during the switchover.
+- Python models are generated with datamodel-code-generator (pinned; flags in `pyproject.toml`, no timestamp header) into `packages/contracts/python`. TypeScript types arrive with their first TypeScript consumer.
 - Every message on the bus carries `stream_id` and, where it describes the stream, `stream_time`.
-- Stream names on the bus: `stakeout.<stage>.<event>` (e.g. `stakeout.capture.segment`).
+- Stream names on the bus: `stakeout.<stage>.<event>` (e.g. `stakeout.capture.segment`), one Redis stream per event type, shared by every live stream. Each consuming stage has its own consumer group; ordering within one `stream_id` is the consumer's job (`seq`, `stream_time`).
+- **Envelope:** each entry has exactly `type` (the contract name), `id` (a deterministic message id, the dedupe key) and `data` (the payload as JSON). Envelope fields follow the same additive rule. Publish time is the Redis entry id.
+- **Replays** publish under `replay:<set-name>:<run-id>`, never under a real platform id.
 
 ## Workers
 
 - **Safe to run twice.** Redis Streams redeliver unacknowledged messages, and a deploy can stop a worker mid-message. Before writing a row or sending anything, check state or use a deterministic key (e.g. `alert_id = hash(trigger_id, moment_id)`). A notification sent twice is a bug, not an acceptable cost.
 - Acknowledge a message only after its effects are committed.
 - A message that fails repeatedly goes to the stage's dead-letter stream with the error; it never blocks the stream.
+- Stage code never calls Redis directly: the shared runtime in `stakeout_shared` provides `publish(type, id, payload)` and a consume loop, and a stage only writes a handler. The loop owns ack-after-success, reclaiming, dead-lettering and shutdown.
+- **Failures:** a payload that fails contract validation goes straight to the dead-letter stream. Any other failure leaves the message unacked; it is reclaimed (`XAUTOCLAIM`) after an idle timeout and dead-lettered after 5 deliveries.
+- Dead-letter streams are per stage, `stakeout.<stage>.dlq`. An entry keeps the original envelope unchanged plus `error`, `stage`, `deliveries` and `failed_at`, so it can be re-driven.
+- **Trimming is by age, not count:** every publish trims with `MINID ~` to a configurable retention (default 48 h). It's a safety net, not retention. Each consume loop logs `bus.lag` (group lag and pending) every 30 seconds.
 - Messages outlive the code that wrote them: after a deploy the new code reads the old code's messages, and after a rollback the reverse.
 - Graceful shutdown on SIGTERM: stop reading, finish or release in-flight messages, exit within 10 seconds.
+
+## Settings and logging
+
+- One pydantic-settings `Settings` class in `stakeout_shared.settings`, with a nested group per concern (`database`, `redis`, `storage`, `bus`). A field is added with the code that uses it.
+- The existing flat names (`DATABASE_URL`, `REDIS_URL`, `S3_*`) map onto the groups by alias; new settings use the group prefix with a double underscore (`BUS__RETENTION_HOURS`).
+- Loaded once at process start with `get_settings()` (environment, then the root `.env`), never at import. Tests construct `Settings(...)` directly. Secrets are `SecretStr`. A missing or invalid value fails at startup, naming the variable.
+- Logging is structlog, set up once by `configure_logging()`: JSON lines when `LOG_FORMAT=json`, readable console output otherwise. Standard-library loggers go through the same pipeline.
+- The consume loop binds `stage`, `stream`, `msg_id`, `stream_id` and `deliveries`; the segment publisher binds `stream_id`, `capture_id` and `seq`. Bus events: `bus.published`, `bus.handled`, `bus.retry`, `bus.dead_lettered`, `bus.unknown_value`, `bus.lag`.
+- Never log secrets or whole message payloads; log ids.
+
+## Object storage
+
+- All S3 access goes through `stakeout_shared.storage` (aioboto3), which works against MinIO and R2 alike.
+- Buckets are created by an idempotent `ensure_bucket()`, run by `just infra-up` and by test fixtures, never as a side effect of a service starting.
+- Keys are deterministic, so a retried or redelivered write overwrites instead of duplicating.
 
 ## Model layer
 
@@ -49,6 +78,7 @@ Rules every part of the codebase follows without re-deciding them each time. The
 ## Database *(when it lands)*
 
 - SQLAlchemy 2 models are the schema's source of truth; Alembic migrations are autogenerated, read and edited, never run unread. CI runs `alembic upgrade head` on an empty database and then `alembic check` to catch drift.
+- Models, the async engine (asyncpg) and sessions live in `stakeout_shared.db`, since workers write tables too; migrations live in `services/shared/migrations`. They run only by hand, through `just db-upgrade`; `just db-revision "<msg>"` autogenerates one. The first revision arrives with the first table.
 - Every migration is safe for the version already running: add first, remove later.
 - Primary keys are UUIDv7 (time-ordered). Timestamps are `timestamptz` in UTC.
 - Foreign keys within the database are real constraints. References to things outside it (object storage keys, platform IDs) are plain columns.
@@ -72,6 +102,9 @@ Rules every part of the codebase follows without re-deciding them each time. The
 | Contract | Model providers and platform APIs (YouTube, Twitch) against the real services | Nightly |
 | End to end | API and web app against a running stack | Before a feature is called done |
 
+- Integration tests use Testcontainers locally and in CI, with image versions taken from `infra/docker-compose.yml`. Containers start once per session; each test gets a clean Redis database and a unique bucket. Shared fixtures live in the dev-only `stakeout-testing` package, loaded as a pytest plugin.
+- Tests that need containers are marked `@pytest.mark.integration`. `just test` runs everything, `just test-unit` only unit tests.
+- A missing tool the tests need (Docker, ffmpeg) fails loudly in CI and gives a clear install message locally; it never skips silently.
 - Test files are scoped to a feature area. Split a file when it covers unrelated flows, not by line count. Share expensive setup through a test-support module.
 - Coverage thresholds start once there's code worth gating: higher for the trigger engine, arbitration and delivery dedupe (where bugs mean wrong or duplicate alerts), a lower floor for everything else.
 
@@ -82,6 +115,8 @@ Rules every part of the codebase follows without re-deciding them each time. The
 - Jobs: secret scan (gitleaks, full history) · lint + type-check (both languages) · unit + integration tests · contract drift check · migration drift check *(when it lands)* · short replay suite · Docker build *(when it lands)*.
 - `nightly.yml`: full replay suite, contract tests, dependency audit.
 - **Every job sets `timeout-minutes`.** Concurrency groups cancel superseded runs on the same PR.
+- The `ci` gate fails if any job failed or was cancelled; a job skipped by its path filter counts as passing. Path filters use `dorny/paths-filter`; the secret scan always runs.
+- Third-party actions are pinned to a full commit SHA with the version in a comment. Runners are pinned (`ubuntu-24.04`, never `-latest`); ffmpeg comes from that image's apt repository and the job prints `ffmpeg -version`. Gitleaks runs as its pinned binary.
 - CodeQL runs on its own workflow (free for public repos).
 - Dependabot opens grouped minor/patch updates monthly for uv, pnpm and GitHub Actions; majors come one PR at a time.
 - A workflow change that alters these rules updates this section in the same PR.

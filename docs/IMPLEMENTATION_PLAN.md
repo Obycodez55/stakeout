@@ -20,16 +20,16 @@
 ---
 
 ## M1 — Foundations
-**Demo:** a recorded video file flows through the system as segments, stored and on the bus.
+**Demo:** a recorded video file flows through the system as segments, on the bus and in object storage (no database tables yet).
 
 | # | Phase | Build | Done when |
 |---|---|---|---|
-| 1.1 | Repo tooling | uv workspace (Python), pnpm workspace (TS), Ruff, mypy, pytest, Vitest, pre-commit, `justfile` + `mprocs.yaml`, GitHub Actions with path filters (lint + type-check + tests) | CI runs green on an empty package in each language; `just lint` and `just test` work locally |
-| 1.2 | Contracts | JSON Schemas for `MediaSegment`, `ChatWindow`, `TranscriptChunk`, `Moment`, `Alert`; codegen to Pydantic + TypeScript; CI check that generated code is current | Types import in both languages; changing a schema without regenerating fails CI |
-| 1.3 | Config and storage | Settings module, Postgres connection + Alembic baseline, MinIO bucket bootstrap, Redis client, `/health` API endpoint | `docker compose up` + `/health` reports all three services healthy |
+| 1.1 | Repo tooling | uv workspace (Python), Ruff, mypy, pytest, import-boundary rules, pre-commit, `justfile`, GitHub Actions with path filters and the `ci` gate (secret scan, lint + type-check, tests), Dependabot. TypeScript tooling lands with the web app | CI runs green on the Python workspace; `just lint` and `just test` work locally |
+| 1.2 | Contracts | `MediaSegment` made consumer-tolerant (open sets, no `stream_id` pattern, `replay` prefix); codegen to Pydantic; CI check that generated code is current. Other schemas land with their first producer or consumer | Generated models import; an old consumer parses a payload with an extra field, an unknown enum value and a new prefix; changing a schema without regenerating fails CI |
+| 1.3 | Config and storage | Settings module, structured logging, async Postgres engine + Alembic setup (no revision until the first table), MinIO bucket bootstrap, Redis client, `/health` API endpoint, `mprocs.yaml` + `just dev` | `just infra-up` + `/health` reports all three services healthy |
 | 1.4 | Bus and worker runtime | Redis Streams publish/consume with consumer groups, retries, dead-letter stream; shared worker runner; structured logging | A test worker consumes, fails, retries and dead-letters messages as expected |
-| 1.5 | Replay format | Replay folder format (manifest, audio, frames, chat log, expectations); tool to convert a local video file into a replay set | A local `.mp4` becomes a valid replay set |
-| 1.6 | FileReplayCapture | Capture source that plays a replay set as `MediaSegment`s at 1× or faster; uploads media to MinIO | Replaying a set produces ordered segments on the bus with media in storage |
+| 1.5 | Replay format | Replay folder format (manifest, audio chunks, frames); tool to convert a local video file into a replay set; deterministic synthetic set for tests. Chat log and expectations join the format in 3.1 and 3.5 | A local `.mp4` becomes a valid replay set |
+| 1.6 | FileReplayCapture | Shared segment publisher; one-shot replay command that plays a set as `MediaSegment`s at 1× or faster under its own `stream_id`; uploads media to MinIO | Replaying a set produces ordered segments on the bus with media in storage |
 
 ---
 
@@ -59,6 +59,12 @@
 | 3.4 | Hype meter v0 | Combine chat, audio, speech and moment density into `hype_points` (0–100, per ~10s, relative to the stream's baseline) | Hype peaks line up with known big moments in 3+ replays |
 | 3.5 | Eval harness v0 | Labeled expectations format; runner reporting moment hits/misses, timing error and hype-peak alignment | One command scores a replay set against its labels |
 
+
+Open questions to settle when the eval harness is designed:
+- Where the eval runner lives (a separate package; it plays sets through the replay library and reads results through the API or database, never importing worker code).
+- How CI gets real replay media: MinIO in CI or an early private R2 bucket before production. An hour of replay is ~115 MB of audio plus frames, which decides whether CI fetches full sets or only a short PR set.
+- Cleanup of old replay runs' bus entries and stored media.
+- A re-drive command for dead-lettered messages.
 ---
 
 ## M4 — Triggers and alerts
@@ -82,7 +88,7 @@
 
 | # | Phase | Build | Done when |
 |---|---|---|---|
-| 5.1 | Web scaffold | Next.js app, Tailwind, shadcn/ui, Auth.js (Google + magic link), layout, PWA manifest | Sign in works and the app installs as a PWA |
+| 5.1 | Web scaffold | pnpm workspace and TypeScript tooling (ESLint, Prettier, Vitest, TypeScript CI job), Next.js app, Tailwind, shadcn/ui, Auth.js (Google + magic link), layout, PWA manifest | Sign in works and the app installs as a PWA |
 | 5.2 | Add and follow | Paste a link, see stream status, follow, manage triggers in plain English | A user goes from link to active triggers in under a minute |
 | 5.3 | Live timeline | SSE endpoint in the API; timeline view with moment cards and deep links | New moments appear within seconds, no refresh |
 | 5.4 | Hype graph | Live hype chart across the whole stream; tap a peak to jump to its moments | Graph updates live and links to moments |
@@ -95,7 +101,7 @@
 
 | # | Phase | Build | Done when |
 |---|---|---|---|
-| 6.1 | Extension scaffold | WXT (Chrome, Manifest V3), sign-in pairing with the web app, detect stream page, URL and player time | The extension shows the right `stream_id` and time on YouTube and Twitch |
+| 6.1 | Extension scaffold | TypeScript contract types (generated, with any runtime validation), WXT (Chrome, Manifest V3), sign-in pairing with the web app, detect stream page, URL and player time | The extension shows the right `stream_id` and time on YouTube and Twitch |
 | 6.2 | Tab capture | `tabCapture` + offscreen document; audio re-routed so playback continues; Opus encoding; frame sampling | Audio and frames captured with playback unaffected |
 | 6.3 | Ingest gateway | Authenticated WebSocket endpoint; extension segments become standard `MediaSegment`s | An extension-captured stream produces a timeline like a server capture |
 | 6.4 | Arbitration and failover | One primary source per stream, standby heartbeats, promotion on silence, gaps marked on the timeline | Killing server capture hands over to the extension within seconds |
