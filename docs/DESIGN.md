@@ -326,6 +326,8 @@ Design rules:
 - **Per-call logging:** provider, model, tokens, cost, latency, outcome. This makes the cost per stream-hour real, not estimated.
 - **Local mode:** every role can run on local models (Ollama/MLX), so development can cost $0. Machine limits, memory budget and model picks are in [LOCAL_MODELS.md](LOCAL_MODELS.md).
 
+Prompting patterns, tool use, retrieval, evaluation, safety and how the models improve over time are in [AI_ENGINEERING.md](AI_ENGINEERING.md).
+
 ### 11.2 Why Python and not Go (for now)
 
 Go was considered for the capture workers and the extension ingest gateway, where many concurrent connections and long-lived processes are its strength. For v1, everything stays in Python because:

@@ -20,6 +20,7 @@ Every alert links back to the exact second in the stream.
 - [Implementation plan](docs/IMPLEMENTATION_PLAN.md): v1 broken into small phases
 - [Roadmap](docs/ROADMAP.md): future iterations and features
 - [Local models](docs/LOCAL_MODELS.md): running model roles locally on a dev machine
+- [AI engineering](docs/AI_ENGINEERING.md): model layer, prompting, tools, retrieval, evals, safety and improving over time
 - [How we work](docs/HOW_WE_WORK.md): issues, branches, PRs, reviews and building a feature
 - [Conventions](docs/CONVENTIONS.md): code, contracts, testing and CI standards
 - [Architecture decisions](docs/adr/)
