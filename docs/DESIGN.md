@@ -135,6 +135,7 @@ Segment media: audio is cut into exact 5.0 s chunks by sample count (80,000 samp
 **ExtensionCapture** (Chrome first, Manifest V3)
 - The user clicks "Watch this for me" on a stream tab.
 - `chrome.tabCapture` plus an offscreen document captures the tab's audio and video. Audio is re-routed so the user still hears playback. Audio is encoded to Opus and frames are sampled at a low rate.
+- **Quiet mode** (the user's choice): audio isn't re-routed, so the user hears nothing while capture continues, and the stream can sit in a background tab or minimized window. Chrome's capture indicator and our "being watched" indicator stay visible. Quiet means out of the user's way, never hidden from the user or disguised from the platform.
 - A content script reads the canonical stream URL and player position (for `stream_time`).
 - Segments go to the backend over an authenticated WebSocket.
 - A clear "being watched" indicator; only the chosen tab is ever captured.

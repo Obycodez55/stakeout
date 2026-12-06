@@ -102,7 +102,7 @@ Open questions to settle when the eval harness is designed:
 | # | Phase | Build | Done when |
 |---|---|---|---|
 | 6.1 | Extension scaffold | TypeScript contract types (generated, with any runtime validation), WXT (Chrome, Manifest V3), sign-in pairing with the web app, detect stream page, URL and player time | The extension shows the right `stream_id` and time on YouTube and Twitch |
-| 6.2 | Tab capture | `tabCapture` + offscreen document; audio re-routed so playback continues; Opus encoding; frame sampling | Audio and frames captured with playback unaffected |
+| 6.2 | Tab capture | `tabCapture` + offscreen document; audio re-routed so playback continues; quiet mode (no re-routing, background tab or minimized window); Opus encoding; frame sampling | Audio and frames captured with playback unaffected; in quiet mode, capture keeps going silently from a background tab, with any pausing or quality drop on YouTube and Twitch measured |
 | 6.3 | Ingest gateway | Authenticated WebSocket endpoint; extension segments become standard `MediaSegment`s | An extension-captured stream produces a timeline like a server capture |
 | 6.4 | Arbitration and failover | One primary source per stream, standby heartbeats, promotion on silence, gaps marked on the timeline | Killing server capture hands over to the extension within seconds |
 | 6.5 | Trust and limits | Per-user and per-stream rate limits; consistency checks; demote suspicious sources | Fake or mismatched uploads are rejected or demoted |
