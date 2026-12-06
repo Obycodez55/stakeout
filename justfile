@@ -19,3 +19,29 @@ test:
 
 test-unit:
     uv run pytest -m "not integration"
+
+gen-contracts:
+    find packages/contracts/python/src/stakeout_contracts -name '*.py' -delete
+    uv run datamodel-codegen
+
+infra-up:
+    docker compose -f infra/docker-compose.yml up -d --wait
+    uv run python -m stakeout_shared.storage
+
+infra-down:
+    docker compose -f infra/docker-compose.yml down
+
+dev: infra-up
+    mprocs
+
+db-upgrade:
+    uv run alembic -c services/shared/alembic.ini upgrade head
+
+db-revision msg:
+    uv run alembic -c services/shared/alembic.ini revision --autogenerate -m "{{msg}}"
+
+replay-build src name *args:
+    uv run stakeout-capture build {{src}} {{name}} {{args}}
+
+replay-synth:
+    uv run stakeout-capture synth

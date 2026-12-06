@@ -59,10 +59,13 @@ Every command runs through `just`: `just lint`, `just fmt`, `just typecheck`, `j
 
 Optional: run Ruff and a gitleaks scan on every commit with [pre-commit](https://pre-commit.com/) (`uv tool install pre-commit && pre-commit install`).
 
-Start the local infrastructure (Postgres + pgvector, Redis, MinIO):
+Copy `.env.example` to `.env`, then start the local infrastructure (Postgres + pgvector, Redis, MinIO) and create the bucket:
 
 ```bash
-docker compose -f infra/docker-compose.yml up -d
+cp .env.example .env
+just infra-up
 ```
+
+`just dev` does that and then starts the API under mprocs; check it at `http://localhost:8000/health`. `just infra-down` stops the infrastructure.
 
 More setup steps will land here as the services are built.

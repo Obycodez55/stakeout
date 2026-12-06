@@ -25,6 +25,7 @@ jobs:
       pull-requests: read
     outputs:
       python: ${{ steps.filter.outputs.python }}
+      contracts: ${{ steps.filter.outputs.contracts }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -39,6 +40,12 @@ jobs:
               - 'pyproject.toml'
               - 'uv.lock'
               - '.python-version'
+              - 'justfile'
+              - '.github/workflows/ci.yml'
+            contracts:
+              - 'packages/contracts/**'
+              - 'pyproject.toml'
+              - 'uv.lock'
               - 'justfile'
               - '.github/workflows/ci.yml'
 
@@ -64,7 +71,7 @@ jobs:
 
   python-lint:
     needs: changes
-    if: needs.changes.outputs.python == 'true'
+    if: needs.changes.outputs.python == 'true' || needs.changes.outputs.contracts == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -83,7 +90,7 @@ jobs:
 
   python-test:
     needs: changes
-    if: needs.changes.outputs.python == 'true'
+    if: needs.changes.outputs.python == 'true' || needs.changes.outputs.contracts == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -97,12 +104,43 @@ jobs:
       - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
         with:
           just-version: ${{ env.JUST_VERSION }}
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          ffmpeg -version
       - run: uv sync --frozen
       - run: just test
 
+  contracts:
+    needs: changes
+    if: needs.changes.outputs.contracts == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+        with:
+          just-version: ${{ env.JUST_VERSION }}
+      - run: uv sync --frozen
+      - run: just gen-contracts
+      - name: Fail if generated contracts are out of date
+        run: |
+          if [ -n "$(git status --porcelain packages/contracts)" ]; then
+            git status --porcelain packages/contracts
+            echo "::error::Generated contracts are out of date. Run 'just gen-contracts' and commit the result."
+            exit 1
+          fi
+
   ci:
     if: always()
-    needs: [changes, secrets, python-lint, python-test]
+    needs: [changes, secrets, python-lint, python-test, contracts]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

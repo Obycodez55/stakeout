@@ -2,10 +2,18 @@
 name = "stakeout-testing"
 version = "0.0.0"
 requires-python = ">=3.12"
-dependencies = ["pytest>=8.3"]
+dependencies = [
+    "pytest>=8.3",
+    "pyyaml>=6.0",
+    "stakeout-shared",
+    "testcontainers[minio,postgres,redis]>=4.9",
+]
 
 [project.entry-points.pytest11]
 stakeout_testing = "stakeout_testing.plugin"
+
+[tool.uv.sources]
+stakeout-shared = { workspace = true }
 
 [build-system]
 requires = ["hatchling"]
