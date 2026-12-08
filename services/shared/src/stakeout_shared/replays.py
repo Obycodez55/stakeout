@@ -47,11 +47,12 @@ class Provenance(BaseModel):
     origin_stream_id: str | None = None
     ffmpeg_version: str
     yt_dlp_version: str | None = None
+    streamlink_version: str | None = None
 
 
 class BuildParameters(BaseModel):
-    scene_threshold: float
-    min_frame_gap: float
+    scene_threshold: float | None = None
+    min_frame_gap: float | None = None
     scheduled_interval: float
 
 

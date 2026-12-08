@@ -46,6 +46,9 @@ replay-build src name *args:
 replay-synth:
     uv run stakeout-capture synth
 
+replay-record stream name *args:
+    uv run stakeout-capture record {{stream}} {{name}} {{args}}
+
 replay name *args:
     uv run stakeout-capture replay {{name}} {{args}}
 
