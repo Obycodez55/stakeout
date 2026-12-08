@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import json
 import signal
+import sys
 import time
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from datetime import UTC, datetime
@@ -12,7 +13,8 @@ from pydantic import BaseModel, ValidationError
 from redis.asyncio import Redis
 from redis.exceptions import ResponseError
 
-from stakeout_shared.settings import BusSettings
+from stakeout_shared.redis import create_redis
+from stakeout_shared.settings import BusSettings, get_settings
 
 CAPTURE_SEGMENT = "stakeout.capture.segment"
 
@@ -291,3 +293,43 @@ async def consume[M: BaseModel](
         stop=stop,
         shutdown_grace_seconds=shutdown_grace_seconds,
     ).run()
+
+
+def format_entry(entry_id: str, fields: Mapping[Any, Any]) -> str:
+    return "  ".join(
+        [
+            entry_id,
+            _field(fields, "type") or "-",
+            _field(fields, "id") or "-",
+            _field(fields, "data") or "",
+        ]
+    )
+
+
+async def tail(redis: Redis, stream: str) -> None:
+    last = "0"
+    while True:
+        result: Any = await redis.xread({stream: last}, count=BATCH_SIZE, block=MAX_BLOCK_MS)
+        for _, entries in result or []:
+            for entry_id, fields in entries:
+                last = _text(entry_id)
+                print(format_entry(last, fields), flush=True)
+
+
+async def _tail_configured(stream: str) -> None:
+    redis = create_redis(get_settings().redis)
+    try:
+        await tail(redis, stream)
+    finally:
+        await redis.aclose()
+
+
+def main() -> None:
+    if len(sys.argv) != 2:
+        sys.exit("usage: python -m stakeout_shared.bus <stream>")
+    with contextlib.suppress(KeyboardInterrupt):
+        asyncio.run(_tail_configured(sys.argv[1]))
+
+
+if __name__ == "__main__":
+    main()

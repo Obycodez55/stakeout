@@ -6,7 +6,13 @@ import structlog
 from pydantic import ValidationError
 
 from stakeout_contracts import Audio
-from stakeout_shared.bus import build_dlq_entry, dlq_stream, encode_envelope, log_unknown_value
+from stakeout_shared.bus import (
+    build_dlq_entry,
+    dlq_stream,
+    encode_envelope,
+    format_entry,
+    log_unknown_value,
+)
 from stakeout_shared.settings import BusSettings
 
 
@@ -63,3 +69,8 @@ def test_log_unknown_value() -> None:
             "value": "carrier-pigeon",
         }
     ]
+
+
+def test_format_entry_shows_type_id_and_data() -> None:
+    line = format_entry("1-0", {b"type": b"X", b"id": b"m1", b"data": b"{}"})
+    assert line == "1-0  X  m1  {}"

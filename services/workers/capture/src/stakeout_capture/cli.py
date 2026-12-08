@@ -1,11 +1,23 @@
 import argparse
+import asyncio
 import sys
 import tempfile
 from pathlib import Path
 
 from stakeout_capture.build import build_replay_set
 from stakeout_capture.ffmpeg import FfmpegMissingError, require_ffmpeg
+from stakeout_capture.replay import (
+    Pace,
+    ReplayMediaError,
+    check_run_id,
+    new_run_id,
+    play_replay,
+)
 from stakeout_capture.synth import generate_source
+from stakeout_shared.logging import configure_logging
+from stakeout_shared.replays import read_manifest
+from stakeout_shared.segments import replay_stream_id
+from stakeout_shared.settings import SettingsError, get_settings
 
 SYNTH_NAME = "_synthetic"
 
@@ -19,8 +31,14 @@ def main(argv: list[str] | None = None) -> int:
     build.add_argument("name")
     build.add_argument("--force", action="store_true", help="rebuild an existing set")
     sub.add_parser("synth", help="build the deterministic synthetic replay set")
+    replay = sub.add_parser("replay", help="play a replay set onto the bus as segments")
+    replay.add_argument("name")
+    replay.add_argument("--pace", choices=["realtime", "fast"], default="realtime")
+    replay.add_argument("--run-id", help="re-run into an existing replay stream")
     args = parser.parse_args(argv)
 
+    if args.command == "replay":
+        return _replay(args.replays_dir / args.name, args.pace, args.run_id)
     try:
         require_ffmpeg()
         if args.command == "build":
@@ -39,6 +57,24 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     print(set_dir)
+    return 0
+
+
+def _replay(set_dir: Path, pace: Pace, run_id: str | None) -> int:
+    try:
+        settings = get_settings()
+        run_id = check_run_id(run_id or new_run_id())
+        manifest = read_manifest(set_dir)
+    except (SettingsError, ValueError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    configure_logging()
+    print(replay_stream_id(manifest.name, run_id), flush=True)
+    try:
+        asyncio.run(play_replay(set_dir, settings, run_id=run_id, pace=pace))
+    except ReplayMediaError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     return 0
 
 

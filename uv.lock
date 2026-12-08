@@ -2450,6 +2450,7 @@ dependencies = [
     { name = "python-dotenv" },
     { name = "redis" },
     { name = "sqlalchemy", extra = ["asyncio"] },
+    { name = "stakeout-contracts" },
     { name = "structlog" },
 ]
 
@@ -2463,6 +2464,7 @@ requires-dist = [
     { name = "python-dotenv", specifier = ">=1.0" },
     { name = "redis", specifier = ">=5.2" },
     { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0.36" },
+    { name = "stakeout-contracts", editable = "packages/contracts/python" },
     { name = "structlog", specifier = ">=24.4" },
 ]
 

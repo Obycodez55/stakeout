@@ -45,3 +45,9 @@ replay-build src name *args:
 
 replay-synth:
     uv run stakeout-capture synth
+
+replay name *args:
+    uv run stakeout-capture replay {{name}} {{args}}
+
+bus-tail stream:
+    uv run python -m stakeout_shared.bus {{stream}}

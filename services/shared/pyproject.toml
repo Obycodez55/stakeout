@@ -11,8 +11,12 @@ dependencies = [
     "python-dotenv>=1.0",
     "redis>=5.2",
     "sqlalchemy[asyncio]>=2.0.36",
+    "stakeout-contracts",
     "structlog>=24.4",
 ]
+
+[tool.uv.sources]
+stakeout-contracts = { workspace = true }
 
 [build-system]
 requires = ["hatchling"]
