@@ -1,6 +1,9 @@
+import io
+import uuid
+import wave
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, Literal, Protocol, TypedDict
+from typing import Any, Literal, Protocol, TypedDict, runtime_checkable
 
 
 class Message(TypedDict):
@@ -13,12 +16,14 @@ class Usage:
     input_tokens: int = 0
     output_tokens: int = 0
     cached_input_tokens: int = 0
+    audio_seconds: float = 0.0
 
     def __add__(self, other: "Usage") -> "Usage":
         return Usage(
             self.input_tokens + other.input_tokens,
             self.output_tokens + other.output_tokens,
             self.cached_input_tokens + other.cached_input_tokens,
+            self.audio_seconds + other.audio_seconds,
         )
 
 
@@ -26,6 +31,34 @@ class Usage:
 class Completion:
     text: str
     usage: Usage
+
+
+@dataclass(frozen=True)
+class SpeechSegment:
+    text: str
+    no_speech_prob: float
+    avg_logprob: float
+    compression_ratio: float
+
+
+@dataclass(frozen=True)
+class Transcription:
+    segments: list[SpeechSegment]
+    language: str | None
+    audio_seconds: float
+
+
+@dataclass(frozen=True)
+class Transcript:
+    text: str
+    has_speech: bool
+    language: str | None
+    model_call_id: uuid.UUID | None
+
+
+def wav_seconds(wav: bytes) -> float:
+    with wave.open(io.BytesIO(wav), "rb") as w:
+        return w.getnframes() / w.getframerate()
 
 
 class ProviderError(Exception):
@@ -38,6 +71,11 @@ class ProviderError(Exception):
 
 
 class Adapter(Protocol):
+    async def aclose(self) -> None: ...
+
+
+@runtime_checkable
+class ChatAdapter(Adapter, Protocol):
     async def complete(
         self,
         model: str,
@@ -47,4 +85,9 @@ class Adapter(Protocol):
         max_tokens: int,
     ) -> Completion: ...
 
-    async def aclose(self) -> None: ...
+
+@runtime_checkable
+class SpeechAdapter(Adapter, Protocol):
+    async def prepare(self, model: str) -> None: ...
+
+    async def transcribe(self, model: str, wav: bytes, prompt: str | None) -> Transcription: ...

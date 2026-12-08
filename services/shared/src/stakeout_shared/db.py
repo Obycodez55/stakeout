@@ -6,6 +6,7 @@ from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
+    Boolean,
     DateTime,
     Float,
     ForeignKey,
@@ -14,6 +15,7 @@ from sqlalchemy import (
     MetaData,
     Numeric,
     Text,
+    UniqueConstraint,
     func,
     text,
 )
@@ -126,10 +128,28 @@ class ModelCall(Base):
     input_tokens: Mapped[int | None] = mapped_column(Integer)
     output_tokens: Mapped[int | None] = mapped_column(Integer)
     cached_input_tokens: Mapped[int | None] = mapped_column(Integer)
+    audio_seconds: Mapped[float | None] = mapped_column(Float)
     cost_usd: Mapped[Decimal | None] = mapped_column(Numeric)
     latency_ms: Mapped[int] = mapped_column(Integer)
     outcome: Mapped[str] = mapped_column(Text)
     error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = _timestamp(server_default=func.now())
+
+
+class TranscriptChunk(Base):
+    __tablename__ = "transcript_chunks"
+    __table_args__ = (UniqueConstraint("stream_id", "capture_id", "seq"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True, default=uuid7)
+    stream_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("streams.id"))
+    capture_id: Mapped[str] = mapped_column(ForeignKey("capture_sessions.id"))
+    seq: Mapped[int] = mapped_column(Integer)
+    stream_time_start: Mapped[float] = mapped_column(Float)
+    stream_time_end: Mapped[float] = mapped_column(Float)
+    text: Mapped[str] = mapped_column(Text)
+    has_speech: Mapped[bool] = mapped_column(Boolean)
+    language: Mapped[str | None] = mapped_column(Text)
+    model_call_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("model_calls.id"))
     created_at: Mapped[datetime] = _timestamp(server_default=func.now())
 
 

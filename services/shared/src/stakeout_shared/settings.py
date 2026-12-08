@@ -18,6 +18,7 @@ FLAT_ENV_NAMES: dict[str, tuple[str, str]] = {
     "S3_SECRET_KEY": ("storage", "secret_key"),
     "S3_BUCKET": ("storage", "bucket"),
     "ANTHROPIC_API_KEY": ("models", "anthropic_api_key"),
+    "GROQ_API_KEY": ("models", "groq_api_key"),
 }
 
 ENV_FILE = ".env"
@@ -63,8 +64,9 @@ class ModelsSettings(BaseModel):
     profile: str = "local"
     roles: dict[str, str] = Field(default_factory=dict)
     anthropic_api_key: SecretStr | None = None
+    groq_api_key: SecretStr | None = None
 
-    @field_validator("anthropic_api_key")
+    @field_validator("anthropic_api_key", "groq_api_key")
     @classmethod
     def _blank_is_unset(cls, value: SecretStr | None) -> SecretStr | None:
         return value if value and value.get_secret_value() else None

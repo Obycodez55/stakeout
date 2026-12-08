@@ -25,6 +25,7 @@ build/
 replays/**/media/
 replays/_synthetic/
 *.wav
+!services/workers/perception/tests/speech.wav
 *.mp3
 *.mp4
 *.m4a

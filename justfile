@@ -15,10 +15,13 @@ typecheck:
     uv run mypy
 
 test:
-    uv run pytest
+    uv run pytest -m "not contract"
 
 test-unit:
-    uv run pytest -m "not integration"
+    uv run pytest -m "not integration and not contract"
+
+test-contract:
+    uv run pytest -m contract
 
 gen-contracts:
     find packages/contracts/python/src/stakeout_contracts -name '*.py' -delete
@@ -54,6 +57,9 @@ replay name *args:
 
 capture-worker:
     uv run stakeout-capture worker
+
+perception-worker:
+    uv run stakeout-perception
 
 capture-switch platform state:
     uv run python -m stakeout_shared.capture_switch {{platform}} {{state}}

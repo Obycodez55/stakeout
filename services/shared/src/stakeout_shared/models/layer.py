@@ -2,7 +2,7 @@ import asyncio
 import importlib.util
 import time
 import uuid
-from collections.abc import Collection, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from decimal import Decimal
 from typing import Any
 
@@ -12,7 +12,16 @@ from sqlalchemy import insert
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from stakeout_shared.db import OUTCOME_ERROR, OUTCOME_FALLBACK, OUTCOME_OK, ModelCall, uuid7
-from stakeout_shared.models.base import Adapter, Message, ProviderError, Usage
+from stakeout_shared.models.base import (
+    Adapter,
+    ChatAdapter,
+    Message,
+    ProviderError,
+    SpeechAdapter,
+    SpeechSegment,
+    Transcript,
+    Usage,
+)
 from stakeout_shared.models.config import (
     ModelConfigError,
     ModelRef,
@@ -26,7 +35,16 @@ from stakeout_shared.settings import ModelsSettings
 
 log = structlog.get_logger("stakeout.models")
 
-PROVIDERS = ("anthropic", "ollama")
+EXTRA_MODULES = {
+    "anthropic": "anthropic",
+    "ollama": "ollama",
+    "groq": "groq",
+    "mlx": "mlx_whisper",
+}
+
+NO_SPEECH_PROB = 0.6
+NO_SPEECH_LOGPROB = -1.0
+MAX_COMPRESSION_RATIO = 2.4
 
 
 class ModelUnavailableError(Exception):
@@ -40,12 +58,26 @@ class InvalidStructuredOutputError(Exception):
     pass
 
 
+def is_speech(segment: SpeechSegment) -> bool:
+    silent = segment.no_speech_prob > NO_SPEECH_PROB and segment.avg_logprob < NO_SPEECH_LOGPROB
+    return not silent and segment.compression_ratio <= MAX_COMPRESSION_RATIO
+
+
 def _adapter(provider: str, settings: ModelsSettings) -> Adapter:
     if provider == "anthropic":
         from stakeout_shared.models.anthropic_adapter import AnthropicAdapter
 
         key = settings.anthropic_api_key
         return AnthropicAdapter(key.get_secret_value() if key else None)
+    if provider == "groq":
+        from stakeout_shared.models.groq_adapter import GroqAdapter
+
+        groq_key = settings.groq_api_key
+        return GroqAdapter(groq_key.get_secret_value() if groq_key else None)
+    if provider == "mlx":
+        from stakeout_shared.models.mlx_adapter import MlxAdapter
+
+        return MlxAdapter()
     from stakeout_shared.models.ollama_adapter import OllamaAdapter
 
     return OllamaAdapter()
@@ -77,9 +109,9 @@ class Models:
         chains = resolve_roles(models_file, settings.profile, settings.roles, list(roles))
         providers = {ref.provider for chain in chains.values() for ref in chain.models}
         for provider in sorted(providers):
-            if provider not in PROVIDERS:
+            if provider not in EXTRA_MODULES:
                 raise ModelConfigError(f"unknown model provider {provider!r}")
-            if importlib.util.find_spec(provider) is None:
+            if importlib.util.find_spec(EXTRA_MODULES[provider]) is None:
                 raise ModelConfigError(
                     f"provider {provider!r} needs the extra: install stakeout-shared[{provider}]"
                 )
@@ -121,6 +153,46 @@ class Models:
         assert isinstance(result, schema)
         return result
 
+    async def prepare(self, role: str) -> None:
+        for ref in self._chain(role).models:
+            adapter = self._adapters[ref.provider]
+            if isinstance(adapter, SpeechAdapter):
+                await adapter.prepare(ref.model)
+
+    async def transcribe(
+        self,
+        role: str,
+        wav: bytes,
+        *,
+        prompt: str | None = None,
+        stream_id: uuid.UUID | None = None,
+    ) -> Transcript:
+        language: list[str | None] = []
+
+        async def attempt(ref: ModelRef, spent: list[Usage]) -> list[SpeechSegment]:
+            adapter = self._adapters[ref.provider]
+            if not isinstance(adapter, SpeechAdapter):
+                raise ProviderError(f"{ref.provider} can't transcribe", config_error=True)
+            result = await adapter.transcribe(ref.model, wav, prompt)
+            spent.append(Usage(audio_seconds=result.audio_seconds))
+            language.append(result.language)
+            return result.segments
+
+        segments, call_id = await self._run(role, None, stream_id, attempt)
+        text = " ".join(s.text.strip() for s in segments if is_speech(s) and s.text.strip())
+        return Transcript(
+            text=text,
+            has_speech=bool(text),
+            language=language[-1] if text else None,
+            model_call_id=call_id,
+        )
+
+    def _chain(self, role: str) -> RoleChain:
+        chain = self._chains.get(role)
+        if chain is None:
+            raise ModelConfigError(f"role {role!r} wasn't loaded by this process")
+        return chain
+
     async def _call(
         self,
         role: str,
@@ -131,16 +203,27 @@ class Models:
         stream_id: uuid.UUID | None,
         max_tokens: int,
     ) -> str | BaseModel:
-        chain = self._chains.get(role)
-        if chain is None:
-            raise ModelConfigError(f"role {role!r} wasn't loaded by this process")
+        async def attempt(ref: ModelRef, spent: list[Usage]) -> str | BaseModel:
+            return await self._attempt(ref, prompt, system, schema, max_tokens, spent)
+
+        result, _ = await self._run(role, prompt_version, stream_id, attempt)
+        return result
+
+    async def _run[T](
+        self,
+        role: str,
+        prompt_version: str | None,
+        stream_id: uuid.UUID | None,
+        attempt: Callable[[ModelRef, list[Usage]], Awaitable[T]],
+    ) -> tuple[T, uuid.UUID | None]:
+        chain = self._chain(role)
         errors: list[str] = []
         for index, ref in enumerate(chain.models):
             spent: list[Usage] = []
             started = time.monotonic()
             try:
                 async with asyncio.timeout(chain.timeout_seconds):
-                    result = await self._attempt(ref, prompt, system, schema, max_tokens, spent)
+                    result = await attempt(ref, spent)
             except (ProviderError, InvalidStructuredOutputError, TimeoutError) as exc:
                 error = str(exc) or f"timed out after {chain.timeout_seconds}s"
                 errors.append(f"{ref}: {error}")
@@ -157,10 +240,10 @@ class Models:
                     "error" if last or getattr(exc, "config_error", False) else "warning",
                 )
                 continue
-            await self._record(
+            call_id = await self._record(
                 chain.role, ref, prompt_version, stream_id, spent, started, OUTCOME_OK, None, "info"
             )
-            return result
+            return result, call_id
         raise ModelUnavailableError(role, errors)
 
     async def _attempt(
@@ -173,6 +256,8 @@ class Models:
         spent: list[Usage],
     ) -> str | BaseModel:
         adapter = self._adapters[ref.provider]
+        if not isinstance(adapter, ChatAdapter):
+            raise ProviderError(f"{ref.provider} can't generate text", config_error=True)
         json_schema = schema.model_json_schema() if schema else None
         messages: list[Message] = [{"role": "user", "content": prompt}]
         for retry in (False, True):
@@ -213,10 +298,12 @@ class Models:
         outcome: str,
         error: str | None,
         level: str,
-    ) -> None:
+    ) -> uuid.UUID | None:
         usage = sum(spent, Usage()) if spent else None
         price = self._models_file.price(ref)
         cost = cost_usd(price, usage) if usage else None
+        tokens = usage if usage and not usage.audio_seconds else None
+        audio = usage if usage and usage.audio_seconds else None
         if usage and cost is None and ref not in self._unpriced:
             self._unpriced.add(ref)
             log.warning("model.price_missing", provider=ref.provider, model=ref.model)
@@ -227,9 +314,10 @@ class Models:
             "provider": ref.provider,
             "model": ref.model,
             "prompt_version": prompt_version,
-            "input_tokens": usage.input_tokens if usage else None,
-            "output_tokens": usage.output_tokens if usage else None,
-            "cached_input_tokens": usage.cached_input_tokens if usage else None,
+            "input_tokens": tokens.input_tokens if tokens else None,
+            "output_tokens": tokens.output_tokens if tokens else None,
+            "cached_input_tokens": tokens.cached_input_tokens if tokens else None,
+            "audio_seconds": audio.audio_seconds if audio else None,
             "cost_usd": cost,
             "latency_ms": round((time.monotonic() - started) * 1000),
             "outcome": outcome,
@@ -237,12 +325,15 @@ class Models:
         }
         getattr(log, level)("model.call", **_loggable(row))
         if self._engine is None:
-            return
+            return None
         try:
             async with self._engine.begin() as connection:
                 await connection.execute(insert(ModelCall).values(**row))
         except Exception:
             log.exception("model.call_log_failed", id=str(row["id"]))
+            return None
+        call_id: uuid.UUID = row["id"]
+        return call_id
 
 
 def _loggable(row: dict[str, Any]) -> dict[str, Any]:

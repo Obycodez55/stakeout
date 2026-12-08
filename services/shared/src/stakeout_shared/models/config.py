@@ -4,11 +4,12 @@ from decimal import Decimal
 from importlib.resources import files
 from typing import NamedTuple
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from stakeout_shared.models.base import Usage
 
 MTOK = Decimal(1_000_000)
+SECONDS_PER_MINUTE = Decimal(60)
 
 
 class ModelConfigError(Exception):
@@ -31,9 +32,20 @@ class ModelRef(NamedTuple):
 
 
 class Price(BaseModel):
-    input_per_mtok: Decimal = Field(ge=0)
-    output_per_mtok: Decimal = Field(ge=0)
+    input_per_mtok: Decimal | None = Field(default=None, ge=0)
+    output_per_mtok: Decimal | None = Field(default=None, ge=0)
     cached_input_per_mtok: Decimal | None = Field(default=None, ge=0)
+    audio_per_minute: Decimal | None = Field(default=None, ge=0)
+    min_billed_audio_seconds: Decimal = Field(default=Decimal(0), ge=0)
+
+    @model_validator(mode="after")
+    def _priced(self) -> "Price":
+        tokens = (self.input_per_mtok, self.output_per_mtok)
+        if None in tokens and tokens != (None, None):
+            raise ValueError("token prices need both input_per_mtok and output_per_mtok")
+        if tokens == (None, None) and self.audio_per_minute is None:
+            raise ValueError("a price needs token prices or audio_per_minute")
+        return self
 
 
 class RoleConfig(BaseModel):
@@ -87,12 +99,21 @@ def resolve_roles(
 def cost_usd(price: Price | None, usage: Usage) -> Decimal | None:
     if price is None:
         return None
-    if usage.cached_input_tokens and price.cached_input_per_mtok is None:
-        return None
-    uncached = usage.input_tokens - usage.cached_input_tokens
-    total = (
-        uncached * price.input_per_mtok
-        + usage.cached_input_tokens * (price.cached_input_per_mtok or Decimal(0))
-        + usage.output_tokens * price.output_per_mtok
-    )
-    return total / MTOK
+    total = Decimal(0)
+    if usage.input_tokens or usage.output_tokens or usage.cached_input_tokens:
+        if price.input_per_mtok is None or price.output_per_mtok is None:
+            return None
+        if usage.cached_input_tokens and price.cached_input_per_mtok is None:
+            return None
+        uncached = usage.input_tokens - usage.cached_input_tokens
+        total += (
+            uncached * price.input_per_mtok
+            + usage.cached_input_tokens * (price.cached_input_per_mtok or Decimal(0))
+            + usage.output_tokens * price.output_per_mtok
+        ) / MTOK
+    if usage.audio_seconds:
+        if price.audio_per_minute is None:
+            return None
+        billed = max(Decimal(str(usage.audio_seconds)), price.min_billed_audio_seconds)
+        total += billed * price.audio_per_minute / SECONDS_PER_MINUTE
+    return total

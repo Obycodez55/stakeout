@@ -95,10 +95,18 @@ def calls(logs: list[MutableMapping[str, Any]]) -> list[MutableMapping[str, Any]
 
 def test_the_committed_models_file_resolves_both_profiles() -> None:
     models_file = load_models_file()
-    local = resolve_roles(models_file, "local", {}, ["notes", "fuser"])
-    cloud = resolve_roles(models_file, "cloud", {}, ["notes", "fuser"])
+    local = resolve_roles(models_file, "local", {}, ["notes", "fuser", "stt"])
+    cloud = resolve_roles(models_file, "cloud", {}, ["notes", "fuser", "stt"])
     assert local["notes"].models == (ModelRef("ollama", "qwen3-vl:4b"),)
-    assert cloud["fuser"].models[0] == ModelRef("anthropic", "claude-haiku-5-5")
+    assert local["stt"].models == (ModelRef("mlx", "whisper-large-v3-turbo"),)
+    assert cloud["fuser"].models == (
+        ModelRef("anthropic", "claude-haiku-5-5"),
+        ModelRef("groq", "openai/gpt-oss-20b"),
+    )
+    assert cloud["stt"].models == (
+        ModelRef("groq", "whisper-large-v3-turbo"),
+        ModelRef("mlx", "whisper-large-v3-turbo"),
+    )
     for chain in [*local.values(), *cloud.values()]:
         for ref in chain.models:
             assert models_file.price(ref) is not None
@@ -292,7 +300,7 @@ def test_an_unknown_provider_fails_at_startup() -> None:
 
 async def test_from_settings_builds_only_the_providers_its_roles_use() -> None:
     models = Models.from_settings(ModelsSettings(profile="cloud"), None, roles=["fuser"])
-    assert set(models._adapters) == {"anthropic"}
+    assert set(models._adapters) == {"anthropic", "groq"}
     await models.aclose()
 
 
@@ -310,6 +318,7 @@ def test_models_settings_come_from_the_environment(
         "MODELS__PROFILE": "cloud",
         "MODELS__ROLES__NOTES": "ollama:llama3.2,anthropic:claude-haiku-5-5",
         "ANTHROPIC_API_KEY": "sk-test-not-real",
+        "GROQ_API_KEY": "gsk-test-not-real",
     }.items():
         monkeypatch.setenv(name, value)
     models = get_settings().models
@@ -317,10 +326,13 @@ def test_models_settings_come_from_the_environment(
     assert models.roles == {"notes": "ollama:llama3.2,anthropic:claude-haiku-5-5"}
     assert models.anthropic_api_key is not None
     assert models.anthropic_api_key.get_secret_value() == "sk-test-not-real"
+    assert models.groq_api_key is not None
+    assert models.groq_api_key.get_secret_value() == "gsk-test-not-real"
 
 
-def test_a_blank_anthropic_key_is_unset() -> None:
+def test_blank_api_keys_are_unset() -> None:
     assert ModelsSettings(anthropic_api_key="").anthropic_api_key is None
+    assert ModelsSettings(groq_api_key="").groq_api_key is None
     assert ModelsSettings().profile == "local"
 
 

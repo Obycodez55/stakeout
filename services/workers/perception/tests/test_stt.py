@@ -1,0 +1,385 @@
+import asyncio
+import io
+import json
+import uuid
+import wave
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+import structlog
+from sqlalchemy import insert, select
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from stakeout_contracts import Audio, MediaSegment, TranscriptChunk
+from stakeout_perception.stt import STAGE, STT_ROLE, StreamNotRegisteredError, Transcriber
+from stakeout_shared.bus import CAPTURE_SEGMENT, PERCEPTION_TRANSCRIPT, consume, publish
+from stakeout_shared.db import CaptureSession, ModelCall, Stream
+from stakeout_shared.db import TranscriptChunk as TranscriptRow
+from stakeout_shared.models import Models, ModelUnavailableError
+from stakeout_shared.models.base import ProviderError, SpeechSegment, Transcription
+from stakeout_shared.models.config import load_models_file, resolve_roles
+from stakeout_shared.redis import create_redis
+from stakeout_shared.segments import MEDIA_SEGMENT, segment_message_id
+from stakeout_shared.settings import Settings
+from stakeout_shared.storage import S3Client, create_s3_client
+
+pytestmark = pytest.mark.integration
+
+STREAM_ID = "yt:abc123"
+CAPTURE_ID = "cap-1"
+
+
+def wav(seconds: float = 5.0) -> bytes:
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(16_000)
+        w.writeframes(b"\0\0" * int(seconds * 16_000))
+    return buffer.getvalue()
+
+
+def speech(text: str) -> list[SpeechSegment]:
+    return [SpeechSegment(text, no_speech_prob=0.05, avg_logprob=-0.2, compression_ratio=1.1)]
+
+
+class FakeWhisper:
+    def __init__(self) -> None:
+        self.calls: list[tuple[bytes, str | None]] = []
+        self.replies: dict[int, list[SpeechSegment] | Exception] = {}
+
+    async def prepare(self, model: str) -> None:
+        pass
+
+    async def transcribe(self, model: str, wav: bytes, prompt: str | None) -> Transcription:
+        self.calls.append((wav, prompt))
+        reply = self.replies.get(len(self.calls), speech(f" words of call {len(self.calls)}"))
+        if isinstance(reply, Exception):
+            raise reply
+        return Transcription(reply, "en", 5.0)
+
+    async def aclose(self) -> None:
+        pass
+
+
+class FakeDetector:
+    def __init__(self) -> None:
+        self.seconds = 5.0
+        self.heard: list[int] = []
+
+    def speech_seconds(self, samples: Any) -> float:
+        self.heard.append(len(samples))
+        return self.seconds
+
+
+@pytest.fixture
+async def redis(settings: Settings) -> AsyncIterator[Any]:
+    client = create_redis(settings.redis)
+    yield client
+    await client.aclose()
+
+
+@pytest.fixture
+async def s3(settings: Settings, bucket: str) -> AsyncIterator[S3Client]:
+    async with create_s3_client(settings.storage) as client:
+        yield client
+
+
+@pytest.fixture
+async def stream_pk(database: AsyncEngine) -> uuid.UUID:
+    async with database.begin() as conn:
+        pk = await conn.scalar(
+            insert(Stream)
+            .values(stream_id=STREAM_ID, platform="youtube", url="https://x", status="live")
+            .returning(Stream.id)
+        )
+        assert isinstance(pk, uuid.UUID)
+        await conn.execute(
+            insert(CaptureSession).values(
+                id=CAPTURE_ID, stream_id=pk, source="server", stream_time_offset=100.0
+            )
+        )
+    return pk
+
+
+@pytest.fixture
+def whisper() -> FakeWhisper:
+    return FakeWhisper()
+
+
+@pytest.fixture
+def detector() -> FakeDetector:
+    return FakeDetector()
+
+
+@pytest.fixture
+def transcriber(
+    settings: Settings,
+    database: AsyncEngine,
+    redis: Any,
+    s3: S3Client,
+    stream_pk: uuid.UUID,
+    whisper: FakeWhisper,
+    detector: FakeDetector,
+) -> Transcriber:
+    models_file = load_models_file()
+    chains = resolve_roles(models_file, "local", {}, [STT_ROLE])
+    models = Models(chains, models_file, {"mlx": whisper}, database)
+    return Transcriber(settings, database, redis, s3, models, detector.speech_seconds)
+
+
+async def segment(
+    s3: S3Client, bucket: str, seq: int, *, codec: str = "pcm_s16le", audio: bytes | None = None
+) -> MediaSegment:
+    key = f"live/x/{CAPTURE_ID}/audio/{seq}.wav"
+    body = audio or wav()
+    await s3.put_object(Bucket=bucket, Key=key, Body=body)
+    return MediaSegment(
+        stream_id=STREAM_ID,
+        source="server",
+        capture_id=CAPTURE_ID,
+        seq=seq,
+        stream_time=100.0 + seq * 5.0,
+        wall_time=datetime.now(UTC),
+        audio=Audio(uri=f"s3://{bucket}/{key}", codec=codec, sample_rate=16_000, duration=5.0),
+    )
+
+
+async def published(redis: Any) -> list[tuple[str, TranscriptChunk]]:
+    return [
+        (fields[b"id"].decode(), TranscriptChunk.model_validate(json.loads(fields[b"data"])))
+        for _, fields in await redis.xrange(PERCEPTION_TRANSCRIPT)
+    ]
+
+
+async def rows(database: AsyncEngine) -> list[Any]:
+    async with database.connect() as conn:
+        return list((await conn.execute(select(TranscriptRow).order_by(TranscriptRow.seq))).all())
+
+
+async def test_a_segment_becomes_a_stored_and_published_chunk(
+    transcriber: Transcriber,
+    database: AsyncEngine,
+    redis: Any,
+    s3: S3Client,
+    bucket: str,
+    stream_pk: uuid.UUID,
+    whisper: FakeWhisper,
+) -> None:
+    audio = wav(5.0)
+    await transcriber.handle(await segment(s3, bucket, 0, audio=audio))
+
+    assert whisper.calls == [(audio, None)]
+    (row,) = await rows(database)
+    assert (row.stream_id, row.capture_id, row.seq) == (stream_pk, CAPTURE_ID, 0)
+    assert (row.stream_time_start, row.stream_time_end) == (100.0, 105.0)
+    assert (row.text, row.has_speech, row.language) == ("words of call 1", True, "en")
+    async with database.connect() as conn:
+        call = (await conn.execute(select(ModelCall))).one()
+    assert (row.model_call_id, call.stream_id, call.audio_seconds) == (call.id, stream_pk, 5.0)
+
+    ((msg_id, chunk),) = await published(redis)
+    assert msg_id == f"{STREAM_ID}:{CAPTURE_ID}:0:transcript"
+    assert chunk.model_dump() == {
+        "stream_id": STREAM_ID,
+        "capture_id": CAPTURE_ID,
+        "seq": 0,
+        "stream_time_start": 100.0,
+        "stream_time_end": 105.0,
+        "text": "words of call 1",
+        "has_speech": True,
+        "language": "en",
+        "created_at": row.created_at,
+    }
+
+
+async def test_a_redelivery_republishes_the_stored_row_without_a_model_call(
+    transcriber: Transcriber,
+    database: AsyncEngine,
+    redis: Any,
+    s3: S3Client,
+    bucket: str,
+    whisper: FakeWhisper,
+) -> None:
+    message = await segment(s3, bucket, 0)
+    await transcriber.handle(message)
+    await transcriber.handle(message)
+
+    assert len(whisper.calls) == 1
+    assert len(await rows(database)) == 1
+    async with database.connect() as conn:
+        assert len((await conn.execute(select(ModelCall))).all()) == 1
+    (first_id, first), (second_id, second) = await published(redis)
+    assert first_id == second_id
+    assert first == second
+
+
+async def test_the_previous_chunk_is_the_prompt(
+    transcriber: Transcriber, s3: S3Client, bucket: str, whisper: FakeWhisper
+) -> None:
+    previous = ("lorem ipsum " * 30).strip()
+    whisper.replies[1] = speech(" " + previous)
+    await transcriber.handle(await segment(s3, bucket, 0))
+    await transcriber.handle(await segment(s3, bucket, 1))
+    prompt = whisper.calls[1][1]
+    assert prompt is not None
+    assert previous.endswith(" " + prompt)
+    assert 190 <= len(prompt) <= 200
+
+
+async def test_a_chunk_never_waits_for_the_previous_one(
+    transcriber: Transcriber, database: AsyncEngine, s3: S3Client, bucket: str, whisper: FakeWhisper
+) -> None:
+    await transcriber.handle(await segment(s3, bucket, 4))
+    assert whisper.calls[0][1] is None
+    assert [row.seq for row in await rows(database)] == [4]
+
+
+async def test_a_chunk_with_no_speech_is_stored_empty(
+    transcriber: Transcriber,
+    database: AsyncEngine,
+    redis: Any,
+    s3: S3Client,
+    bucket: str,
+    whisper: FakeWhisper,
+) -> None:
+    whisper.replies[1] = [SpeechSegment(" Thank you.", 0.92, -1.4, 0.6)]
+    await transcriber.handle(await segment(s3, bucket, 0))
+    await transcriber.handle(await segment(s3, bucket, 1))
+
+    silent = (await rows(database))[0]
+    assert (silent.text, silent.has_speech, silent.language) == ("", False, None)
+    assert whisper.calls[1][1] is None
+    (_, chunk), _ = await published(redis)
+    assert (chunk.text, chunk.has_speech, chunk.language) == ("", False, None)
+
+
+async def test_a_chunk_without_voice_skips_the_model_and_the_next_prompt(
+    transcriber: Transcriber,
+    database: AsyncEngine,
+    redis: Any,
+    s3: S3Client,
+    bucket: str,
+    whisper: FakeWhisper,
+    detector: FakeDetector,
+) -> None:
+    detector.seconds = 0.4
+    await transcriber.handle(await segment(s3, bucket, 0))
+    detector.seconds = 0.5
+    await transcriber.handle(await segment(s3, bucket, 1))
+
+    assert detector.heard == [80_000, 80_000]
+    assert whisper.calls == [(wav(), None)]
+    silent, spoken = await rows(database)
+    assert (silent.text, silent.has_speech, silent.language, silent.model_call_id) == (
+        "",
+        False,
+        None,
+        None,
+    )
+    assert (spoken.text, spoken.has_speech) == ("words of call 1", True)
+    async with database.connect() as conn:
+        assert len((await conn.execute(select(ModelCall))).all()) == 1
+    (_, chunk), _ = await published(redis)
+    assert (chunk.text, chunk.has_speech, chunk.language) == ("", False, None)
+
+
+async def test_an_unknown_codec_is_logged_and_acked(
+    transcriber: Transcriber,
+    database: AsyncEngine,
+    redis: Any,
+    s3: S3Client,
+    bucket: str,
+    whisper: FakeWhisper,
+) -> None:
+    with structlog.testing.capture_logs() as logs:
+        await transcriber.handle(await segment(s3, bucket, 0, codec="opus"))
+    assert [e for e in logs if e["event"] == "bus.unknown_value"] == [
+        {"event": "bus.unknown_value", "field": "audio", "value": "opus@16000", "log_level": "info"}
+    ]
+    assert whisper.calls == []
+    assert await rows(database) == []
+    assert await published(redis) == []
+
+
+async def test_a_failed_model_call_leaves_nothing_for_a_retry_to_trip_over(
+    transcriber: Transcriber,
+    database: AsyncEngine,
+    redis: Any,
+    s3: S3Client,
+    bucket: str,
+    whisper: FakeWhisper,
+) -> None:
+    whisper.replies[1] = ProviderError("TimeoutError")
+    message = await segment(s3, bucket, 0)
+    with pytest.raises(ModelUnavailableError):
+        await transcriber.handle(message)
+    assert await rows(database) == []
+    assert await published(redis) == []
+
+    await transcriber.handle(message)
+    assert [row.text for row in await rows(database)] == ["words of call 2"]
+
+
+async def test_a_segment_for_an_unregistered_stream_fails(
+    transcriber: Transcriber, s3: S3Client, bucket: str
+) -> None:
+    message = (await segment(s3, bucket, 0)).model_copy(update={"stream_id": "yt:nope"})
+    with pytest.raises(StreamNotRegisteredError):
+        await transcriber.handle(message)
+
+
+async def test_a_duplicate_bus_message_is_transcribed_once(
+    transcriber: Transcriber,
+    settings: Settings,
+    database: AsyncEngine,
+    redis: Any,
+    s3: S3Client,
+    bucket: str,
+    whisper: FakeWhisper,
+) -> None:
+    for seq in (0, 1):
+        message = await segment(s3, bucket, seq)
+        msg_id = segment_message_id(STREAM_ID, CAPTURE_ID, seq)
+        for _ in range(2):
+            await publish(redis, CAPTURE_SEGMENT, MEDIA_SEGMENT, msg_id, message, settings.bus)
+
+    stop, done = asyncio.Event(), asyncio.Event()
+    handled: list[int] = []
+
+    async def handle(message: MediaSegment) -> None:
+        await transcriber.handle(message)
+        handled.append(message.seq)
+        if len(handled) == 4:
+            done.set()
+
+    loop = asyncio.create_task(
+        consume(
+            redis,
+            stage=STAGE,
+            stream=CAPTURE_SEGMENT,
+            group=STAGE,
+            consumer="test",
+            model=MediaSegment,
+            handler=handle,
+            bus=settings.bus,
+            stop=stop,
+        )
+    )
+    await asyncio.wait_for(done.wait(), 10)
+    stop.set()
+    await loop
+
+    assert len(whisper.calls) == 2
+    assert whisper.calls[1][1] == "words of call 1"
+    assert [row.seq for row in await rows(database)] == [0, 1]
+    ids = [msg_id for msg_id, _ in await published(redis)]
+    assert ids == [f"{STREAM_ID}:{CAPTURE_ID}:{seq}:transcript" for seq in (0, 0, 1, 1)]
+    assert await redis.xpending(CAPTURE_SEGMENT, STAGE) == {
+        "pending": 0,
+        "min": None,
+        "max": None,
+        "consumers": [],
+    }

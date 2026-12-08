@@ -19,6 +19,7 @@ from stakeout_shared.settings import BusSettings, get_settings
 CAPTURE_SEGMENT = "stakeout.capture.segment"
 CAPTURE_REQUESTED = "stakeout.capture.requested"
 CAPTURE_ENDED = "stakeout.capture.ended"
+PERCEPTION_TRANSCRIPT = "stakeout.perception.transcript"
 
 BATCH_SIZE = 10
 MAX_BLOCK_MS = 1000

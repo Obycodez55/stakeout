@@ -19,6 +19,8 @@ dependencies = [
 [project.optional-dependencies]
 anthropic = ["anthropic>=2.18"]
 ollama = ["ollama>=0.6.5"]
+groq = ["groq>=0.30"]
+mlx = ["mlx-whisper>=0.4.2; sys_platform == 'darwin' and platform_machine == 'arm64'"]
 
 [tool.uv.sources]
 stakeout-contracts = { workspace = true }

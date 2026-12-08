@@ -8,7 +8,14 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from stakeout_shared.db import ModelCall, Stream
 from stakeout_shared.models import Models
-from stakeout_shared.models.base import Completion, Message, ProviderError, Usage
+from stakeout_shared.models.base import (
+    Completion,
+    Message,
+    ProviderError,
+    SpeechSegment,
+    Transcription,
+    Usage,
+)
 from stakeout_shared.models.config import load_models_file, resolve_roles
 
 pytestmark = pytest.mark.integration
@@ -69,3 +76,28 @@ async def test_every_attempt_writes_a_model_calls_row(database: AsyncEngine) -> 
     assert ok.created_at is not None
     for row in rows:
         assert (row.stream_id, row.role, row.prompt_version) == (stream_pk, "notes", "notes@1")
+
+
+class FiveSecondsOfSpeech:
+    async def prepare(self, model: str) -> None:
+        pass
+
+    async def transcribe(self, model: str, wav: bytes, prompt: str | None) -> Transcription:
+        return Transcription([SpeechSegment(" hi", 0.1, -0.2, 1.0)], "en", 5.0)
+
+    async def aclose(self) -> None:
+        pass
+
+
+async def test_a_transcription_returns_the_id_of_its_model_calls_row(database: AsyncEngine) -> None:
+    models_file = load_models_file()
+    chains = resolve_roles(models_file, "local", {}, ["stt"])
+    models = Models(chains, models_file, {"mlx": FiveSecondsOfSpeech()}, database)
+
+    transcript = await models.transcribe("stt", b"", prompt="earlier")
+
+    async with database.connect() as connection:
+        row = (await connection.execute(select(ModelCall))).one()
+    assert transcript.model_call_id == row.id
+    assert (row.role, row.provider, row.outcome, row.audio_seconds) == ("stt", "mlx", "ok", 5.0)
+    assert (row.input_tokens, row.output_tokens, row.cost_usd) == (None, None, Decimal(0))

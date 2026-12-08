@@ -3,3 +3,5 @@ procs:
     shell: uv run stakeout-api
   capture:
     shell: uv run stakeout-capture worker
+  perception:
+    shell: uv run stakeout-perception

@@ -1,10 +1,12 @@
 [profiles.local]
 notes = ["ollama:qwen3-vl:4b"]
 fuser = ["ollama:qwen3-vl:4b"]
+stt = ["mlx:whisper-large-v3-turbo"]
 
 [profiles.cloud]
-notes = ["anthropic:claude-haiku-5-5"]
-fuser = ["anthropic:claude-haiku-5-5"]
+notes = ["anthropic:claude-haiku-5-5", "groq:openai/gpt-oss-20b"]
+fuser = ["anthropic:claude-haiku-5-5", "groq:openai/gpt-oss-20b"]
+stt = ["groq:whisper-large-v3-turbo", "mlx:whisper-large-v3-turbo"]
 
 [roles.notes]
 timeout_seconds = 15
@@ -12,13 +14,29 @@ timeout_seconds = 15
 [roles.fuser]
 timeout_seconds = 15
 
+[roles.stt]
+timeout_seconds = 10
+
 # Anthropic list prices for prompts up to 100K tokens; longer prompts bill at $0.50 / $2.50.
 [prices."anthropic:claude-haiku-5-5"]
 input_per_mtok = "0.10"
 output_per_mtok = "0.50"
 cached_input_per_mtok = "0.01"
 
+# Groq lists no cached-input price, so a call that reports cached tokens logs a null cost.
+[prices."groq:openai/gpt-oss-20b"]
+input_per_mtok = "0.17"
+output_per_mtok = "0.36"
+
+# $0.04 per audio hour, rounded up; Groq bills every request as at least 10 seconds.
+[prices."groq:whisper-large-v3-turbo"]
+audio_per_minute = "0.000667"
+min_billed_audio_seconds = "10"
+
 [prices.ollama]
 input_per_mtok = "0"
 output_per_mtok = "0"
 cached_input_per_mtok = "0"
+
+[prices.mlx]
+audio_per_minute = "0"

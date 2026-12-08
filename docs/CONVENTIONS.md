@@ -20,7 +20,7 @@ Rules every part of the codebase follows without re-deciding them each time. The
 - Developer tools outside the workspaces: `just`, `mprocs`, `ffmpeg` and `gitleaks`, installed with Homebrew.
 - Pre-commit hook: format and lint staged files, then a gitleaks scan of staged changes (skipped if gitleaks isn't installed; CI scans everything anyway).
 - Generated code (contract types) is committed and checked for drift in CI.
-- **Python workspace:** one uv workspace at the root; the root `pyproject.toml` holds only the workspace and shared tool config (Ruff, mypy, pytest). Each member has its own `pyproject.toml` and a `src/` layout, named `stakeout-<name>` / `stakeout_<name>` (`stakeout-shared`, `stakeout-api`, `stakeout-capture`, `stakeout-contracts` at `packages/contracts/python`, and the dev-only `stakeout-testing` at `packages/testing`). Command lines come from `[project.scripts]` and are called by `just` through `uv run`.
+- **Python workspace:** one uv workspace at the root; the root `pyproject.toml` holds only the workspace and shared tool config (Ruff, mypy, pytest). Each member has its own `pyproject.toml` and a `src/` layout, named `stakeout-<name>` / `stakeout_<name>` (`stakeout-shared`, `stakeout-api`, `stakeout-capture`, `stakeout-perception`, `stakeout-contracts` at `packages/contracts/python`, and the dev-only `stakeout-testing` at `packages/testing`). Command lines come from `[project.scripts]` and are called by `just` through `uv run`.
 - **Import boundaries are enforced in CI** by import-linter (`lint-imports`, run by `just lint`): services (the API and every worker) import only `stakeout_contracts` and `stakeout_shared`, never each other.
 - Ruff: line length 100, rules `E,F,I,UP,B,SIM,ASYNC,RUF`. mypy: `strict` with the pydantic plugin. pytest: `asyncio_mode = "auto"`.
 - A tooling ecosystem arrives with its first package: the pnpm workspace and TypeScript tooling land with the web app.
@@ -103,7 +103,7 @@ Rules every part of the codebase follows without re-deciding them each time. The
 | End to end | API and web app against a running stack | Before a feature is called done |
 
 - Integration tests use Testcontainers locally and in CI, with image versions taken from `infra/docker-compose.yml`. Containers start once per session; each test gets a clean Redis database and a unique bucket. Shared fixtures live in the dev-only `stakeout-testing` package, loaded as a pytest plugin.
-- Tests that need containers are marked `@pytest.mark.integration`. `just test` runs everything, `just test-unit` only unit tests.
+- Tests that need containers are marked `@pytest.mark.integration`. `just test` runs unit and integration tests, `just test-unit` only unit tests, and `just test-contract` only the contract tests, which call paid providers and run nightly.
 - A missing tool the tests need (Docker, ffmpeg) fails loudly in CI and gives a clear install message locally; it never skips silently.
 - Test files are scoped to a feature area. Split a file when it covers unrelated flows, not by line count. Share expensive setup through a test-support module.
 - Coverage thresholds start once there's code worth gating: higher for the trigger engine, arbitration and delivery dedupe (where bugs mean wrong or duplicate alerts), a lower floor for everything else.
