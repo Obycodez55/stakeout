@@ -13,6 +13,7 @@ dependencies = [
     "sqlalchemy[asyncio]>=2.0.36",
     "stakeout-contracts",
     "structlog>=24.4",
+    "yt-dlp>=2026.12.6",
 ]
 
 [tool.uv.sources]

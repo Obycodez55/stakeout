@@ -7,14 +7,34 @@ from pathlib import Path
 from typing import Literal
 
 import structlog
+from sqlalchemy import func, update
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncEngine
 
+from stakeout_shared.db import (
+    ENDED_REPLAY_DONE,
+    SOURCE_FILE,
+    STREAM_ENDED,
+    STREAM_LIVE,
+    CaptureSession,
+    Stream,
+    create_engine,
+)
 from stakeout_shared.redis import create_redis
-from stakeout_shared.replays import FrameEntry, audio_file, read_manifest, verify_media
+from stakeout_shared.replays import (
+    FrameEntry,
+    ReplayManifest,
+    audio_file,
+    read_manifest,
+    verify_media,
+)
 from stakeout_shared.segments import SegmentFrame, publish_segment, replay_stream_id
 from stakeout_shared.settings import Settings
 from stakeout_shared.storage import create_s3_client
 
 Pace = Literal["realtime", "fast"]
+
+PLATFORM_REPLAY = "replay"
 
 log = structlog.get_logger("stakeout.replay")
 
@@ -22,6 +42,10 @@ _RUN_ID = re.compile(r"[A-Za-z0-9_-]+")
 
 
 class ReplayMediaError(RuntimeError):
+    pass
+
+
+class ReplayRunIdTakenError(RuntimeError):
     pass
 
 
@@ -39,6 +63,75 @@ def pace_delay(pace: Pace, stream_time: float, elapsed: float) -> float:
     if pace == "fast":
         return 0.0
     return max(0.0, stream_time - elapsed)
+
+
+async def _register(
+    engine: AsyncEngine, manifest: ReplayManifest, stream_id: str, run_id: str
+) -> uuid.UUID:
+    provenance = manifest.provenance
+    async with engine.begin() as conn:
+        result = await conn.execute(
+            insert(Stream)
+            .values(
+                stream_id=stream_id,
+                platform=PLATFORM_REPLAY,
+                url=provenance.origin,
+                title=manifest.name,
+                origin_stream_id=provenance.origin_stream_id,
+                start_offset=provenance.start_offset,
+                status=STREAM_LIVE,
+            )
+            .on_conflict_do_update(
+                index_elements=[Stream.stream_id],
+                set_={"status": STREAM_LIVE, "updated_at": func.now()},
+            )
+            .returning(Stream.id)
+        )
+        stream_pk: uuid.UUID = result.scalar_one()
+        stmt = insert(CaptureSession).values(
+            id=run_id, stream_id=stream_pk, source=SOURCE_FILE, last_heartbeat_at=func.now()
+        )
+        reopened = await conn.scalar(
+            stmt.on_conflict_do_update(
+                index_elements=[CaptureSession.id],
+                set_={
+                    "started_at": func.now(),
+                    "ended_at": None,
+                    "ended_reason": None,
+                    "last_seq": None,
+                    "last_heartbeat_at": func.now(),
+                },
+                where=CaptureSession.stream_id == stmt.excluded.stream_id,
+            ).returning(CaptureSession.id)
+        )
+        if reopened is None:
+            raise ReplayRunIdTakenError(
+                f"run id {run_id!r} is already used by another replay set; pick another --run-id"
+            )
+    return stream_pk
+
+
+async def _heartbeat(engine: AsyncEngine, run_id: str, seq: int) -> None:
+    async with engine.begin() as conn:
+        await conn.execute(
+            update(CaptureSession)
+            .where(CaptureSession.id == run_id)
+            .values(last_seq=seq, last_heartbeat_at=func.now())
+        )
+
+
+async def _finish(engine: AsyncEngine, stream_pk: uuid.UUID, run_id: str) -> None:
+    async with engine.begin() as conn:
+        await conn.execute(
+            update(CaptureSession)
+            .where(CaptureSession.id == run_id)
+            .values(ended_at=func.now(), ended_reason=ENDED_REPLAY_DONE)
+        )
+        await conn.execute(
+            update(Stream)
+            .where(Stream.id == stream_pk)
+            .values(status=STREAM_ENDED, updated_at=func.now())
+        )
 
 
 def frames_in(frames: Sequence[FrameEntry], start: float, duration: float) -> list[FrameEntry]:
@@ -65,8 +158,11 @@ async def play_replay(
     run_id = check_run_id(run_id or new_run_id())
     stream_id = replay_stream_id(manifest.name, run_id)
     audio = manifest.audio
+    engine = create_engine(settings.database)
     redis = create_redis(settings.redis)
     try:
+        stream_pk = await _register(engine, manifest, stream_id, run_id)
+        log.info("replay.registered", stream_id=stream_id, id=str(stream_pk), capture_id=run_id)
         async with create_s3_client(settings.storage) as s3:
             started = time.monotonic()
             for seq in range(audio.chunk_count):
@@ -89,6 +185,9 @@ async def play_replay(
                     audio=(set_dir / audio_file(seq)).read_bytes(),
                     frames=frames,
                 )
+                await _heartbeat(engine, run_id, seq)
+        await _finish(engine, stream_pk, run_id)
     finally:
         await redis.aclose()
+        await engine.dispose()
     return stream_id

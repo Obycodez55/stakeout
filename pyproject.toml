@@ -95,7 +95,7 @@ source_modules = ["stakeout_shared", "stakeout_contracts", "stakeout_api", "stak
 forbidden_modules = ["stakeout_testing"]
 
 [[tool.mypy.overrides]]
-module = ["aioboto3.*", "aiobotocore.*", "botocore.*", "testcontainers.*", "dotenv.*", "docker.*", "yaml.*"]
+module = ["aioboto3.*", "aiobotocore.*", "botocore.*", "testcontainers.*", "dotenv.*", "docker.*", "yaml.*", "yt_dlp.*"]
 ignore_missing_imports = true
 
 [tool.datamodel-codegen]

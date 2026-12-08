@@ -9,6 +9,7 @@ from stakeout_capture.ffmpeg import FfmpegMissingError, require_ffmpeg
 from stakeout_capture.replay import (
     Pace,
     ReplayMediaError,
+    ReplayRunIdTakenError,
     check_run_id,
     new_run_id,
     play_replay,
@@ -72,7 +73,7 @@ def _replay(set_dir: Path, pace: Pace, run_id: str | None) -> int:
     print(replay_stream_id(manifest.name, run_id), flush=True)
     try:
         asyncio.run(play_replay(set_dir, settings, run_id=run_id, pace=pace))
-    except ReplayMediaError as exc:
+    except (ReplayMediaError, ReplayRunIdTakenError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     return 0

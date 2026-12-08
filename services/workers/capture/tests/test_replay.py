@@ -6,18 +6,21 @@ from typing import Any
 
 import pytest
 import structlog
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from stakeout_capture.build import build_replay_set
-from stakeout_capture.replay import ReplayMediaError, play_replay
+from stakeout_capture.replay import ReplayMediaError, ReplayRunIdTakenError, play_replay
 from stakeout_capture.synth import generate_source
 from stakeout_contracts import MediaSegment
 from stakeout_shared.bus import CAPTURE_SEGMENT
+from stakeout_shared.db import CaptureSession, Stream
 from stakeout_shared.redis import create_redis
 from stakeout_shared.replays import audio_file, read_manifest
 from stakeout_shared.settings import Settings
 from stakeout_shared.storage import create_s3_client
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("database")]
 
 PATTERNS = (("smptebars", 6), ("testsrc", 6))
 
@@ -126,3 +129,77 @@ async def test_changed_media_warns_and_still_publishes(
         await play_replay(changed, settings, run_id="changed", pace="fast")
     assert any(e["event"] == "replay.media_changed" and e["files"] == 1 for e in logs)
     assert len(await segments(redis)) == manifest.audio.chunk_count
+
+
+async def registered(database: AsyncEngine) -> tuple[list[Stream], list[CaptureSession]]:
+    async with AsyncSession(database) as db:
+        streams = list(await db.scalars(select(Stream)))
+        sessions = list(await db.scalars(select(CaptureSession)))
+    return streams, sessions
+
+
+async def test_a_replay_run_registers_its_stream_and_capture_session(
+    replay_set: Path, settings: Settings, bucket: str, database: AsyncEngine
+) -> None:
+    manifest = read_manifest(replay_set)
+    await play_replay(replay_set, settings, run_id="reg", pace="fast")
+
+    streams, sessions = await registered(database)
+    assert len(streams) == len(sessions) == 1
+    stream, session = streams[0], sessions[0]
+    assert stream.stream_id == "replay:tiny:reg"
+    assert stream.platform == "replay"
+    assert stream.url == "synthetic:test"
+    assert stream.title == "tiny"
+    assert stream.status == "ended"
+    assert stream.start_offset == 0.0
+    assert stream.origin_stream_id is None
+    assert session.id == "reg"
+    assert session.stream_id == stream.id
+    assert session.source == "file"
+    assert session.ended_reason == "replay_done"
+    assert session.ended_at is not None
+    assert session.last_seq == manifest.audio.chunk_count - 1
+    assert session.last_heartbeat_at is not None
+    assert session.stream_time_offset == 0.0
+
+
+async def test_rerunning_a_run_id_reuses_its_rows(
+    replay_set: Path, settings: Settings, bucket: str, database: AsyncEngine
+) -> None:
+    await play_replay(replay_set, settings, run_id="twice", pace="fast")
+    (first_stream,), (first_session,) = await registered(database)
+
+    await play_replay(replay_set, settings, run_id="twice", pace="fast")
+
+    (stream,), (session,) = await registered(database)
+    assert stream.id == first_stream.id
+    assert session.id == first_session.id == "twice"
+    assert session.ended_reason == "replay_done"
+    assert session.ended_at is not None
+    assert first_session.ended_at is not None
+    assert session.ended_at >= first_session.ended_at
+
+
+async def test_a_run_id_used_by_another_replay_set_is_refused(
+    replay_set: Path,
+    settings: Settings,
+    bucket: str,
+    database: AsyncEngine,
+    redis: Any,
+    tmp_path: Path,
+) -> None:
+    await play_replay(replay_set, settings, run_id="shared", pace="fast")
+    other = tmp_path / "other"
+    shutil.copytree(replay_set, other)
+    raw = json.loads((other / "manifest.json").read_text())
+    (other / "manifest.json").write_text(json.dumps({**raw, "name": "other"}))
+    published = len(await segments(redis))
+
+    with pytest.raises(ReplayRunIdTakenError, match="shared"):
+        await play_replay(other, settings, run_id="shared", pace="fast")
+
+    streams, sessions = await registered(database)
+    assert [s.stream_id for s in streams] == ["replay:tiny:shared"]
+    assert len(sessions) == 1
+    assert len(await segments(redis)) == published

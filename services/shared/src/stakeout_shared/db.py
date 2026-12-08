@@ -1,11 +1,87 @@
+import os
+import time
+import uuid
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import DateTime, Float, ForeignKey, Index, Integer, MetaData, Text, func, text
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
-from sqlalchemy.orm import DeclarativeBase
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from stakeout_shared.settings import DatabaseSettings
 
+STREAM_LIVE = "live"
+STREAM_ENDED = "ended"
+
+SOURCE_FILE = "file"
+
+ENDED_REPLAY_DONE = "replay_done"
+
+
+def uuid7() -> uuid.UUID:
+    unix_ms = time.time_ns() // 1_000_000
+    rand = int.from_bytes(os.urandom(10))
+    rand_a = rand >> 68
+    rand_b = rand & ((1 << 62) - 1)
+    value = (unix_ms & ((1 << 48) - 1)) << 80 | 0x7 << 76 | rand_a << 64 | 0b10 << 62 | rand_b
+    return uuid.UUID(int=value)
+
 
 class Base(DeclarativeBase):
-    pass
+    metadata = MetaData(
+        naming_convention={
+            "ix": "ix_%(table_name)s_%(column_0_N_name)s",
+            "uq": "uq_%(table_name)s_%(column_0_N_name)s",
+            "fk": "fk_%(table_name)s_%(column_0_N_name)s_%(referred_table_name)s",
+            "pk": "pk_%(table_name)s",
+        }
+    )
+
+
+def _timestamp(**kwargs: Any) -> Mapped[datetime]:
+    return mapped_column(DateTime(timezone=True), **kwargs)
+
+
+class Stream(Base):
+    __tablename__ = "streams"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True, default=uuid7)
+    stream_id: Mapped[str] = mapped_column(Text, unique=True)
+    platform: Mapped[str] = mapped_column(Text)
+    url: Mapped[str] = mapped_column(Text)
+    title: Mapped[str | None] = mapped_column(Text)
+    broadcast_started_at: Mapped[datetime | None] = _timestamp()
+    origin_stream_id: Mapped[str | None] = mapped_column(Text)
+    start_offset: Mapped[float | None] = mapped_column(Float)
+    status: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = _timestamp(server_default=func.now())
+    updated_at: Mapped[datetime] = _timestamp(server_default=func.now(), onupdate=func.now())
+
+
+class CaptureSession(Base):
+    __tablename__ = "capture_sessions"
+    __table_args__ = (
+        Index(
+            "uq_capture_sessions_open_stream_id",
+            "stream_id",
+            unique=True,
+            postgresql_where=text("ended_at IS NULL"),
+        ),
+    )
+
+    # Text, not UUID: live sessions use a UUIDv7 string, replay sessions their run id, and the
+    # bus carries the same value as capture_id.
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    stream_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("streams.id"))
+    source: Mapped[str] = mapped_column(Text)
+    started_at: Mapped[datetime] = _timestamp(server_default=func.now())
+    ended_at: Mapped[datetime | None] = _timestamp()
+    ended_reason: Mapped[str | None] = mapped_column(Text)
+    stream_time_offset: Mapped[float] = mapped_column(Float, server_default=text("0"))
+    last_heartbeat_at: Mapped[datetime | None] = _timestamp()
+    last_seq: Mapped[int | None] = mapped_column(Integer)
+    tool_versions: Mapped[dict[str, str] | None] = mapped_column(JSONB)
 
 
 def async_database_url(url: str) -> str:

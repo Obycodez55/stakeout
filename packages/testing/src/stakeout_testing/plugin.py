@@ -1,12 +1,17 @@
 import os
 import uuid
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine
 
+from stakeout_shared.db import Base, create_engine
 from stakeout_shared.settings import (
     DatabaseSettings,
     RedisSettings,
@@ -92,3 +97,21 @@ async def bucket(settings: Settings) -> str:
     async with create_s3_client(settings.storage) as client:
         await ensure_bucket(client, settings.storage.bucket)
     return settings.storage.bucket
+
+
+@pytest.fixture(scope="session")
+def alembic_config(pytestconfig: pytest.Config, postgres_container: Any) -> Config:
+    config = Config(Path(pytestconfig.rootpath) / "services" / "shared" / "alembic.ini")
+    config.attributes["database_url"] = postgres_container.get_connection_url(driver=None)
+    command.upgrade(config, "head")
+    return config
+
+
+@pytest.fixture
+async def database(settings: Settings, alembic_config: Config) -> AsyncIterator[AsyncEngine]:
+    engine = create_engine(settings.database)
+    tables = ", ".join(table.name for table in Base.metadata.sorted_tables)
+    async with engine.begin() as connection:
+        await connection.execute(text(f"TRUNCATE {tables} CASCADE"))
+    yield engine
+    await engine.dispose()
