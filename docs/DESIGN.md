@@ -121,16 +121,16 @@ MediaSegment {
 
 Downstream stages never know which source produced a segment. Contracts live in `packages/contracts` as JSON Schema, with Python (Pydantic) and TypeScript types generated from them.
 
-Every source publishes through one **segment publisher** in `services/shared` (`stakeout_shared.segments`): it uploads the audio and frames to deterministic object keys, builds the `MediaSegment` and publishes it with a deterministic message id (`<stream_id>:<capture_id>:<seq>`). A source only produces chunks and calls it, so keys, ids and dedupe are identical whether a segment came from a replay, server capture or the extension ingest gateway, and republishing the same `seq` is harmless. Consumers dedupe on (`stream_id`, `seq`).
+Every source publishes through one **segment publisher** in `services/shared` (`stakeout_shared.segments`): it uploads the audio and frames to deterministic object keys, builds the `MediaSegment` and publishes it with a deterministic message id (`<stream_id>:<capture_id>:<seq>`). A source only produces chunks and calls it, so keys, ids and dedupe are identical whether a segment came from a replay, server capture or the extension ingest gateway, and republishing the same `seq` is harmless. Consumers dedupe on (`stream_id`, `capture_id`, `seq`): a restarted capture is a new session whose `seq` starts again at 0.
 
 Segment media: audio is cut into exact 5.0 s chunks by sample count (80,000 samples at 16 kHz mono), so `stream_time = offset + seq × 5.0` with no drift; the last chunk may be shorter. Frames are JPEG, longest side 1280 px; a frame belongs to the segment whose `[stream_time, stream_time + duration)` contains it. Server and replay audio is `pcm_s16le` in WAV; Opus is for the extension.
 
 ### 5.2 Sources
 
 **ServerCapture**
-- One worker per active stream: `yt-dlp` (YouTube) or `streamlink` (Twitch, HLS) → `ffmpeg` → segments.
+- One capture pipeline per active stream, all run by one capture worker: `yt-dlp` (YouTube) or `streamlink` (Twitch, HLS) → `ffmpeg` → segments. A dead pipeline or a restarted worker starts a new capture session ([RFC 0001](rfcs/0001-m2-server-capture-speech-timeline.md)).
 - Shared by every user following that stream.
-- **Per-platform kill switch** in config (`capture.server.youtube.enabled = false`), so a risky platform can be turned off instantly without a release.
+- **Per-platform kill switch:** defaults in settings (`CAPTURE__SERVER__YOUTUBE__ENABLED`), overridden at runtime in Redis (`just capture-switch youtube off`), so a risky platform can be turned off within seconds without a release or restart. Running captures on it stop and new ones are refused.
 
 **ExtensionCapture** (Chrome first, Manifest V3)
 - The user clicks "Watch this for me" on a stream tab.
@@ -152,7 +152,7 @@ Segment media: audio is cut into exact 5.0 s chunks by sample count (80,000 samp
 - The manifest records: integer `format_version`; name and duration; audio codec, sample rate, chunk length and count; a frames index (`stream_time`, `reason`); a sha256 per media file; provenance (origin URL or file, start/end offsets, `origin_stream_id` when it came from a live stream, ffmpeg and yt-dlp versions); build parameters (scene threshold, minimum frame gap). Readers ignore unknown fields and refuse a newer `format_version` than they know.
 - Built once by `just replay-build`: decode to 16 kHz mono, chunk by sample count, a scheduled frame every 20 s of `stream_time`, scene-change frames from ffmpeg `scdet` (threshold 0.3) kept at least 2 s apart, and a scheduled frame dropped when a scene frame lies within 2 s of it. Playback only reads, uploads and publishes; it never runs ffmpeg.
 - Anyone can rebuild a set from its provenance; a sha256 mismatch on rebuild is a warning, not a failure, since labels are keyed by relative `stream_time`. Playback warns on changed media and refuses only when a file is missing.
-- Deep links for a replay use `origin_stream_id` plus `stream_time` when present.
+- Deep links for a replay use `origin_stream_id`, the set's `start_offset` and `stream_time` when present. `just replay-record` turns one live capture session into a replay set.
 - `just replay-synth` generates a deterministic synthetic set (fixed ffmpeg `lavfi` tone and test patterns, with scene cuts) into a git-ignored path, for tests and CI. Tests assert on structure, never on media hashes.
 - Chat logs and labeled expectations join the set format with the chat sources and the eval harness.
 
@@ -176,7 +176,7 @@ Segment media: audio is cut into exact 5.0 s chunks by sample count (80,000 samp
 
 | Signal | How | Output |
 |---|---|---|
-| Speech | `stt` role in the model layer (§11.1): local `mlx-whisper`/`faster-whisper` in dev; hosted (Groq Whisper, Deepgram, OpenAI) as adapters | Timestamped transcript chunks with speaker labels |
+| Speech | `stt` role in the model layer (§11.1): local `mlx-whisper`/`faster-whisper` in dev; hosted (Groq Whisper, Deepgram, OpenAI) as adapters | Timestamped transcript chunks (speaker labels later) |
 | Vision | `vision` role in the model layer: a fast multimodal model on sampled frames | On-screen text, scene description, who/what is on screen |
 | Scene change | ffmpeg scene detection / frame diff | Extra frames at visual changes |
 | Audio energy | RMS/loudness over each segment | Energy curve (crowd noise, music, shouting) |
@@ -198,8 +198,7 @@ Moment {
   title       // "Announced the release date: March 3"
   detail
   evidence[]  // transcript quotes, frame refs, chat stats
-  confidence  // 0..1
-  hype        // hype score at that time
+  confidence  // 0..1, uncalibrated until the eval harness calibrates it
 }
 ```
 
@@ -236,7 +235,10 @@ When a user creates a trigger, a strong-tier call compiles it into:
 - a precise yes/no question for the verifier,
 - the trigger's type (one-shot or repeating) and a cooldown.
 
-### 8.3 Evaluation cascade (per new moment / transcript window)
+### 8.3 Evaluation cascade (per transcript window)
+
+Plain-English triggers read transcript windows directly, not moments; the fuser is off this path ([ADR-0005](adr/0005-triggers-read-transcript-windows.md)).
+
 1. **Prefilter** (no model): keyword/pattern match and hype threshold. Most windows stop here.
 2. **Fast-tier verifier:** "Does this evidence satisfy the trigger? Answer yes/no/unsure with a confidence and a one-line reason."
 3. **Strong-tier confirmation** only when the result is unsure or close to the threshold.
@@ -264,11 +266,13 @@ Title, one-line context, a quote or on-screen text as evidence, stream time, a d
 | `streams` | Canonical `stream_id`, platform, URL, title, status (scheduled/live/ended) |
 | `capture_sessions` | Source type, owner (for extension), health, primary/standby |
 | `segments` | Segment metadata (audio and frames live in object storage) |
-| `transcript_chunks` | Text, speaker, `stream_time`, embedding (pgvector) |
+| `transcript_chunks` | Text, `stream_time`, speech flag, embedding (pgvector) |
 | `frame_notes` | Vision output per frame |
 | `chat_windows` | Chat stats per window |
 | `moments` | The timeline (§7.1), with embedding |
 | `summaries` | Layered memory: level (minute/segment/stream), range, text |
+| `fuser_runs` | One row per fused transcript window, so a redelivered window is never fused twice |
+| `model_calls` | Every model call: role, provider, model, tokens, cost, latency, outcome |
 | `hype_points` | Hype score time series |
 | `follows` | User ↔ stream |
 | `triggers` | User triggers + compiled form |
@@ -312,7 +316,9 @@ Code never calls a provider directly. It asks for a **role**, and config maps ea
 
 | Role | Job | Needs | Starting candidates |
 |---|---|---|---|
-| `verifier` | Trigger yes/no checks, minute notes | Very fast, cheap, structured output | Claude Haiku 5.5, Groq-hosted open models, small OpenAI models |
+| `notes` | Minute notes | Fast, cheap | Same fast-tier model as `verifier` to start |
+| `fuser` | Moments from transcript windows | Fast, structured output | Same fast-tier model as `verifier` to start |
+| `verifier` | Trigger yes/no checks | Very fast, cheap, structured output | Claude Haiku 5.5, Groq-hosted open models, small OpenAI models |
 | `vision` | Read frames | Image input, cheap | Claude Haiku 5.5, Gemini Flash-class, small OpenAI models |
 | `compiler` | Turn plain-English triggers into rules | Strong reasoning, structured output | Claude Sonnet 5.5, OpenAI and Gemini equivalents |
 | `summarizer` | Segment/stream summaries, recaps | Strong writing, long context | Claude Sonnet 5.5, OpenAI and Gemini equivalents |
@@ -371,16 +377,20 @@ The capture and ingest services only talk through the contracts in `packages/con
 
 ## 13. Budgets
 
-### 13.1 Latency (p90 target: under ~20s from moment to alert)
+### 13.1 Latency (p90)
+
+Trigger alerts (under ~20s from moment to alert):
 
 | Stage | Budget |
 |---|---|
 | Capture + segmenting | ~5s (segment length) |
 | STT | ~2–4s |
-| Fuser + prefilter | ~1s |
-| Haiku verifier | ~1–2s |
-| Sonnet confirmation (only some alerts) | ~3–5s |
+| Prefilter | ~1s |
+| Fast-tier verifier | ~1–2s |
+| Strong-tier confirmation (only some alerts) | ~3–5s |
 | Delivery | ~1s |
+
+Timeline and automatic alerts (under ~30s from moment to timeline): capture and STT as above, then up to 15s of fuser window and one fast-tier fuser call. The fuser is off the trigger path ([ADR-0005](adr/0005-triggers-read-transcript-windows.md)).
 
 ### 13.2 Cost per stream-hour (estimates, shared by all followers)
 

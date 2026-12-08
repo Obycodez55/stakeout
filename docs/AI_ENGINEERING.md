@@ -18,7 +18,8 @@ Stakeout is a fixed dataflow, not an agent. Capture → perception → understan
 |---|---|---|---|
 | Perception | Speech to text per segment | `stt` | One call per ~5 s audio chunk |
 | Perception | Read sampled frames | `vision` | One call per frame (scheduled or scene change) |
-| Understanding | Minute notes | `verifier` (fast tier) | One call per minute |
+| Understanding | Minute notes | `notes` (fast tier) | One call per minute |
+| Understanding | Moments from transcript windows | `fuser` (fast tier) | One call per 15 s window, off the trigger path |
 | Understanding | Segment and stream summaries | `summarizer` | Chained, every ~10 min |
 | Understanding | Transcript embeddings | `embed` | Per transcript chunk |
 | Triggers | Compile a plain-English trigger | `compiler` | Once per trigger, when the user saves it |
@@ -73,7 +74,7 @@ Provider, model, role, prompt version, input/output/cached tokens, cost, latency
 | **Pydantic AI** | Small, typed agent framework | Agents with validated tools and outputs | **Candidate** for the Q&A tool loop (§7), against a hand-written loop |
 | **Instructor** | Returns validated Pydantic objects from a model, retrying on validation errors | Structured extraction | Not needed. Adapters use native structured output plus Pydantic validation |
 | **DSPy** | Treats prompts as programs and optimizes instructions and examples against a metric | Automatic prompt improvement | **Later**, for verifier and compiler prompts, once the eval harness exists |
-| **Langfuse / LangSmith / Phoenix** | Tracing, datasets and scoring for LLM apps | Debugging and monitoring | **Proposed:** Langfuse (open source, self-hostable) or our own call log + OpenTelemetry, decided when the model layer is built |
+| **Langfuse / LangSmith / Phoenix** | Tracing, datasets and scoring for LLM apps | Debugging and monitoring | **Not used in v1 yet.** Our own call log (`model_calls` table + `model.call` log line) covers cost and latency; Langfuse stays an option for tracing prompts and outputs ([RFC 0001](rfcs/0001-m2-server-capture-speech-timeline.md)) |
 | **promptfoo / Inspect / DeepEval / Ragas** | Evaluation frameworks | Scoring prompts and models | Our replay harness is the primary eval. These may help for prompt-level unit evals |
 
 The rule: adopt a framework when it removes work we'd otherwise do, not because it's popular. Most of Stakeout's AI work is context selection, evaluation and cost control, and no framework does that for us.
@@ -277,7 +278,6 @@ Stream content belongs to creators and platforms, and feedback belongs to users.
 
 ## 13. Open questions
 
-- Tracing: Langfuse vs. our own call log + OpenTelemetry. Decided when the model layer is built.
 - Q&A: fixed RAG vs. tool-using agent, and Pydantic AI vs. a hand-written loop. Decided by the comparison in §7.
 - Whether reranking earns its latency in Q&A.
 - When to start Layer 2: how many labeled verifier decisions are enough to train the prefilter classifier?

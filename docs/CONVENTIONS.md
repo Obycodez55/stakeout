@@ -69,7 +69,7 @@ Rules every part of the codebase follows without re-deciding them each time. The
 
 ## Model layer
 
-- Code asks for a **role** (`verifier`, `vision`, `compiler`, `summarizer`, `qa`, `stt`, `embed`), never a provider or model name. Roles map to models in config ([ADR-0002](adr/0002-provider-agnostic-models.md)).
+- Code asks for a **role** (`verifier`, `notes`, `fuser`, `vision`, `compiler`, `summarizer`, `qa`, `stt`, `embed`), never a provider or model name. Roles map to models in config ([ADR-0002](adr/0002-provider-agnostic-models.md)).
 - Every call is logged with role, provider, model, tokens, cost, latency and outcome.
 - Structured answers use the provider's structured-output feature and are validated against a schema; a response that doesn't validate counts as a failed call, not a "no".
 - Prompts live next to the code that uses them, as versioned files, so the replay evals can tell which prompt produced which result.
