@@ -101,3 +101,14 @@ def test_bus_group_has_defaults_and_reads_double_underscore_names(
     monkeypatch.setenv("BUS__MAX_DELIVERIES", "2")
     bus = get_settings().bus
     assert (bus.retention_hours, bus.max_deliveries) == (6, 2)
+
+
+@pytest.mark.usefixtures("flat_env")
+def test_capture_switch_defaults_come_from_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert get_settings().capture.server.youtube.enabled is True
+    monkeypatch.setenv("CAPTURE__SERVER__YOUTUBE__ENABLED", "false")
+    settings = get_settings()
+    assert settings.capture.server.youtube.enabled is False
+    assert settings.capture.server.twitch.enabled is True

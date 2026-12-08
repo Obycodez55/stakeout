@@ -1,6 +1,8 @@
 import asyncio
 import hashlib
 import re
+import urllib.error
+import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -163,6 +165,17 @@ async def resolve_hls(parsed: ParsedUrl, fetch: Fetch) -> ResolvedStream:
         broadcast_started_at=None,
         media_url=parsed.url,
     )
+
+
+def hls_playlist_ended(url: str, timeout: float = 10.0) -> bool:
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as response:
+            playlist: bytes = response.read()
+    except urllib.error.HTTPError as exc:
+        return exc.code in (404, 410)
+    except (urllib.error.URLError, TimeoutError):
+        return False
+    return b"#EXT-X-ENDLIST" in playlist
 
 
 _RESOLVERS = {"youtube": resolve_youtube, "twitch": resolve_twitch, "hls": resolve_hls}

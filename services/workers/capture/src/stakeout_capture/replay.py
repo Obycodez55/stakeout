@@ -11,6 +11,7 @@ from sqlalchemy import func, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from stakeout_capture.ended import publish_capture_ended
 from stakeout_shared.db import (
     ENDED_REPLAY_DONE,
     SOURCE_FILE,
@@ -187,6 +188,14 @@ async def play_replay(
                 )
                 await _heartbeat(engine, run_id, seq)
         await _finish(engine, stream_pk, run_id)
+        await publish_capture_ended(
+            redis,
+            settings.bus,
+            stream_id=stream_id,
+            capture_id=run_id,
+            last_seq=audio.chunk_count - 1 if audio.chunk_count else None,
+            reason=ENDED_REPLAY_DONE,
+        )
     finally:
         await redis.aclose()
         await engine.dispose()

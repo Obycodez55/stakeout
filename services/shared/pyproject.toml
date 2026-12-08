@@ -16,6 +16,10 @@ dependencies = [
     "yt-dlp>=2026.12.6",
 ]
 
+[project.optional-dependencies]
+anthropic = ["anthropic>=2.18"]
+ollama = ["ollama>=0.6.5"]
+
 [tool.uv.sources]
 stakeout-contracts = { workspace = true }
 

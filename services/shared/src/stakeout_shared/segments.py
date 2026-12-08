@@ -1,5 +1,6 @@
 import asyncio
 import io
+import uuid
 import wave
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -30,7 +31,13 @@ def replay_stream_id(set_name: str, run_id: str) -> str:
     return f"{REPLAY_PREFIX}{set_name}:{run_id}"
 
 
-def key_prefix(stream_id: str, source: str, capture_id: str) -> str:
+def key_prefix(
+    stream_id: str, source: str, capture_id: str, stream_pk: uuid.UUID | None = None
+) -> str:
+    if source == "server":
+        if stream_pk is None:
+            raise ValueError("server segments need the stream's database id")
+        return f"live/{stream_pk}/{capture_id}"
     if source == "file":
         suffix = f":{capture_id}"
         if not (stream_id.startswith(REPLAY_PREFIX) and stream_id.endswith(suffix)):
@@ -81,11 +88,12 @@ async def publish_segment(
     stream_time: float,
     audio: bytes,
     frames: Sequence[SegmentFrame] = (),
+    stream_pk: uuid.UUID | None = None,
 ) -> MediaSegment:
     with structlog.contextvars.bound_contextvars(
         stream_id=stream_id, capture_id=capture_id, seq=seq
     ):
-        prefix = key_prefix(stream_id, source, capture_id)
+        prefix = key_prefix(stream_id, source, capture_id, stream_pk)
         a_key = audio_key(prefix, seq)
         segment_audio = wav_audio(f"s3://{bucket}/{a_key}", audio)
         uploads = [(a_key, audio, "audio/wav")]

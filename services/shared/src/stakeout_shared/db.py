@@ -2,9 +2,21 @@ import os
 import time
 import uuid
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import DateTime, Float, ForeignKey, Index, Integer, MetaData, Text, func, text
+from sqlalchemy import (
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    MetaData,
+    Numeric,
+    Text,
+    func,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -13,10 +25,21 @@ from stakeout_shared.settings import DatabaseSettings
 
 STREAM_LIVE = "live"
 STREAM_ENDED = "ended"
+STREAM_ERROR = "error"
+STREAM_CAPTURE_DISABLED = "capture_disabled"
 
 SOURCE_FILE = "file"
+SOURCE_SERVER = "server"
 
+ENDED_STREAM_ENDED = "stream_ended"
+ENDED_PIPELINE_ERROR = "pipeline_error"
+ENDED_WORKER_LOST = "worker_lost"
+ENDED_KILL_SWITCH = "kill_switch"
 ENDED_REPLAY_DONE = "replay_done"
+
+OUTCOME_OK = "ok"
+OUTCOME_FALLBACK = "fallback"
+OUTCOME_ERROR = "error"
 
 
 def uuid7() -> uuid.UUID:
@@ -68,6 +91,12 @@ class CaptureSession(Base):
             unique=True,
             postgresql_where=text("ended_at IS NULL"),
         ),
+        Index(
+            "uq_capture_sessions_request_id",
+            "request_id",
+            unique=True,
+            postgresql_where=text("request_id IS NOT NULL"),
+        ),
     )
 
     # Text, not UUID: live sessions use a UUIDv7 string, replay sessions their run id, and the
@@ -82,6 +111,26 @@ class CaptureSession(Base):
     last_heartbeat_at: Mapped[datetime | None] = _timestamp()
     last_seq: Mapped[int | None] = mapped_column(Integer)
     tool_versions: Mapped[dict[str, str] | None] = mapped_column(JSONB)
+    request_id: Mapped[str | None] = mapped_column(Text)
+
+
+class ModelCall(Base):
+    __tablename__ = "model_calls"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True, default=uuid7)
+    stream_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("streams.id"), index=True)
+    role: Mapped[str] = mapped_column(Text)
+    provider: Mapped[str] = mapped_column(Text)
+    model: Mapped[str] = mapped_column(Text)
+    prompt_version: Mapped[str | None] = mapped_column(Text)
+    input_tokens: Mapped[int | None] = mapped_column(Integer)
+    output_tokens: Mapped[int | None] = mapped_column(Integer)
+    cached_input_tokens: Mapped[int | None] = mapped_column(Integer)
+    cost_usd: Mapped[Decimal | None] = mapped_column(Numeric)
+    latency_ms: Mapped[int] = mapped_column(Integer)
+    outcome: Mapped[str] = mapped_column(Text)
+    error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = _timestamp(server_default=func.now())
 
 
 def async_database_url(url: str) -> str:

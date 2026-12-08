@@ -1,3 +1,5 @@
 procs:
   api:
     shell: uv run stakeout-api
+  capture:
+    shell: uv run stakeout-capture worker

@@ -49,5 +49,11 @@ replay-synth:
 replay name *args:
     uv run stakeout-capture replay {{name}} {{args}}
 
+capture-worker:
+    uv run stakeout-capture worker
+
+capture-switch platform state:
+    uv run python -m stakeout_shared.capture_switch {{platform}} {{state}}
+
 bus-tail stream:
     uv run python -m stakeout_shared.bus {{stream}}

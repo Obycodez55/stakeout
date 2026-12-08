@@ -6,6 +6,7 @@ from pathlib import Path
 
 from stakeout_capture.build import build_replay_set
 from stakeout_capture.ffmpeg import FfmpegMissingError, require_ffmpeg
+from stakeout_capture.live import run_worker
 from stakeout_capture.replay import (
     Pace,
     ReplayMediaError,
@@ -36,8 +37,11 @@ def main(argv: list[str] | None = None) -> int:
     replay.add_argument("name")
     replay.add_argument("--pace", choices=["realtime", "fast"], default="realtime")
     replay.add_argument("--run-id", help="re-run into an existing replay stream")
+    sub.add_parser("worker", help="run the live capture worker")
     args = parser.parse_args(argv)
 
+    if args.command == "worker":
+        return _worker()
     if args.command == "replay":
         return _replay(args.replays_dir / args.name, args.pace, args.run_id)
     try:
@@ -58,6 +62,18 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     print(set_dir)
+    return 0
+
+
+def _worker() -> int:
+    try:
+        settings = get_settings()
+        require_ffmpeg()
+    except (SettingsError, FfmpegMissingError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    configure_logging()
+    asyncio.run(run_worker(settings))
     return 0
 
 

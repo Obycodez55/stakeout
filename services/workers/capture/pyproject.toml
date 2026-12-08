@@ -2,7 +2,11 @@
 name = "stakeout-capture"
 version = "0.0.0"
 requires-python = ">=3.12"
-dependencies = ["stakeout-shared", "structlog>=24.4"]
+dependencies = [
+    "stakeout-shared",
+    "streamlink>=7",
+    "structlog>=24.4",
+]
 
 [project.scripts]
 stakeout-capture = "stakeout_capture.cli:main"

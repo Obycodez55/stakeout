@@ -1,3 +1,4 @@
+import json
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -7,13 +8,22 @@ from typing import Any
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import insert, select
+from sqlalchemy import insert, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from stakeout_api.app import create_app
+from stakeout_contracts import CaptureRequested
+from stakeout_shared.bus import CAPTURE_REQUESTED
+from stakeout_shared.capture_switch import set_switch
 from stakeout_shared.db import CaptureSession, Stream
 from stakeout_shared.platforms import ResolvedStream, StreamNotLiveError, resolve
-from stakeout_shared.settings import Settings
+from stakeout_shared.redis import create_redis
+from stakeout_shared.settings import (
+    CaptureSettings,
+    PlatformCaptureSettings,
+    ServerCaptureSettings,
+    Settings,
+)
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("database")]
 
@@ -45,6 +55,20 @@ def make_client(settings: Settings) -> Callable[..., Any]:
             yield client
 
     return make
+
+
+@pytest.fixture
+async def redis(settings: Settings) -> AsyncIterator[Any]:
+    client = create_redis(settings.redis)
+    yield client
+    await client.aclose()
+
+
+async def capture_requests(redis: Any) -> list[tuple[str, CaptureRequested]]:
+    return [
+        (fields[b"id"].decode(), CaptureRequested.model_validate_json(fields[b"data"]))
+        for _, fields in await redis.xrange(CAPTURE_REQUESTED)
+    ]
 
 
 @pytest.fixture
@@ -193,3 +217,93 @@ async def test_an_unexpected_failure_uses_the_global_error_shape(
     assert response.json() == {
         "error": {"code": "INTERNAL_ERROR", "message": "Something went wrong.", "details": {}}
     }
+
+
+async def test_a_new_stream_requests_a_capture(client: AsyncClient, redis: Any) -> None:
+    await client.post("/v1/streams", json={"url": "https://youtu.be/4t4AQ15yj1M"})
+
+    [(msg_id, request)] = await capture_requests(redis)
+    assert msg_id == request.request_id
+    assert uuid.UUID(request.request_id).version == 7
+    assert request.stream_id == "yt:4t4AQ15yj1M"
+    assert request.media_url == "https://www.youtube.com/watch?v=4t4AQ15yj1M"
+    assert request.broadcast_started_at == datetime(2026, 11, 3, 18, 0, 39, tzinfo=UTC)
+
+
+async def test_a_stream_already_capturing_is_not_requested_again(
+    client: AsyncClient, database: AsyncEngine, redis: Any
+) -> None:
+    created = (
+        await client.post("/v1/streams", json={"url": "https://youtu.be/4t4AQ15yj1M"})
+    ).json()
+    async with database.begin() as conn:
+        await conn.execute(
+            insert(CaptureSession).values(
+                id="cap-1",
+                stream_id=uuid.UUID(created["id"]),
+                source="server",
+                last_heartbeat_at=datetime.now(UTC),
+            )
+        )
+
+    again = await client.post("/v1/streams", json={"url": "https://youtu.be/4t4AQ15yj1M"})
+
+    assert again.status_code == 200
+    assert len(await capture_requests(redis)) == 1
+
+
+@pytest.mark.parametrize("status", ["ended", "error", "capture_disabled"])
+async def test_a_stopped_stream_that_is_live_again_resumes(
+    client: AsyncClient, database: AsyncEngine, redis: Any, status: str
+) -> None:
+    created = (
+        await client.post("/v1/streams", json={"url": "https://youtu.be/4t4AQ15yj1M"})
+    ).json()
+    async with database.begin() as conn:
+        await conn.execute(update(Stream).values(status=status))
+
+    again = await client.post("/v1/streams", json={"url": "https://youtu.be/4t4AQ15yj1M"})
+
+    assert again.status_code == 200
+    assert again.json()["id"] == created["id"]
+    assert again.json()["status"] == "live"
+    requests = await capture_requests(redis)
+    assert len(requests) == 2
+    assert requests[0][0] != requests[1][0]
+
+
+async def test_a_platform_switched_off_in_redis_refuses_new_captures(
+    client: AsyncClient, database: AsyncEngine, redis: Any
+) -> None:
+    await set_switch(redis, "youtube", "off")
+
+    response = await client.post("/v1/streams", json={"url": "https://youtu.be/4t4AQ15yj1M"})
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "CAPTURE_DISABLED"
+    assert response.json()["error"]["details"] == {"platform": "youtube"}
+    assert await capture_requests(redis) == []
+    async with database.connect() as conn:
+        assert (await conn.execute(select(Stream))).all() == []
+
+
+async def test_the_redis_switch_overrides_the_settings_default(
+    settings: Settings, redis: Any
+) -> None:
+    off = CaptureSettings(
+        server=ServerCaptureSettings(twitch=PlatformCaptureSettings(enabled=False))
+    )
+    app = create_app(settings.model_copy(update={"capture": off}), resolve=fetching(LIVE_VIDEO))
+    async with (
+        app.router.lifespan_context(app),
+        AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client,
+    ):
+        refused = await client.post("/v1/streams", json={"url": "https://twitch.tv/somebody"})
+        await set_switch(redis, "twitch", "on")
+        allowed = await client.post("/v1/streams", json={"url": "https://twitch.tv/somebody"})
+
+    assert refused.status_code == 503
+    assert allowed.status_code == 201
+    assert json.loads((await redis.xrange(CAPTURE_REQUESTED))[0][1][b"data"])["stream_id"] == (
+        "twitch:somebody/4t4AQ15yj1M"
+    )

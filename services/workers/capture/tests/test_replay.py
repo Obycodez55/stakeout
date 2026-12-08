@@ -12,8 +12,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from stakeout_capture.build import build_replay_set
 from stakeout_capture.replay import ReplayMediaError, ReplayRunIdTakenError, play_replay
 from stakeout_capture.synth import generate_source
-from stakeout_contracts import MediaSegment
-from stakeout_shared.bus import CAPTURE_SEGMENT
+from stakeout_contracts import CaptureEnded, MediaSegment
+from stakeout_shared.bus import CAPTURE_ENDED, CAPTURE_SEGMENT
 from stakeout_shared.db import CaptureSession, Stream
 from stakeout_shared.redis import create_redis
 from stakeout_shared.replays import audio_file, read_manifest
@@ -203,3 +203,20 @@ async def test_a_run_id_used_by_another_replay_set_is_refused(
     assert [s.stream_id for s in streams] == ["replay:tiny:shared"]
     assert len(sessions) == 1
     assert len(await segments(redis)) == published
+
+
+async def test_a_finished_replay_publishes_capture_ended(
+    replay_set: Path, settings: Settings, bucket: str, redis: Any
+) -> None:
+    manifest = read_manifest(replay_set)
+    await play_replay(replay_set, settings, run_id="done", pace="fast")
+
+    [(_, fields)] = await redis.xrange(CAPTURE_ENDED)
+    assert fields[b"type"] == b"CaptureEnded"
+    assert fields[b"id"] == b"replay:tiny:done:done:ended"
+    assert CaptureEnded.model_validate_json(fields[b"data"]) == CaptureEnded(
+        stream_id="replay:tiny:done",
+        capture_id="done",
+        last_seq=manifest.audio.chunk_count - 1,
+        reason="replay_done",
+    )

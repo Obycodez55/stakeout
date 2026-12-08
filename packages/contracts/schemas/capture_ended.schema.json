@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Obycodez55/stakeout/packages/contracts/capture_ended.schema.json",
+  "title": "CaptureEnded",
+  "description": "A capture session ended; no more segments come with its capture_id. See docs/rfcs/0001-m2-server-capture-speech-timeline.md §2.",
+  "type": "object",
+  "required": [
+    "stream_id",
+    "capture_id",
+    "reason"
+  ],
+  "properties": {
+    "stream_id": {
+      "type": "string",
+      "description": "Canonical stream ID"
+    },
+    "capture_id": {
+      "type": "string",
+      "description": "The capture session that ended"
+    },
+    "last_seq": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "The last segment published by the session; absent when it published none"
+    },
+    "reason": {
+      "type": "string",
+      "description": "Known values: stream_ended, pipeline_error, worker_lost, kill_switch, replay_done; other values are valid.",
+      "examples": [
+        "stream_ended",
+        "pipeline_error",
+        "worker_lost",
+        "kill_switch",
+        "replay_done"
+      ]
+    }
+  }
+}
