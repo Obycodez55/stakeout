@@ -1,0 +1,132 @@
+import os
+from pathlib import Path
+from typing import Any
+
+from dotenv import dotenv_values
+from pydantic import BaseModel, Field, SecretStr, ValidationError, field_validator
+from pydantic_settings import (
+    BaseSettings,
+    PydanticBaseSettingsSource,
+    SettingsConfigDict,
+)
+
+FLAT_ENV_NAMES: dict[str, tuple[str, str]] = {
+    "DATABASE_URL": ("database", "url"),
+    "REDIS_URL": ("redis", "url"),
+    "S3_ENDPOINT": ("storage", "endpoint"),
+    "S3_ACCESS_KEY": ("storage", "access_key"),
+    "S3_SECRET_KEY": ("storage", "secret_key"),
+    "S3_BUCKET": ("storage", "bucket"),
+}
+
+ENV_FILE = ".env"
+
+
+class DatabaseSettings(BaseModel):
+    url: SecretStr
+
+    @field_validator("url")
+    @classmethod
+    def _postgres_scheme(cls, value: SecretStr) -> SecretStr:
+        if not value.get_secret_value().startswith("postgresql://"):
+            raise ValueError("must start with postgresql://")
+        return value
+
+
+class RedisSettings(BaseModel):
+    url: SecretStr
+
+    @field_validator("url")
+    @classmethod
+    def _redis_scheme(cls, value: SecretStr) -> SecretStr:
+        if not value.get_secret_value().startswith(("redis://", "rediss://")):
+            raise ValueError("must start with redis:// or rediss://")
+        return value
+
+
+class StorageSettings(BaseModel):
+    endpoint: str
+    access_key: str
+    secret_key: SecretStr
+    bucket: str
+
+
+class BusSettings(BaseModel):
+    retention_hours: int = Field(default=48, gt=0)
+    claim_idle_seconds: float = Field(default=30, gt=0)
+    max_deliveries: int = Field(default=5, ge=1)
+    lag_log_interval_seconds: float = Field(default=30, gt=0)
+
+
+class _FlatNamesSource(PydanticBaseSettingsSource):
+    def get_field_value(self, field: Any, field_name: str) -> tuple[Any, str, bool]:
+        raise NotImplementedError
+
+    def __call__(self) -> dict[str, Any]:
+        env_file = self.settings_cls.model_config.get("env_file")
+        file_values = dotenv_values(env_file) if isinstance(env_file, str | Path) else {}
+        merged = {**file_values, **os.environ}
+        nested: dict[str, Any] = {}
+        for name, (group, field) in FLAT_ENV_NAMES.items():
+            if merged.get(name) is not None:
+                nested.setdefault(group, {})[field] = merged[name]
+        return nested
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=ENV_FILE,
+        env_nested_delimiter="__",
+        extra="ignore",
+    )
+
+    database: DatabaseSettings
+    redis: RedisSettings
+    storage: StorageSettings
+    bus: BusSettings = Field(default_factory=BusSettings)
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        return (
+            init_settings,
+            env_settings,
+            _FlatNamesSource(settings_cls),
+            dotenv_settings,
+            file_secret_settings,
+        )
+
+
+class SettingsError(Exception):
+    def __init__(self, variables: list[str], problems: list[str]) -> None:
+        self.variables = variables
+        super().__init__(
+            "Invalid or missing settings: "
+            + "; ".join(
+                f"{var} ({problem})" for var, problem in zip(variables, problems, strict=True)
+            )
+        )
+
+
+def _variable_name(loc: tuple[int | str, ...]) -> str:
+    for name, path in FLAT_ENV_NAMES.items():
+        if tuple(loc[: len(path)]) == path:
+            return name
+    return "__".join(str(part).upper() for part in loc)
+
+
+def get_settings() -> Settings:
+    try:
+        return Settings()
+    except ValidationError as exc:
+        errors = exc.errors(include_url=False, include_input=False)
+        raise SettingsError(
+            [_variable_name(error["loc"]) for error in errors],
+            [error["msg"] for error in errors],
+        ) from None

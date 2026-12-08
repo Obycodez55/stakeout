@@ -121,6 +121,10 @@ MediaSegment {
 
 Downstream stages never know which source produced a segment. Contracts live in `packages/contracts` as JSON Schema, with Python (Pydantic) and TypeScript types generated from them.
 
+Every source publishes through one **segment publisher** in `services/shared` (`stakeout_shared.segments`): it uploads the audio and frames to deterministic object keys, builds the `MediaSegment` and publishes it with a deterministic message id (`<stream_id>:<capture_id>:<seq>`). A source only produces chunks and calls it, so keys, ids and dedupe are identical whether a segment came from a replay, server capture or the extension ingest gateway, and republishing the same `seq` is harmless. Consumers dedupe on (`stream_id`, `seq`).
+
+Segment media: audio is cut into exact 5.0 s chunks by sample count (80,000 samples at 16 kHz mono), so `stream_time = offset + seq × 5.0` with no drift; the last chunk may be shorter. Frames are JPEG, longest side 1280 px; a frame belongs to the segment whose `[stream_time, stream_time + duration)` contains it. Server and replay audio is `pcm_s16le` in WAV; Opus is for the extension.
+
 ### 5.2 Sources
 
 **ServerCapture**
@@ -131,13 +135,26 @@ Downstream stages never know which source produced a segment. Contracts live in 
 **ExtensionCapture** (Chrome first, Manifest V3)
 - The user clicks "Watch this for me" on a stream tab.
 - `chrome.tabCapture` plus an offscreen document captures the tab's audio and video. Audio is re-routed so the user still hears playback. Audio is encoded to Opus and frames are sampled at a low rate.
+- **Quiet mode** (the user's choice): audio isn't re-routed, so the user hears nothing while capture continues, and the stream can sit in a background tab or minimized window. Chrome's capture indicator and our "being watched" indicator stay visible. Quiet means out of the user's way, never hidden from the user or disguised from the platform.
 - A content script reads the canonical stream URL and player position (for `stream_time`).
 - Segments go to the backend over an authenticated WebSocket.
 - A clear "being watched" indicator; only the chosen tab is ever captured.
 
 **FileReplayCapture**
-- Replays a recorded stream (audio, frames and chat log) in real time or faster.
+- Replays a recorded stream in real time or faster.
 - Powers the replay harness and local development.
+- A one-shot command (`just replay <set>`) and a library function, not a long-running worker; the eval runner calls the same function.
+- `--pace realtime` (default: one segment per 5 s of wall time) or `--pace fast` (no wait between segments, bounded only by upload time).
+- Each run publishes under its own `stream_id`, `replay:<set-name>:<run-id>`, with `source = "file"` and `capture_id` = the run id. Replays never share a timeline with live data or with each other; `--run-id` re-runs into an existing one on purpose.
+
+**Replay sets**
+- A folder `replays/<set-name>/` with a committed `manifest.json` and git-ignored `media/` (`audio/<seq>.wav` with `seq` zero-padded to six digits so files sort in order, `frames/<stream_time_ms>.jpg`). The repo holds only the manifest; media is never committed or redistributed.
+- The manifest records: integer `format_version`; name and duration; audio codec, sample rate, chunk length and count; a frames index (`stream_time`, `reason`); a sha256 per media file; provenance (origin URL or file, start/end offsets, `origin_stream_id` when it came from a live stream, ffmpeg and yt-dlp versions); build parameters (scene threshold, minimum frame gap). Readers ignore unknown fields and refuse a newer `format_version` than they know.
+- Built once by `just replay-build`: decode to 16 kHz mono, chunk by sample count, a scheduled frame every 20 s of `stream_time`, scene-change frames from ffmpeg `scdet` (threshold 0.3) kept at least 2 s apart, and a scheduled frame dropped when a scene frame lies within 2 s of it. Playback only reads, uploads and publishes; it never runs ffmpeg.
+- Anyone can rebuild a set from its provenance; a sha256 mismatch on rebuild is a warning, not a failure, since labels are keyed by relative `stream_time`. Playback warns on changed media and refuses only when a file is missing.
+- Deep links for a replay use `origin_stream_id` plus `stream_time` when present.
+- `just replay-synth` generates a deterministic synthetic set (fixed ffmpeg `lavfi` tone and test patterns, with scene cuts) into a git-ignored path, for tests and CI. Tests assert on structure, never on media hashes.
+- Chat logs and labeled expectations join the set format with the chat sources and the eval harness.
 
 ### 5.3 Arbitration (several sources, one stream)
 
@@ -309,6 +326,8 @@ Design rules:
 - **Evals decide, not opinions:** the replay harness (§14) runs every role against candidate models and reports accuracy, latency and cost, so switching a model is a config change backed by numbers.
 - **Per-call logging:** provider, model, tokens, cost, latency, outcome. This makes the cost per stream-hour real, not estimated.
 - **Local mode:** every role can run on local models (Ollama/MLX), so development can cost $0. Machine limits, memory budget and model picks are in [LOCAL_MODELS.md](LOCAL_MODELS.md).
+
+Prompting patterns, tool use, retrieval, evaluation, safety and how the models improve over time are in [AI_ENGINEERING.md](AI_ENGINEERING.md).
 
 ### 11.2 Why Python and not Go (for now)
 

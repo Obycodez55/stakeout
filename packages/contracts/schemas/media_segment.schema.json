@@ -4,17 +4,28 @@
   "title": "MediaSegment",
   "description": "A few seconds of a live stream, produced by any capture source (server, extension or file replay). See docs/DESIGN.md §5.1.",
   "type": "object",
-  "additionalProperties": false,
-  "required": ["stream_id", "source", "capture_id", "seq", "stream_time", "wall_time", "audio"],
+  "required": [
+    "stream_id",
+    "source",
+    "capture_id",
+    "seq",
+    "stream_time",
+    "wall_time",
+    "audio"
+  ],
   "properties": {
     "stream_id": {
       "type": "string",
-      "description": "Canonical stream ID, e.g. yt:<videoId>, twitch:<channel>/<broadcastId>, hls:<hash>",
-      "pattern": "^(yt|twitch|hls|ext):.+$"
+      "description": "Canonical stream ID. Known prefixes: yt:<videoId>, twitch:<channel>/<broadcastId>, hls:<hash>, ext:<id>, replay:<set-name>:<run-id>. The set of prefixes grows, so the format is validated by producers, not by this contract."
     },
     "source": {
       "type": "string",
-      "enum": ["server", "extension", "file"]
+      "description": "Known values: server, extension, file; other values are valid.",
+      "examples": [
+        "server",
+        "extension",
+        "file"
+      ]
     },
     "capture_id": {
       "type": "string",
@@ -37,25 +48,64 @@
     },
     "audio": {
       "type": "object",
-      "additionalProperties": false,
-      "required": ["uri", "codec", "sample_rate", "duration"],
+      "required": [
+        "uri",
+        "codec",
+        "sample_rate",
+        "duration"
+      ],
       "properties": {
-        "uri": { "type": "string", "description": "Object-storage location of the audio chunk" },
-        "codec": { "type": "string", "enum": ["pcm_s16le", "opus"] },
-        "sample_rate": { "type": "integer", "enum": [16000, 48000] },
-        "duration": { "type": "number", "exclusiveMinimum": 0 }
+        "uri": {
+          "type": "string",
+          "description": "Object-storage location of the audio chunk"
+        },
+        "codec": {
+          "type": "string",
+          "description": "Known values: pcm_s16le, opus; other values are valid.",
+          "examples": [
+            "pcm_s16le",
+            "opus"
+          ]
+        },
+        "sample_rate": {
+          "type": "integer",
+          "description": "Hertz. Known values: 16000, 48000; other values are valid.",
+          "examples": [
+            16000,
+            48000
+          ]
+        },
+        "duration": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
       }
     },
     "frames": {
       "type": "array",
       "items": {
         "type": "object",
-        "additionalProperties": false,
-        "required": ["uri", "stream_time", "reason"],
+        "required": [
+          "uri",
+          "stream_time",
+          "reason"
+        ],
         "properties": {
-          "uri": { "type": "string" },
-          "stream_time": { "type": "number", "minimum": 0 },
-          "reason": { "type": "string", "enum": ["scheduled", "scene_change"] }
+          "uri": {
+            "type": "string"
+          },
+          "stream_time": {
+            "type": "number",
+            "minimum": 0
+          },
+          "reason": {
+            "type": "string",
+            "description": "Known values: scheduled, scene_change; other values are valid.",
+            "examples": [
+              "scheduled",
+              "scene_change"
+            ]
+          }
         }
       }
     }

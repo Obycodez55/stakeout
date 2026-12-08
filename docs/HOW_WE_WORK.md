@@ -46,8 +46,8 @@ Backlog → Todo → In Progress → In Review → Done. Closing as "not planned
 ## From issue to merged code
 
 1. Assign the issue to yourself and move it to **In Progress**.
-2. Create the branch from the issue (`gh issue develop 123 --checkout`, or "Create a branch" on the issue page), so its name starts with the issue number: `123-redis-streams-bus`.
-3. Open a PR with `Fixes #123` in the description. GitHub links it and closes the issue when the PR merges.
+2. A slice that runs alone is built directly on the milestone's feature branch, in the main checkout. Slices running in parallel each get a branch cut from the feature branch (`gh issue develop 123 --base m1-foundations --checkout`), named with the issue number (`123-redis-streams-bus`), in its own git worktree.
+3. A parallel slice opens a PR into the feature branch with `Fixes #123` in the description. GitHub closes issues automatically only for PRs into `main`, so close each sub-issue by hand once it's on the feature branch and CI is green.
 4. CI must pass. The required check is `ci` (see [CONVENTIONS.md](CONVENTIONS.md#ci)).
 5. Review:
    - The repo owner can merge their own PR once CI passes.
@@ -55,34 +55,37 @@ Backlog → Todo → In Progress → In Review → Done. Closing as "not planned
    - Reviewers read the diff, not the summary.
 6. Merge with **squash**, so `main` has one commit per PR with the PR title as the message.
 
-Keep each PR to one sub-issue, reviewed and merged on its own. Never pile several sub-issues into one PR or let them pile up unreviewed on a long-lived branch.
+Keep each slice PR to one sub-issue, reviewed and merged into the feature branch on its own. Never pile several sub-issues into one PR.
 
-### Branching: trunk-based
+### Branching: a feature branch per milestone
 
 - `main` is the only permanent branch and changes only through PRs that pass CI. No environment branches.
-- **Now (no deployed environment yet):** each sub-issue's PR merges straight to `main`.
-- **Once staging deploys automatically from `main`** (implementation plan phase 7.7): a multi-slice feature gets a feature branch cut from `main`, named from the feature issue. Slices stack on it: the first slice branches from the feature branch, each later one from the previous slice's branch, so each PR shows only its own diff. When a slice merges, retarget the next PR onto the feature branch. When every slice is in, one PR takes the feature to `main`, so staging deploys it once, not half built. Merge `main` into the feature branch to keep it current; never rebase it.
+- Each milestone gets one feature branch cut from `main`, named after it (`m1-foundations`). A slice that runs alone is committed straight onto it; parallel slices branch from it and merge back through their own PRs.
+- The milestone's PR into `main` is opened as a draft as soon as the feature branch has its first commit, so every push to the feature branch runs CI. It's marked ready once the milestone is done.
+- When every slice is in and the milestone is audited, tidied and tested end to end, one PR takes the feature branch to `main`, with `Fixes #…` for the milestone's feature issues. Merge `main` into the feature branch to keep it current; never rebase it.
 
 ---
 
-## Building a feature
+## Running a milestone
 
-1. **Design first, if it isn't designed yet.** Most v1 features are already designed in [DESIGN.md](DESIGN.md); build them from there. For anything new or a change to the design: grill the idea (the `grilling` skill), check it against `DESIGN.md` and the code, then write an RFC in `docs/rfcs/NNNN-<feature>.md`, opened as a PR. It states:
+1. **Set up** the milestone on GitHub: the Milestone, its feature issues, labels, the Project board.
+2. **Grill the whole milestone** (the `grilling` skill) before anything is sliced or built: every open design question and the slice breakdown, one decision at a time. Questions that need earlier design context go to whoever holds it; decisions belong to the repo owner. For anything new or a change to [DESIGN.md](DESIGN.md), write an RFC in `docs/rfcs/NNNN-<feature>.md` as part of this step. It states:
    - the problem, who it's for, and what's out of scope;
    - the proposed design, with exact numbers (cooldowns, thresholds, limits, latencies), since "the design doc covers it" isn't a decision;
    - alternatives considered and why each lost;
    - effects on other stages, contracts, costs and latency;
    - open questions and the proposed breakdown into slices.
 
-   PR comments are the review. Nothing is sliced or built until it's merged. A choice with real alternatives that outlives the feature also becomes an ADR.
-2. **Slice vertically.** Each sub-issue is a whole working flow that can be reviewed alone, not a horizontal layer ("all the tables, then all the workers"). Create sub-issues only once the breakdown is agreed, each with its own done-when check and one area label.
-3. **One slice at a time** (the `tdd` skill for test-first work). Branch and PR as above. Review your own diff before committing. Don't start the next slice on a boundary that's still in question; put review findings on the issue.
-4. **Stop on an architectural smell** (`codebase-design`, `domain-modeling`). Name what's overloaded and why it'll get worse, weigh real alternatives, record the decision as an ADR, and fold the refactor into the work in flight.
-5. **Audit the whole feature when its slices are merged** (`code-review`) with fresh eyes. Verify every finding yourself before acting on it, and fix critical findings first, with a test for the gap.
-6. **Housekeeping before calling it done:** comments that restate code or point at an issue instead of giving the reason, test files covering unrelated flows, and decisions that only exist in a PR comment instead of the docs.
-7. **Run it end to end**, once, on a replay set and on at least one real live stream (`e2e-test-local` for the API). Say what was skipped.
-8. **After merging, watch the CI run on `main`** to green.
-
+   A choice with real alternatives that outlives the feature also becomes an ADR.
+3. **Record the outcome** in the docs on the feature branch (reviewed before commit), then create the sub-issues, each with its own done-when check, one area label and the decisions it must follow.
+4. **Slice vertically.** Each sub-issue is a whole working flow that can be reviewed alone, not a horizontal layer ("all the tables, then all the workers").
+5. **Build each slice in its own Claude Code session** (Sonnet), test-first (`tdd`). Slices that don't depend on each other run at the same time, each in its own git worktree; dependent slices wait for what they need to merge. A slice running alone works in the main checkout on the feature branch.
+6. **Review each slice in the milestone's main session** when it's done. Read the diff, not the session's summary. Merge it into the feature branch only once it passes review and its done-when check.
+7. **Stop on an architectural smell** (`codebase-design`, `domain-modeling`). Name what's overloaded and why it'll get worse, weigh real alternatives, record the decision as an ADR, and fold the refactor into the work in flight.
+8. **Audit the whole milestone with fresh eyes** (`code-review`) once every slice is in. Verify every finding yourself before acting on it, and fix critical findings first, with a test for the gap.
+9. **Housekeeping:** comments that restate code or point at an issue instead of giving the reason, test files covering unrelated flows, and decisions that only exist in a PR comment instead of the docs.
+10. **Run it end to end** on a replay set and, from the milestone that adds live capture onward, on at least one real live stream (`e2e-test-local` for the API). Say what was skipped.
+11. **One PR from the feature branch into `main`.** After it merges, watch the CI run on `main` to green.
 ---
 
 ## Architecture decisions

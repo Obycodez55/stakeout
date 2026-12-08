@@ -1,0 +1,3 @@
+procs:
+  api:
+    shell: uv run stakeout-api

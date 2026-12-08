@@ -23,6 +23,7 @@ build/
 
 # Media and recordings (large files stay out of git)
 replays/**/media/
+replays/_synthetic/
 *.wav
 *.mp3
 *.mp4

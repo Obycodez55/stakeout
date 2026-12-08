@@ -20,6 +20,7 @@ Every alert links back to the exact second in the stream.
 - [Implementation plan](docs/IMPLEMENTATION_PLAN.md): v1 broken into small phases
 - [Roadmap](docs/ROADMAP.md): future iterations and features
 - [Local models](docs/LOCAL_MODELS.md): running model roles locally on a dev machine
+- [AI engineering](docs/AI_ENGINEERING.md): model layer, prompting, tools, retrieval, evals, safety and improving over time
 - [How we work](docs/HOW_WE_WORK.md): issues, branches, PRs, reviews and building a feature
 - [Conventions](docs/CONVENTIONS.md): code, contracts, testing and CI standards
 - [Architecture decisions](docs/adr/)
@@ -55,12 +56,17 @@ Requirements: Docker, Python 3.12 + [uv](https://docs.astral.sh/uv/), Node 22 + 
 brew install just mprocs ffmpeg gitleaks
 ```
 
-Every command runs through `just` (the `justfile` lands with the repo tooling); `just dev` will start the whole stack.
+Every command runs through `just`: `just lint`, `just fmt`, `just typecheck`, `just test`, `just test-unit`. Install the Python workspace with `uv sync`. `just dev` will start the whole stack.
 
-Start the local infrastructure (Postgres + pgvector, Redis, MinIO):
+Optional: run Ruff and a gitleaks scan on every commit with [pre-commit](https://pre-commit.com/) (`uv tool install pre-commit && pre-commit install`).
+
+Copy `.env.example` to `.env`, then start the local infrastructure (Postgres + pgvector, Redis, MinIO) and create the bucket:
 
 ```bash
-docker compose -f infra/docker-compose.yml up -d
+cp .env.example .env
+just infra-up
 ```
+
+`just dev` does that and then starts the API under mprocs; check it at `http://localhost:8000/health`. `just infra-down` stops the infrastructure.
 
 More setup steps will land here as the services are built.
