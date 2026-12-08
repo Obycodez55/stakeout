@@ -1,5 +1,6 @@
 import hashlib
 import json
+from dataclasses import dataclass
 from pathlib import Path
 
 from pydantic import BaseModel
@@ -100,11 +101,18 @@ def read_manifest(set_dir: Path) -> ReplayManifest:
     return ReplayManifest.model_validate(raw)
 
 
-def verify_media(set_dir: Path, manifest: ReplayManifest) -> list[str]:
-    """Return the relative paths whose file is missing or whose sha256 differs."""
-    bad: list[str] = []
+@dataclass(frozen=True)
+class MediaCheck:
+    missing: list[str]
+    changed: list[str]
+
+
+def verify_media(set_dir: Path, manifest: ReplayManifest) -> MediaCheck:
+    check = MediaCheck(missing=[], changed=[])
     for rel, expected in manifest.sha256.items():
         path = set_dir / rel
-        if not path.is_file() or sha256_file(path) != expected:
-            bad.append(rel)
-    return bad
+        if not path.is_file():
+            check.missing.append(rel)
+        elif sha256_file(path) != expected:
+            check.changed.append(rel)
+    return check

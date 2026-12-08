@@ -17,7 +17,6 @@ def generate_source(
     size: str = "640x360",
     fps: int = 10,
 ) -> None:
-    """Write a video with a sine tone, hard-cutting between lavfi test patterns."""
     total = sum(seconds for _, seconds in patterns)
     args = ["ffmpeg", "-y", "-v", "error"]
     for name, seconds in patterns:

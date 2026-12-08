@@ -148,10 +148,10 @@ Segment media: audio is cut into exact 5.0 s chunks by sample count (80,000 samp
 - Each run publishes under its own `stream_id`, `replay:<set-name>:<run-id>`, with `source = "file"` and `capture_id` = the run id. Replays never share a timeline with live data or with each other; `--run-id` re-runs into an existing one on purpose.
 
 **Replay sets**
-- A folder `replays/<set-name>/` with a committed `manifest.json` and git-ignored `media/` (`audio/<seq>.wav`, `frames/<stream_time_ms>.jpg`). The repo holds only the manifest; media is never committed or redistributed.
+- A folder `replays/<set-name>/` with a committed `manifest.json` and git-ignored `media/` (`audio/<seq>.wav` with `seq` zero-padded to six digits so files sort in order, `frames/<stream_time_ms>.jpg`). The repo holds only the manifest; media is never committed or redistributed.
 - The manifest records: integer `format_version`; name and duration; audio codec, sample rate, chunk length and count; a frames index (`stream_time`, `reason`); a sha256 per media file; provenance (origin URL or file, start/end offsets, `origin_stream_id` when it came from a live stream, ffmpeg and yt-dlp versions); build parameters (scene threshold, minimum frame gap). Readers ignore unknown fields and refuse a newer `format_version` than they know.
 - Built once by `just replay-build`: decode to 16 kHz mono, chunk by sample count, a scheduled frame every 20 s of `stream_time`, scene-change frames from ffmpeg `scdet` (threshold 0.3) kept at least 2 s apart, and a scheduled frame dropped when a scene frame lies within 2 s of it. Playback only reads, uploads and publishes; it never runs ffmpeg.
-- Anyone can rebuild a set from its provenance; a sha256 mismatch on rebuild is a warning, not a failure, since labels are keyed by relative `stream_time`.
+- Anyone can rebuild a set from its provenance; a sha256 mismatch on rebuild is a warning, not a failure, since labels are keyed by relative `stream_time`. Playback warns on changed media and refuses only when a file is missing.
 - Deep links for a replay use `origin_stream_id` plus `stream_time` when present.
 - `just replay-synth` generates a deterministic synthetic set (fixed ffmpeg `lavfi` tone and test patterns, with scene cuts) into a git-ignored path, for tests and CI. Tests assert on structure, never on media hashes.
 - Chat logs and labeled expectations join the set format with the chat sources and the eval harness.

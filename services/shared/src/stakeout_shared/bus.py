@@ -142,23 +142,28 @@ class _Consumer[M: BaseModel]:
                 raise
 
     async def _reclaim(self) -> None:
-        result = await self.redis.xautoclaim(
-            self.stream,
-            self.group,
-            self.consumer,
-            min_idle_time=self.claim_idle_ms,
-            start_id="0-0",
-            count=BATCH_SIZE,
-        )
-        for entry_id, fields in result[1]:
-            if not fields:
-                continue
-            entry_id = _text(entry_id)
-            pending = await self.redis.xpending_range(
-                self.stream, self.group, min=entry_id, max=entry_id, count=1
+        cursor = "0-0"
+        while not self.stop.is_set():
+            result = await self.redis.xautoclaim(
+                self.stream,
+                self.group,
+                self.consumer,
+                min_idle_time=self.claim_idle_ms,
+                start_id=cursor,
+                count=BATCH_SIZE,
             )
-            if pending:
-                await self._process(entry_id, fields, int(pending[0]["times_delivered"]))
+            for entry_id, fields in result[1]:
+                if not fields:
+                    continue
+                entry_id = _text(entry_id)
+                pending = await self.redis.xpending_range(
+                    self.stream, self.group, min=entry_id, max=entry_id, count=1
+                )
+                if pending:
+                    await self._process(entry_id, fields, int(pending[0]["times_delivered"]))
+            cursor = _text(result[0])
+            if cursor == "0-0":
+                return
 
     async def _read_new(self) -> None:
         result: Any = await self.redis.xreadgroup(

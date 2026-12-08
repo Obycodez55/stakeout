@@ -8,7 +8,7 @@ import pytest
 
 from stakeout_capture.build import build_replay_set
 from stakeout_capture.synth import generate_source
-from stakeout_shared.replays import read_manifest, sha256_file, verify_media
+from stakeout_shared.replays import MediaCheck, read_manifest, sha256_file, verify_media
 
 PATTERNS = (("smptebars", 8), ("testsrc", 9), ("smptehdbars", 8))
 
@@ -95,7 +95,7 @@ def test_every_file_matches_its_manifest_hash(built: Path) -> None:
     assert set(manifest.sha256) == expected
     for rel, digest in manifest.sha256.items():
         assert sha256_file(built / rel) == digest
-    assert verify_media(built, manifest) == []
+    assert verify_media(built, manifest) == MediaCheck(missing=[], changed=[])
 
 
 def test_provenance_and_parameters_recorded(built: Path) -> None:

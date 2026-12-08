@@ -6,6 +6,8 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Literal
 
+import structlog
+
 from stakeout_shared.redis import create_redis
 from stakeout_shared.replays import FrameEntry, audio_file, read_manifest, verify_media
 from stakeout_shared.segments import SegmentFrame, publish_segment, replay_stream_id
@@ -13,6 +15,8 @@ from stakeout_shared.settings import Settings
 from stakeout_shared.storage import create_s3_client
 
 Pace = Literal["realtime", "fast"]
+
+log = structlog.get_logger("stakeout.replay")
 
 _RUN_ID = re.compile(r"[A-Za-z0-9_-]+")
 
@@ -49,12 +53,15 @@ async def play_replay(
     pace: Pace = "realtime",
 ) -> str:
     manifest = read_manifest(set_dir)
-    bad = verify_media(set_dir, manifest)
-    if bad:
+    check = verify_media(set_dir, manifest)
+    if check.missing:
         raise ReplayMediaError(
-            f"replay set {manifest.name!r} has {len(bad)} missing or changed media files "
-            f"(first: {bad[0]}); rebuild it with `just replay-build`"
+            f"replay set {manifest.name!r} is missing {len(check.missing)} media files "
+            f"(first: {check.missing[0]}); rebuild it with `just replay-build`"
         )
+    if check.changed:
+        # Media rebuilt from provenance needn't be byte-identical; labels key on stream_time.
+        log.warning("replay.media_changed", set=manifest.name, files=len(check.changed))
     run_id = check_run_id(run_id or new_run_id())
     stream_id = replay_stream_id(manifest.name, run_id)
     audio = manifest.audio

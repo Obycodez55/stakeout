@@ -25,17 +25,24 @@ def create_s3_client(settings: StorageSettings) -> AbstractAsyncContextManager[S
     return client
 
 
-async def ensure_bucket(client: S3Client, bucket: str) -> None:
+async def bucket_exists(client: S3Client, bucket: str) -> bool:
     try:
         await client.head_bucket(Bucket=bucket)
     except ClientError as exc:
-        if exc.response["Error"]["Code"] not in NOT_FOUND_CODES:
+        if exc.response["Error"]["Code"] in NOT_FOUND_CODES:
+            return False
+        raise
+    return True
+
+
+async def ensure_bucket(client: S3Client, bucket: str) -> None:
+    if await bucket_exists(client, bucket):
+        return
+    try:
+        await client.create_bucket(Bucket=bucket)
+    except ClientError as exc:
+        if exc.response["Error"]["Code"] != "BucketAlreadyOwnedByYou":
             raise
-        try:
-            await client.create_bucket(Bucket=bucket)
-        except ClientError as create_exc:
-            if create_exc.response["Error"]["Code"] != "BucketAlreadyOwnedByYou":
-                raise
 
 
 async def _ensure_configured_bucket() -> None:

@@ -12,6 +12,7 @@ from pydantic import BaseModel
 
 from stakeout_contracts import MediaSegment
 from stakeout_shared.bus import (
+    BATCH_SIZE,
     CAPTURE_SEGMENT,
     consume,
     dlq_stream,
@@ -245,6 +246,26 @@ async def test_message_left_by_a_crashed_consumer_is_reclaimed_and_processed_onc
     assert seen[0][1]["deliveries"] == 2
     assert await pending(redis) == 0
     assert await redis.exists(dlq_stream(STAGE)) == 0
+
+
+async def test_whole_stale_backlog_is_reclaimed_before_new_messages(redis: Any) -> None:
+    stale = BATCH_SIZE * 2 + 5
+    for n in range(stale):
+        await publish(redis, STREAM, "Ping", f"m{n}", {"stream_id": "s", "n": n}, FAST)
+    await redis.xgroup_create(STREAM, GROUP, id="0")
+    await redis.xreadgroup(GROUP, "crashed", {STREAM: ">"}, count=stale)
+    await publish(redis, STREAM, "Ping", "fresh", {"stream_id": "s", "n": -1}, FAST)
+    await asyncio.sleep(0.3)
+
+    seen: list[int] = []
+
+    async def handler(msg: Ping) -> None:
+        seen.append(msg.n)
+
+    async with running(redis, handler, consumer="rescuer"):
+        await wait_for(lambda: _done(seen, stale + 1))
+    assert seen[-1] == -1
+    assert sorted(seen[:-1]) == list(range(stale))
 
 
 async def test_message_that_exceeded_max_deliveries_is_dead_lettered_unhandled(

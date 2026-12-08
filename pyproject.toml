@@ -88,6 +88,12 @@ source_modules = ["stakeout_shared"]
 # Add each service package here as it lands.
 forbidden_modules = ["stakeout_api", "stakeout_capture"]
 
+[[tool.importlinter.contracts]]
+name = "runtime code never imports the test helpers"
+type = "forbidden"
+source_modules = ["stakeout_shared", "stakeout_contracts", "stakeout_api", "stakeout_capture"]
+forbidden_modules = ["stakeout_testing"]
+
 [[tool.mypy.overrides]]
 module = ["aioboto3.*", "aiobotocore.*", "botocore.*", "testcontainers.*", "dotenv.*", "docker.*", "yaml.*"]
 ignore_missing_imports = true

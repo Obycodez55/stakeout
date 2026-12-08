@@ -1,9 +1,11 @@
 import json
+import shutil
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
 import pytest
+import structlog
 
 from stakeout_capture.build import build_replay_set
 from stakeout_capture.replay import ReplayMediaError, play_replay
@@ -107,3 +109,20 @@ async def test_missing_media_fails_before_publishing(
     with pytest.raises(ReplayMediaError, match="replay-build"):
         await play_replay(broken, settings, run_id="x", pace="fast")
     assert await segments(redis) == []
+
+
+async def test_changed_media_warns_and_still_publishes(
+    replay_set: Path, settings: Settings, bucket: str, redis: Any, tmp_path: Path
+) -> None:
+    changed = tmp_path / "tiny"
+    shutil.copytree(replay_set, changed)
+    manifest = read_manifest(changed)
+    sha = dict(manifest.sha256)
+    sha[audio_file(0)] = "0" * 64
+    (changed / "manifest.json").write_text(
+        json.dumps({**json.loads((changed / "manifest.json").read_text()), "sha256": sha})
+    )
+    with structlog.testing.capture_logs() as logs:
+        await play_replay(changed, settings, run_id="changed", pace="fast")
+    assert any(e["event"] == "replay.media_changed" and e["files"] == 1 for e in logs)
+    assert len(await segments(redis)) == manifest.audio.chunk_count

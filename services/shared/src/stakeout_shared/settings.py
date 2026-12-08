@@ -59,8 +59,6 @@ class BusSettings(BaseModel):
 
 
 class _FlatNamesSource(PydanticBaseSettingsSource):
-    """Maps the flat `.env.example` names onto their groups."""
-
     def get_field_value(self, field: Any, field_name: str) -> tuple[Any, str, bool]:
         raise NotImplementedError
 

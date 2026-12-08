@@ -2421,10 +2421,14 @@ version = "0.0.0"
 source = { editable = "services/workers/capture" }
 dependencies = [
     { name = "stakeout-shared" },
+    { name = "structlog" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "stakeout-shared", editable = "services/shared" }]
+requires-dist = [
+    { name = "stakeout-shared", editable = "services/shared" },
+    { name = "structlog", specifier = ">=24.4" },
+]
 
 [[package]]
 name = "stakeout-contracts"

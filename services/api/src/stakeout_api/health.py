@@ -2,19 +2,18 @@ import asyncio
 from collections.abc import Awaitable, Callable
 
 import structlog
-from botocore.exceptions import ClientError
 from fastapi import APIRouter, Request, Response
 from redis.asyncio import Redis
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from stakeout_shared.settings import Settings
-from stakeout_shared.storage import NOT_FOUND_CODES, create_s3_client
+from stakeout_shared.storage import bucket_exists, create_s3_client
 
 CHECK_TIMEOUT_SECONDS = 2
 
 router = APIRouter()
-logger = structlog.get_logger()
+log = structlog.get_logger("stakeout.health")
 
 
 class BucketMissingError(Exception):
@@ -26,13 +25,13 @@ async def _run(name: str, check: Callable[[], Awaitable[object]]) -> str:
         async with asyncio.timeout(CHECK_TIMEOUT_SECONDS):
             await check()
     except TimeoutError:
-        logger.warning("health.check_failed", check=name, reason="timeout")
+        log.warning("health.check_failed", check=name, reason="timeout")
         return "timeout"
     except BucketMissingError:
-        logger.warning("health.check_failed", check=name, reason="bucket_missing")
+        log.warning("health.check_failed", check=name, reason="bucket_missing")
         return "bucket_missing"
     except Exception:
-        logger.warning("health.check_failed", check=name, reason="unreachable", exc_info=True)
+        log.warning("health.check_failed", check=name, reason="unreachable", exc_info=True)
         return "unreachable"
     return "ok"
 
@@ -48,12 +47,8 @@ async def _check_redis(redis: Redis) -> None:
 
 async def _check_storage(settings: Settings) -> None:
     async with create_s3_client(settings.storage) as client:
-        try:
-            await client.head_bucket(Bucket=settings.storage.bucket)
-        except ClientError as exc:
-            if exc.response["Error"]["Code"] in NOT_FOUND_CODES:
-                raise BucketMissingError from exc
-            raise
+        if not await bucket_exists(client, settings.storage.bucket):
+            raise BucketMissingError
 
 
 @router.get("/health")
