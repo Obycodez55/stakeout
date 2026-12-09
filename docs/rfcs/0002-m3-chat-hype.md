@@ -33,9 +33,9 @@ A separate process in the perception package, `stakeout-perception chat`, with i
 ### YouTube
 
 - **Chat id:** `videos.list` → `liveStreamingDetails.activeLiveChatId` (1 quota unit). Auth is an API key, `YOUTUBE_API_KEY`; only public chat is read.
-- **Main path:** `liveChatMessages.streamList` (server streaming, 5 units per call), one connection per stream, reconnecting with the last page token whenever it closes. Every call is logged (`chat.youtube.call`, with units), so quota per stream-hour is measured, not guessed.
+- **Main path:** `liveChatMessages.streamList` (server streaming, 5 units per call), one connection per stream, reconnecting with the last page token whenever it closes. Every call is logged (`chat.youtube.call`, with units). Measured on the first live run: YouTube closes the connection about every 10 s, so `streamList` costs about 1,800 units per stream-hour, the same as polling. Errors retry after 2, 5, 15, 30 s, reset by a good batch.
 - **Polling fallback:** when `streamList` fails 3 times within 2 minutes (an error, or a connection that closes in under 30 s having delivered nothing), the stream switches to `liveChatMessages.list` every `max(pollingIntervalMillis, 10 s)`, about 1,800 units per stream-hour, and stays on it until its capture ends. Switching back and forth would double-count quota for no gain.
-- **Quota:** the default is 10,000 units a day, reset at midnight Pacific Time. On `quotaExceeded` every YouTube chat stops until the reset, logs `chat.quota_exhausted`, and its windows are `chat_available = false`. Capture and everything else keep running. A quota increase is requested before the beta.
+- **Quota:** the default is 10,000 units a day, reset at midnight Pacific Time. On `quotaExceeded` every YouTube chat stops until the reset, logs `chat.quota_exhausted`, and its windows are `chat_available = false`. Capture and everything else keep running. At ~1,800 units per stream-hour the default quota covers about 5.5 stream-hours a day; that is accepted for M3, and a quota increase is requested before the beta.
 - **Dedupe:** by YouTube message id on both paths, so an overlap at the switch never counts a message twice.
 - Chat disabled or members-only: `chat_available = false` for the stream's life, and `chat.unavailable` logged with the reason.
 
@@ -236,7 +236,7 @@ M3 puts no real media in CI. The CI job generates the synthetic set and plays it
 - **Processes (new):** the chat process (perception package); the `perception-energy` and hype handlers join existing workers. **Package (new):** `stakeout_evals`.
 - **Settings (new):** `YOUTUBE_API_KEY`; groups `chat`, `hype`.
 - **API:** `GET /v1/streams/{id}/hype`; `hype` on timeline items.
-- **Cost:** chat and energy cost no model calls. YouTube quota is ~free on `streamList` if connections last, ~1,800 units per stream-hour on the fallback. The hype meter makes no model calls.
+- **Cost:** chat and energy cost no model calls. YouTube chat costs ~1,800 units per stream-hour on either path. The hype meter makes no model calls.
 - **Latency:** chat windows ~25 s after window start; hype points ~40 s after window end. Trigger alerts are unaffected (M4 reads transcript windows).
 - **M4–M7:** M4 adds `HypePoint` or reads `hype_points` for "Should I tune in?", and trigger evals in CI (4.8) decide where real media lives. M5 draws `/hype`. M7 runs vision on scene frames.
 
@@ -249,7 +249,6 @@ M3 puts no real media in CI. The CI job generates the synthetic set and plays it
 
 ## Open questions
 
-- What one long `streamList` connection really costs in quota (measured on the first live run).
 - The chat-to-video offset per platform (measured by the eval; `CHAT__LAG_SECONDS` if it exceeds 10 s).
 - Whether `scdet` on keyframes is too noisy at 0.3.
 - Where real replay media lives for CI (4.8).
