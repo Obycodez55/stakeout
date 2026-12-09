@@ -97,7 +97,7 @@ def test_the_committed_models_file_resolves_both_profiles() -> None:
     models_file = load_models_file()
     local = resolve_roles(models_file, "local", {}, ["notes", "fuser", "stt"])
     cloud = resolve_roles(models_file, "cloud", {}, ["notes", "fuser", "stt"])
-    assert local["notes"].models == (ModelRef("ollama", "qwen3-vl:4b"),)
+    assert local["notes"].models == (ModelRef("ollama", "qwen3-vl:4b-instruct"),)
     assert local["stt"].models == (ModelRef("mlx", "whisper-large-v3-turbo"),)
     assert cloud["fuser"].models == (
         ModelRef("anthropic", "claude-haiku-5-5"),
@@ -232,7 +232,8 @@ async def test_a_failed_call_still_logs_tokens_it_spent() -> None:
 async def test_structured_answers_are_validated() -> None:
     models, adapter = make_models({"a": ['{"title": "goal", "score": 3}']})
     answer = await models.generate_structured("notes", "hi", Answer)
-    assert answer == Answer(title="goal", score=3)
+    assert answer.value == Answer(title="goal", score=3)
+    assert answer.model_call_id is None
     assert adapter.requests[0][2] == Answer.model_json_schema()
 
 
@@ -240,7 +241,7 @@ async def test_an_invalid_answer_is_retried_once_with_the_error() -> None:
     models, adapter = make_models({"a": ['{"title": "goal"}', '{"title": "goal", "score": 1}']})
     with structlog.testing.capture_logs() as logs:
         answer = await models.generate_structured("notes", "hi", Answer)
-    assert answer.score == 1
+    assert answer.value.score == 1
     retry = adapter.requests[1][1]
     assert [message["role"] for message in retry] == ["user", "assistant", "user"]
     assert "score" in retry[2]["content"]
@@ -252,7 +253,7 @@ async def test_still_invalid_after_the_retry_falls_back() -> None:
     models, _ = make_models({"a": ["nope", "{}"], "b": ['{"title": "t", "score": 2}']})
     with structlog.testing.capture_logs() as logs:
         answer = await models.generate_structured("notes", "hi", Answer)
-    assert answer.score == 2
+    assert answer.value.score == 2
     assert [call["outcome"] for call in calls(logs)] == ["fallback", "ok"]
     assert "invalid structured output" in calls(logs)[0]["error"]
 

@@ -12,7 +12,7 @@ stt = ["groq:whisper-large-v3-turbo", "mlx:whisper-large-v3-turbo"]
 timeout_seconds = 15
 
 [roles.fuser]
-timeout_seconds = 15
+timeout_seconds = 30
 
 [roles.stt]
 timeout_seconds = 10

@@ -1,6 +1,5 @@
 import asyncio
 import re
-import socket
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -13,11 +12,10 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from stakeout_contracts import CaptureEnded, TranscriptChunk
-from stakeout_shared.bus import CAPTURE_ENDED, PERCEPTION_TRANSCRIPT, consume, stop_on_signals
-from stakeout_shared.db import SUMMARY_MINUTE, Stream, Summary, create_engine
+from stakeout_shared.bus import CAPTURE_ENDED, PERCEPTION_TRANSCRIPT, consume
+from stakeout_shared.db import SUMMARY_MINUTE, Stream, Summary
 from stakeout_shared.db import TranscriptChunk as TranscriptRow
 from stakeout_shared.models import Models
-from stakeout_shared.redis import create_redis
 from stakeout_shared.settings import Settings
 
 STAGE = "understanding"
@@ -231,19 +229,3 @@ async def consume_notes(
             stop=stop,
         ),
     )
-
-
-async def run_worker(settings: Settings) -> None:
-    stop = asyncio.Event()
-    engine = create_engine(settings.database)
-    redis = create_redis(settings.redis)
-    models = Models.from_settings(settings.models, engine, roles=[NOTES_ROLE])
-    try:
-        notes = MinuteNotes(engine, models)
-        log.info("notes.ready", prompt=NOTES_PROMPT.ref)
-        with stop_on_signals(stop):
-            await consume_notes(redis, notes, settings, stop, socket.gethostname())
-    finally:
-        await models.aclose()
-        await redis.aclose()
-        await engine.dispose()

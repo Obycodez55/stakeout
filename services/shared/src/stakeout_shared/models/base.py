@@ -55,6 +55,12 @@ class Generation:
 
 
 @dataclass(frozen=True)
+class Structured[M]:
+    value: M
+    model_call_id: uuid.UUID | None
+
+
+@dataclass(frozen=True)
 class Transcript:
     text: str
     has_speech: bool

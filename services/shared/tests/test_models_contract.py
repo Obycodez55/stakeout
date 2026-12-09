@@ -58,7 +58,7 @@ async def _headline(settings: ModelsSettings) -> None:
             )
     finally:
         await models.aclose()
-    assert answer.headline
+    assert answer.value.headline
     (call,) = [entry for entry in logs if entry["event"] == "model.call"]
     assert call["outcome"] == "ok"
     assert call["input_tokens"] > 0

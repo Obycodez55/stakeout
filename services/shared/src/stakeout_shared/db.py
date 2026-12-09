@@ -171,6 +171,36 @@ class Summary(Base):
     created_at: Mapped[datetime] = _timestamp(server_default=func.now())
 
 
+class FuserRun(Base):
+    __tablename__ = "fuser_runs"
+    __table_args__ = (UniqueConstraint("stream_id", "capture_id", "window_last_seq"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True, default=uuid7)
+    stream_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("streams.id"))
+    capture_id: Mapped[str] = mapped_column(ForeignKey("capture_sessions.id"))
+    window_last_seq: Mapped[int] = mapped_column(Integer)
+    model_call_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("model_calls.id"))
+    created_at: Mapped[datetime] = _timestamp(server_default=func.now())
+
+
+class Moment(Base):
+    __tablename__ = "moments"
+    __table_args__ = (Index(None, "stream_id", "stream_time_start", "id"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True, default=uuid7)
+    stream_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("streams.id"))
+    stream_time_start: Mapped[float] = mapped_column(Float)
+    stream_time_end: Mapped[float] = mapped_column(Float)
+    kind: Mapped[str] = mapped_column(Text)
+    title: Mapped[str] = mapped_column(Text)
+    detail: Mapped[str] = mapped_column(Text)
+    evidence: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    confidence: Mapped[float] = mapped_column(Float)
+    fuser_run_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("fuser_runs.id"))
+    created_at: Mapped[datetime] = _timestamp(server_default=func.now())
+    updated_at: Mapped[datetime] = _timestamp(server_default=func.now(), onupdate=func.now())
+
+
 def async_database_url(url: str) -> str:
     return url.replace("postgresql://", "postgresql+asyncpg://", 1)
 

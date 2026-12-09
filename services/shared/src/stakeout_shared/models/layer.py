@@ -20,6 +20,7 @@ from stakeout_shared.models.base import (
     ProviderError,
     SpeechAdapter,
     SpeechSegment,
+    Structured,
     Transcript,
     Usage,
 )
@@ -149,12 +150,12 @@ class Models:
         prompt_version: str | None = None,
         stream_id: uuid.UUID | None = None,
         max_tokens: int = 4096,
-    ) -> M:
-        result, _ = await self._call(
+    ) -> Structured[M]:
+        result, call_id = await self._call(
             role, prompt, system, schema, prompt_version, stream_id, max_tokens
         )
         assert isinstance(result, schema)
-        return result
+        return Structured(result, call_id)
 
     async def prepare(self, role: str) -> None:
         for ref in self._chain(role).models:

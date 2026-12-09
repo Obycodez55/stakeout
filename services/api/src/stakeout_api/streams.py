@@ -1,12 +1,15 @@
+import base64
+import binascii
+import json
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 import structlog
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, Query, Request, Response
 from pydantic import BaseModel
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -14,11 +17,12 @@ from stakeout_api.errors import ApiError
 from stakeout_contracts import CaptureRequested
 from stakeout_shared.bus import CAPTURE_REQUESTED, publish
 from stakeout_shared.capture_switch import capture_enabled
-from stakeout_shared.db import STREAM_LIVE, CaptureSession, Stream, uuid7
+from stakeout_shared.db import STREAM_LIVE, CaptureSession, Moment, Stream, uuid7
 from stakeout_shared.platforms import (
     ResolvedStream,
     StreamNotLiveError,
     UnsupportedUrlError,
+    deep_link,
     parse_url,
 )
 from stakeout_shared.settings import Settings
@@ -182,3 +186,90 @@ async def get_stream(id: uuid.UUID, request: Request) -> StreamOut:
                 404, "STREAM_NOT_FOUND", "There's no stream with that id.", {"id": str(id)}
             )
         return await _stream_out(db, stream)
+
+
+class Evidence(BaseModel):
+    type: str
+    capture_id: str
+    seq: int
+    stream_time: float
+    quote: str
+
+
+class MomentOut(BaseModel):
+    id: uuid.UUID
+    kind: str
+    title: str
+    detail: str
+    stream_time_start: float
+    stream_time_end: float
+    confidence: float
+    evidence: list[Evidence]
+    deep_link: str | None
+
+
+class Timeline(BaseModel):
+    items: list[MomentOut]
+    next_cursor: str | None
+
+
+def encode_cursor(stream_time_start: float, moment_id: uuid.UUID) -> str:
+    raw = json.dumps([stream_time_start, str(moment_id)]).encode()
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def decode_cursor(cursor: str) -> tuple[float, uuid.UUID]:
+    try:
+        start, moment_id = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
+        return float(start), uuid.UUID(moment_id)
+    except (ValueError, TypeError, binascii.Error) as exc:
+        raise ApiError(
+            422, "REQUEST_INVALID", "The cursor isn't valid.", {"cursor": cursor}
+        ) from exc
+
+
+@router.get("/{id}/timeline")
+async def get_timeline(
+    id: uuid.UUID,
+    request: Request,
+    cursor: str | None = None,
+    limit: int = Query(20, ge=1, le=100),
+) -> Timeline:
+    after = decode_cursor(cursor) if cursor else None
+    async with AsyncSession(request.app.state.engine) as db:
+        stream = await db.get(Stream, id)
+        if stream is None:
+            raise ApiError(
+                404, "STREAM_NOT_FOUND", "There's no stream with that id.", {"id": str(id)}
+            )
+        query = select(Moment).where(Moment.stream_id == id)
+        if after:
+            query = query.where(tuple_(Moment.stream_time_start, Moment.id) > tuple_(*after))
+        moments = list(
+            await db.scalars(query.order_by(Moment.stream_time_start, Moment.id).limit(limit + 1))
+        )
+    page = moments[:limit]
+    return Timeline(
+        items=[
+            MomentOut(
+                id=m.id,
+                kind=m.kind,
+                title=m.title,
+                detail=m.detail,
+                stream_time_start=m.stream_time_start,
+                stream_time_end=m.stream_time_end,
+                confidence=m.confidence,
+                evidence=[Evidence.model_validate(e) for e in m.evidence],
+                deep_link=deep_link(
+                    stream.stream_id,
+                    stream.origin_stream_id,
+                    stream.start_offset,
+                    m.stream_time_start,
+                ),
+            )
+            for m in page
+        ],
+        next_cursor=encode_cursor(page[-1].stream_time_start, page[-1].id)
+        if len(moments) > limit
+        else None,
+    )

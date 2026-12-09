@@ -9,6 +9,7 @@ from stakeout_shared.platforms import (
     ResolvedStream,
     StreamNotLiveError,
     UnsupportedUrlError,
+    deep_link,
     parse_url,
     resolve,
 )
@@ -188,3 +189,38 @@ async def test_unsupported_url_fails_before_any_lookup() -> None:
     with pytest.raises(UnsupportedUrlError):
         await resolve("https://vimeo.com/1", fetch=fake_fetch({}, calls))
     assert calls == []
+
+
+@pytest.mark.parametrize(
+    ("stream_id", "origin", "offset", "stream_time", "expected"),
+    [
+        ("yt:4t4AQ15yj1M", None, None, 125.9, "https://www.youtube.com/watch?v=4t4AQ15yj1M&t=125s"),
+        ("yt:4t4AQ15yj1M", None, None, 0.0, "https://www.youtube.com/watch?v=4t4AQ15yj1M&t=0s"),
+        (
+            "replay:clip:run1",
+            "yt:4t4AQ15yj1M",
+            600.0,
+            30.0,
+            "https://www.youtube.com/watch?v=4t4AQ15yj1M&t=630s",
+        ),
+        (
+            "replay:clip:run1",
+            "yt:4t4AQ15yj1M",
+            None,
+            30.0,
+            "https://www.youtube.com/watch?v=4t4AQ15yj1M&t=30s",
+        ),
+        ("replay:synthetic:run1", None, 0.0, 30.0, None),
+        ("replay:clip:run1", "twitch:chan/1", 0.0, 30.0, None),
+        ("twitch:chan/123", None, None, 30.0, None),
+        ("hls:abcdef0123456789", None, None, 30.0, None),
+    ],
+)
+def test_deep_link(
+    stream_id: str,
+    origin: str | None,
+    offset: float | None,
+    stream_time: float,
+    expected: str | None,
+) -> None:
+    assert deep_link(stream_id, origin, offset, stream_time) == expected

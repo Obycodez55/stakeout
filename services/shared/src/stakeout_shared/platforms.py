@@ -66,6 +66,21 @@ def youtube_watch_url(video_id: str) -> str:
     return f"https://www.youtube.com/watch?v={video_id}"
 
 
+def deep_link(
+    stream_id: str,
+    origin_stream_id: str | None,
+    start_offset: float | None,
+    stream_time: float,
+) -> str | None:
+    if stream_id.startswith("replay:"):
+        if origin_stream_id is None:
+            return None
+        stream_id, stream_time = origin_stream_id, stream_time + (start_offset or 0.0)
+    if not stream_id.startswith("yt:"):
+        return None
+    return f"{youtube_watch_url(stream_id.removeprefix('yt:'))}&t={int(stream_time)}s"
+
+
 def _youtube(parts: SplitResult) -> ParsedUrl | None:
     video_id: str | None = None
     if parts.hostname == "youtu.be":

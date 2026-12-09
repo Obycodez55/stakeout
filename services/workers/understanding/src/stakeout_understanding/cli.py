@@ -4,7 +4,7 @@ import sys
 from stakeout_shared.logging import configure_logging
 from stakeout_shared.models import ModelConfigError
 from stakeout_shared.settings import SettingsError, get_settings
-from stakeout_understanding.notes import run_worker
+from stakeout_understanding.worker import run_worker
 
 
 def main() -> int:

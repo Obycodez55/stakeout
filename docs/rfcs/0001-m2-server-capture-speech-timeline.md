@@ -206,6 +206,9 @@ stt   = ["groq:whisper-large-v3-turbo", "mlx:whisper-large-v3-turbo"]
 [roles.notes]
 timeout_seconds = 15
 
+[roles.fuser]
+timeout_seconds = 30
+
 [prices."anthropic:claude-haiku-5-5"]
 input_per_mtok = …          # from the provider's pricing page
 output_per_mtok = …
@@ -278,7 +281,7 @@ Code enforces:
 
 - `extend` only applies to a moment of this stream that ended within the last 60 s of `stream_time`; anything older is closed, and an `extend` on it is dropped and logged.
 - `start_seq` and `end_seq` lie inside the window plus lookback.
-- Each evidence quote must appear in the transcript it cites; one that doesn't is dropped.
+- Each evidence quote must appear in the transcript it cites; one that doesn't is dropped. A `create` with no matching quote left is dropped and logged.
 - `kind` is an open set; unknown values are kept and logged.
 
 ### Safe to run twice
