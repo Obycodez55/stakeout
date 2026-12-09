@@ -67,6 +67,11 @@ def youtube_watch_url(video_id: str) -> str:
     return f"https://www.youtube.com/watch?v={video_id}"
 
 
+# stream_time runs ahead of the video by up to ~25 s (startup burst and live-edge delay), so a
+# link starts early enough to land before the moment rather than after it.
+DEEP_LINK_LEAD_SECONDS = 30
+
+
 def deep_link(
     stream_id: str,
     origin_stream_id: str | None,
@@ -84,7 +89,7 @@ def deep_link(
     if not stream_id.startswith("yt:"):
         return None
     link = youtube_watch_url(stream_id.removeprefix("yt:"))
-    return f"{link}&t={int(stream_time)}s" if anchored else link
+    return f"{link}&t={max(0, int(stream_time - DEEP_LINK_LEAD_SECONDS))}s" if anchored else link
 
 
 def _youtube(parts: SplitResult) -> ParsedUrl | None:

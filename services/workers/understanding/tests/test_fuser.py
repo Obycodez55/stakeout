@@ -311,12 +311,12 @@ async def test_capture_ended_on_a_full_window_or_nothing_adds_no_run(
     assert await rows(database, FuserRun) == []
 
 
-async def test_capture_ended_waits_for_the_last_transcript(
+async def test_capture_ended_defers_to_the_last_transcript_without_failing(
     fuser: Fuser, database: AsyncEngine, stream_pk: uuid.UUID, chat: FakeChat
 ) -> None:
     await store(database, stream_pk, range(3))
-    with pytest.raises(NotReadyError):
-        await fuser.on_capture_ended(ended(3))
+    await fuser.on_capture_ended(ended(3))
+    assert chat.calls == []
     await store(database, stream_pk, [3])
     await fuser.on_capture_ended(ended(3))
     assert len(chat.calls) == 1
@@ -327,8 +327,8 @@ async def test_the_last_chunk_flushes_a_partial_window_when_the_capture_ended_fi
 ) -> None:
     await store(database, stream_pk, range(3))
     await end_session(database, 3)
-    with pytest.raises(NotReadyError):
-        await fuser.on_capture_ended(ended(3))
+    await fuser.on_capture_ended(ended(3))
+    assert chat.calls == []
 
     await store(database, stream_pk, [3])
     await fuser.on_chunk(chunk(3))

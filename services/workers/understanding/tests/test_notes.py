@@ -290,13 +290,13 @@ async def test_capture_ended_flushes_the_last_open_minute(
     assert last.text == "Note 2 about the minute."
 
 
-async def test_capture_ended_waits_for_the_last_transcript(
+async def test_capture_ended_defers_to_the_last_transcript_without_failing(
     notes: MinuteNotes, database: AsyncEngine, stream_pk: uuid.UUID, chat: FakeChat
 ) -> None:
     await store(database, stream_pk, range(3))
 
-    with pytest.raises(NotReadyError, match="last seq 3 has no transcript yet"):
-        await notes.on_capture_ended(ended(3))
+    await notes.on_capture_ended(ended(3))
+    assert await summaries(database) == []
 
     await store(database, stream_pk, [3])
     await notes.on_capture_ended(ended(3))
@@ -309,8 +309,8 @@ async def test_the_last_chunk_flushes_the_minute_when_the_capture_ended_before_i
 ) -> None:
     await store(database, stream_pk, range(15))
     await end_session(database, 15)
-    with pytest.raises(NotReadyError, match="last seq 15 has no transcript yet"):
-        await notes.on_capture_ended(ended(15))
+    await notes.on_capture_ended(ended(15))
+    assert await summaries(database) == []
 
     await store(database, stream_pk, [15])
     await notes.on_chunk(chunk(15))

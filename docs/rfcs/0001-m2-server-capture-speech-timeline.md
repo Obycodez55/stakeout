@@ -97,7 +97,7 @@ One capture worker process runs one asyncio task per active stream. Each task ow
 
 ### `stream_time` when joining mid-broadcast
 
-`stream_time_offset` = wall clock when the first audio sample is read − `broadcast_started_at`, worked out once per session. It ignores the delay behind the live edge (typically 5–20 s), so a deep link may land a few seconds early; the e2e run measures it on one real link. A start older than 12 h is treated as unknown, which keeps 24/7 streams from getting a `stream_time` of years. The bound applies only when the stream is registered: once a stream has a start on record, later resolves (a resume, a restart, a repeated `POST`) never replace it, and the capture worker uses the stored value, so a real 13 h broadcast that restarts keeps a continuous `stream_time`. When the start is unknown (24/7 streams, raw HLS), the offset is the first sample's wall clock minus the `started_at` of the stream's earliest server capture session, so `stream_time` keeps increasing across restarts and sessions of one stream never overlap. Replays use offset 0.
+`stream_time_offset` = wall clock when the first audio sample is read − `broadcast_started_at`, worked out once per session. It ignores the delay behind the live edge and streamlink's startup burst of buffered media, so `stream_time` runs ahead of the video; the e2e run measured 20–25 s on one real link, and deep links lead by 30 s to cover it (§7). A start older than 12 h is treated as unknown, which keeps 24/7 streams from getting a `stream_time` of years. The bound applies only when the stream is registered: once a stream has a start on record, later resolves (a resume, a restart, a repeated `POST`) never replace it, and the capture worker uses the stored value, so a real 13 h broadcast that restarts keeps a continuous `stream_time`. When the start is unknown (24/7 streams, raw HLS), the offset is the first sample's wall clock minus the `started_at` of the stream's earliest server capture session, so `stream_time` keeps increasing across restarts and sessions of one stream never overlap. Replays use offset 0.
 
 *Alternatives:* HLS `EXT-X-PROGRAM-DATE-TIME` tags (more accurate, but hard to surface from the media pipe and not always present; the upgrade if the measured error matters); offset 0 for everything (deep links wrong for every stream joined late).
 
@@ -300,7 +300,7 @@ No `hype` column: once the hype meter exists, a moment's hype is worked out from
 
 `GET /v1/streams/{id}/timeline?cursor&limit`: ascending by (`stream_time_start`, `id`), opaque cursor, `limit` 1–100 (default 20), `{items, next_cursor}`, `404 STREAM_NOT_FOUND`. Items: `id`, `kind`, `title`, `detail`, `stream_time_start`, `stream_time_end`, `confidence`, `evidence[]`, `deep_link`.
 
-`deep_link` is a pure function in `stakeout_shared`: YouTube `https://www.youtube.com/watch?v=X&t=Ns`; replays use `origin_stream_id` + `start_offset`, or `null` for synthetic and file sets; Twitch and raw HLS are `null` in M2. A stream with no known broadcast start gets the link without `t=`, and a replay whose `start_offset` is null (recorded from such a stream) does too.
+`deep_link` is a pure function in `stakeout_shared`: YouTube `https://www.youtube.com/watch?v=X&t=Ns`; replays use `origin_stream_id` + `start_offset`, or `null` for synthetic and file sets; Twitch and raw HLS are `null` in M2. A stream with no known broadcast start gets the link without `t=`, and a replay whose `start_offset` is null (recorded from such a stream) does too. `t=` starts 30 s before the moment (never below 0): the M2 live run measured `stream_time` running 20–25 s ahead of the video, from the capture's startup burst and the live-edge delay, so a link set at the moment itself opened after it. Anchoring on HLS program date-time is the fix that removes the lead (open questions).
 
 *Alternative:* newest first (suits a live view, but M5 uses SSE for that and a catch-up reads oldest to newest).
 
@@ -327,7 +327,7 @@ No `hype` column: once the hype meter exists, a moment's hype is worked out from
 ## Open questions
 
 - Twitch deep links: a timestamp link needs the VOD id, which only exists after the broadcast.
-- Live-edge error in `stream_time`: if the measured error matters, switch to HLS program date-time.
+- Live-edge error in `stream_time`: measured at 20–25 s ahead and covered by the deep-link lead for now; anchoring on HLS program date-time removes it.
 - Scene-change frames on live capture (M3).
 - Timeline gaps when capture restarts (M6).
 - Spilling STT over to Groq when the local backlog passes a threshold, once multi-stream data shows it's worth it.

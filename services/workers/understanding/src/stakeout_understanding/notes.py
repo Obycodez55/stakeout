@@ -28,7 +28,7 @@ from stakeout_understanding.common import (
 
 NOTES_ROLE = "notes"
 MINUTE_SECONDS = 60
-NOTE_TOKENS = 200
+NOTE_TOKENS = 400
 
 log = structlog.get_logger("stakeout.understanding.notes")
 
@@ -77,7 +77,10 @@ class MinuteNotes:
     async def _flush_last(self, stream: uuid.UUID, capture_id: str, last_seq: int) -> None:
         last = await get_chunk(self.engine, stream, capture_id, last_seq)
         if last is None:
-            raise NotReadyError(f"last seq {last_seq} has no transcript yet")
+            # The last chunk's own arrival flushes once the session has ended, so waiting here
+            # would only dead-letter the ending behind a transcription backlog.
+            log.info("notes.flush_deferred")
+            return
         await self._close(stream, capture_id, minute_of(last.stream_time_start), last.seq)
 
     async def _close(self, stream: uuid.UUID, capture_id: str, minute: int, last_seq: int) -> None:

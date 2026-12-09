@@ -108,7 +108,7 @@ async def test_the_timeline_lists_moments_with_evidence_and_a_deep_link(
                 "stream_time_end": 130.5,
                 "confidence": 0.8,
                 "evidence": evidence,
-                "deep_link": "https://www.youtube.com/watch?v=4t4AQ15yj1M&t=125s",
+                "deep_link": "https://www.youtube.com/watch?v=4t4AQ15yj1M&t=95s",
             }
         ],
         "next_cursor": None,
@@ -177,7 +177,7 @@ async def test_replay_moments_link_to_their_origin_with_the_start_offset(
     [item] = (await client.get(f"/v1/streams/{pk}/timeline")).json()["items"]
     [plain] = (await client.get(f"/v1/streams/{synthetic}/timeline")).json()["items"]
 
-    assert item["deep_link"] == "https://www.youtube.com/watch?v=4t4AQ15yj1M&t=630s"
+    assert item["deep_link"] == "https://www.youtube.com/watch?v=4t4AQ15yj1M&t=600s"
     assert plain["deep_link"] is None
 
 

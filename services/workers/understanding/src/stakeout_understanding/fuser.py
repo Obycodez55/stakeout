@@ -24,8 +24,10 @@ from stakeout_understanding.common import (
     clock,
     consume_chunks_and_endings,
     ended_last_seq,
+    get_chunk,
     load_prompt,
     require_seqs,
+    stream_pk,
     transcript_lines,
 )
 
@@ -263,6 +265,10 @@ class Fuser:
 
     async def on_capture_ended(self, ended: CaptureEnded) -> None:
         if ended.last_seq is None or ended.last_seq % WINDOW_SEQS == WINDOW_SEQS - 1:
+            return
+        stream = await stream_pk(self.engine, ended.stream_id)
+        if await get_chunk(self.engine, stream, ended.capture_id, ended.last_seq) is None:
+            log.info("fuser.flush_deferred", capture_id=ended.capture_id, seq=ended.last_seq)
             return
         await self._window(ended.stream_id, ended.capture_id, ended.last_seq)
 
