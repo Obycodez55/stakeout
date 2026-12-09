@@ -183,8 +183,8 @@ Roles name a job, not a tier. M2 wires three:
 | Role | Job | Local | Cloud |
 |---|---|---|---|
 | `stt` | Speech to text per segment | `mlx:whisper-large-v3-turbo` | `groq:whisper-large-v3-turbo`, then mlx |
-| `notes` | Minute notes | `ollama:qwen3-vl:4b` | Haiku-class fast tier, then a Groq model |
-| `fuser` | Moments from transcript windows | `ollama:qwen3-vl:4b` | Haiku-class fast tier, then a Groq model |
+| `notes` | Minute notes | `ollama:qwen3-vl:4b-instruct` | Haiku-class fast tier, then a Groq model |
+| `fuser` | Moments from transcript windows | `ollama:qwen3-vl:4b-instruct` | Haiku-class fast tier, then a Groq model |
 
 `verifier` keeps trigger yes/no checks and is configured when M4 wires it. `notes` and `fuser` start on the same model as the fast tier, so the split costs nothing; it lets the eval choose a model per job and lets `model_calls` show each job's cost.
 
@@ -194,8 +194,8 @@ A committed `stakeout_shared/models/models.toml`:
 
 ```toml
 [profiles.local]
-notes = ["ollama:qwen3-vl:4b"]
-fuser = ["ollama:qwen3-vl:4b"]
+notes = ["ollama:qwen3-vl:4b-instruct"]
+fuser = ["ollama:qwen3-vl:4b-instruct"]
 stt   = ["mlx:whisper-large-v3-turbo"]
 
 [profiles.cloud]

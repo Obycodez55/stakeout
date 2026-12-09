@@ -1,6 +1,6 @@
 [profiles.local]
-notes = ["ollama:qwen3-vl:4b"]
-fuser = ["ollama:qwen3-vl:4b"]
+notes = ["ollama:qwen3-vl:4b-instruct"]
+fuser = ["ollama:qwen3-vl:4b-instruct"]
 stt = ["mlx:whisper-large-v3-turbo"]
 
 [profiles.cloud]
