@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import io
 import os
+import re
 import shutil
 import signal
 import sys
@@ -32,7 +33,9 @@ STOP_TIMEOUT_SECONDS = 2.0
 SCENE_WIDTH = 320
 KEYFRAMES_DIR = "keyframes"
 SCENES_FILE = "scenes.txt"
+SCENE_WAIT_SECONDS = 5.0
 TIME_MATCH_MS = 2
+FRAME_TIME = re.compile(r"pts_time:([0-9.]+)")
 RELAY_READ_BYTES = 1 << 16
 
 _SECONDS = FRAME_INTERVAL_MS // 1000
@@ -172,6 +175,10 @@ class Pipeline:
         self.frames_dir = Path(self.frames.name)
         (self.frames_dir / KEYFRAMES_DIR).mkdir()
         self._scene_ms: list[int] = []
+        self._scenes_covered_ms = -1
+        self._audio = bytearray()
+        self._audio_changed = asyncio.Event()
+        self._audio_done = False
         self._scenes_read = 0
         self._last_scene_ms: int | None = None
         self.first_sample_at: datetime | None = None
@@ -206,7 +213,8 @@ class Pipeline:
         for process, name in ((source, Path(self.source_args[0]).name), (ffmpeg, "ffmpeg")):
             assert process.stderr is not None
             self._drains.append(asyncio.create_task(self._drain(process.stderr, name)))
-        assert source.stdout is not None and ffmpeg.stdin is not None
+        assert source.stdout is not None and ffmpeg.stdin is not None and ffmpeg.stdout is not None
+        self._drains.append(asyncio.create_task(self._collect_audio(ffmpeg.stdout)))
         self._relay = asyncio.create_task(self._relay_source(source.stdout, ffmpeg.stdin))
 
     async def _relay_source(
@@ -228,20 +236,26 @@ class Pipeline:
             if text:
                 self.errors.append(f"{name}: {text}")
 
+    async def _collect_audio(self, stdout: asyncio.StreamReader) -> None:
+        try:
+            while data := await stdout.read(RELAY_READ_BYTES):
+                if self.first_sample_at is None:
+                    self.first_sample_at = datetime.now(UTC)
+                self._audio += data
+                self._audio_changed.set()
+        finally:
+            self._audio_done = True
+            self._audio_changed.set()
+
     async def read_chunk(self, stall_seconds: float) -> bytes:
         if len(self._processes) < 2:
             return b""
-        stdout = self._processes[1].stdout
-        assert stdout is not None
-        buffer = bytearray()
-        while len(buffer) < CHUNK_BYTES:
-            data = await asyncio.wait_for(stdout.read(CHUNK_BYTES - len(buffer)), stall_seconds)
-            if not data:
-                break
-            if self.first_sample_at is None:
-                self.first_sample_at = datetime.now(UTC)
-            buffer += data
-        return bytes(buffer[: len(buffer) - len(buffer) % 2])
+        while len(self._audio) < CHUNK_BYTES and not self._audio_done:
+            self._audio_changed.clear()
+            await asyncio.wait_for(self._audio_changed.wait(), stall_seconds)
+        chunk = bytes(self._audio[:CHUNK_BYTES])
+        del self._audio[:CHUNK_BYTES]
+        return chunk[: len(chunk) - len(chunk) % 2]
 
     def _frame_times(self, directory: Path | None = None) -> list[int]:
         return sorted(int(path.stem) for path in (directory or self.frames_dir).glob("*.jpg"))
@@ -257,6 +271,17 @@ class Pipeline:
         self._scenes_read += len(complete)
         text = complete.decode(errors="replace")
         self._scene_ms += [round(float(m) * 1000) for m in SCENE_TIME.findall(text)]
+        printed = [round(float(m) * 1000) for m in FRAME_TIME.findall(text)]
+        self._scenes_covered_ms = max([self._scenes_covered_ms, *printed])
+
+    async def _wait_for_scene_detection(self, end_ms: int) -> None:
+        deadline = asyncio.get_running_loop().time() + SCENE_WAIT_SECONDS
+        self._read_scene_times()
+        while self._scenes_covered_ms < end_ms and not self._audio_done:
+            if asyncio.get_running_loop().time() >= deadline:
+                break
+            await asyncio.sleep(0.05)
+            self._read_scene_times()
 
     async def take_frames(self, start_ms: int, end_ms: int) -> list[CapturedFrame]:
         boundary = frame_boundary(start_ms, end_ms)
@@ -266,6 +291,7 @@ class Pipeline:
                 if asyncio.get_running_loop().time() >= deadline:
                     break
                 await asyncio.sleep(0.1)
+        await self._wait_for_scene_detection(end_ms)
         keys_dir = self.frames_dir / KEYFRAMES_DIR
         scheduled = self._frame_times()
         keyframes = self._frame_times(keys_dir)
