@@ -4,14 +4,24 @@ from __future__ import annotations
 
 from .transcript_chunk_schema import TranscriptChunk
 from .media_segment_schema import Audio, Frame, MediaSegment
+from .chat_window_schema import ChatWindow, SampleItem, TopEmote, TopToken
+from .chat_replay_window_schema import ChatReplayMessage, ChatReplayWindow
 from .capture_requested_schema import CaptureRequested
 from .capture_ended_schema import CaptureEnded
+from .audio_energy_schema import AudioEnergy
 
 __all__ = [
     "Audio",
+    "AudioEnergy",
     "CaptureEnded",
     "CaptureRequested",
+    "ChatReplayMessage",
+    "ChatReplayWindow",
+    "ChatWindow",
     "Frame",
     "MediaSegment",
+    "SampleItem",
+    "TopEmote",
+    "TopToken",
     "TranscriptChunk",
 ]

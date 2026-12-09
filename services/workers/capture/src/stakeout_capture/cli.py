@@ -17,7 +17,7 @@ from stakeout_capture.replay import (
     new_run_id,
     play_replay,
 )
-from stakeout_capture.synth import generate_source
+from stakeout_capture.synth import generate_source, synth_chat
 from stakeout_shared.logging import configure_logging
 from stakeout_shared.replays import read_manifest
 from stakeout_shared.segments import replay_stream_id
@@ -65,7 +65,12 @@ def main(argv: list[str] | None = None) -> int:
                 src = Path(tmp) / "synthetic.mp4"
                 generate_source(src)
                 set_dir = build_replay_set(
-                    src, SYNTH_NAME, args.replays_dir, origin="synthetic:lavfi", force=True
+                    src,
+                    SYNTH_NAME,
+                    args.replays_dir,
+                    origin="synthetic:lavfi",
+                    force=True,
+                    chat=("synthetic", synth_chat()),
                 )
     except (FfmpegMissingError, RuntimeError) as exc:
         print(f"error: {exc}", file=sys.stderr)

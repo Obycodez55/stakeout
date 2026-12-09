@@ -19,6 +19,7 @@ FLAT_ENV_NAMES: dict[str, tuple[str, str]] = {
     "S3_BUCKET": ("storage", "bucket"),
     "ANTHROPIC_API_KEY": ("models", "anthropic_api_key"),
     "GROQ_API_KEY": ("models", "groq_api_key"),
+    "YOUTUBE_API_KEY": ("chat", "youtube_api_key"),
 }
 
 ENV_FILE = ".env"
@@ -72,6 +73,36 @@ class ModelsSettings(BaseModel):
         return value if value and value.get_secret_value() else None
 
 
+class ChatSettings(BaseModel):
+    youtube_api_key: SecretStr | None = None
+
+    @field_validator("youtube_api_key")
+    @classmethod
+    def _blank_is_unset(cls, value: SecretStr | None) -> SecretStr | None:
+        return value if value and value.get_secret_value() else None
+
+
+class HypeWeights(BaseModel):
+    chat_rate: float = Field(default=0.35, ge=0)
+    chat_burst: float = Field(default=0.15, ge=0)
+    audio_energy: float = Field(default=0.25, ge=0)
+    moment_density: float = Field(default=0.15, ge=0)
+    speech_pace: float = Field(default=0.10, ge=0)
+
+
+class HypeSettings(BaseModel):
+    weights: HypeWeights = Field(default_factory=HypeWeights)
+    window_seconds: int = Field(default=10, gt=0)
+    hold_seconds: float = Field(default=30, ge=0)
+    baseline_windows: int = Field(default=120, ge=1)
+    warmup_windows: int = Field(default=18, ge=1)
+    clip_low: float = -3.0
+    clip_high: float = 6.0
+    epsilon: float = Field(default=0.1, gt=0)
+    sigmoid_center: float = 1.5
+    sigmoid_scale: float = Field(default=0.75, gt=0)
+
+
 class PlatformCaptureSettings(BaseModel):
     enabled: bool = True
 
@@ -114,6 +145,8 @@ class Settings(BaseSettings):
     bus: BusSettings = Field(default_factory=BusSettings)
     models: ModelsSettings = Field(default_factory=ModelsSettings)
     capture: CaptureSettings = Field(default_factory=CaptureSettings)
+    chat: ChatSettings = Field(default_factory=ChatSettings)
+    hype: HypeSettings = Field(default_factory=HypeSettings)
 
     @classmethod
     def settings_customise_sources(

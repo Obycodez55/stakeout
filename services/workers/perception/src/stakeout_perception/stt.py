@@ -1,9 +1,7 @@
 import asyncio
-import io
 import socket
 import time
 import uuid
-import wave
 from collections.abc import Callable
 from datetime import UTC, datetime
 
@@ -16,6 +14,15 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from stakeout_contracts import MediaSegment
 from stakeout_contracts import TranscriptChunk as TranscriptChunkMessage
+from stakeout_perception.common import (
+    CODEC,
+    SAMPLE_RATE,
+    STAGE,
+    StreamNotRegisteredError,
+    parse_s3_uri,
+    pcm_samples,
+)
+from stakeout_perception.energy import EnergyMeter, consume_energy
 from stakeout_perception.vad import SpeechDetector
 from stakeout_shared.bus import (
     CAPTURE_SEGMENT,
@@ -31,22 +38,15 @@ from stakeout_shared.redis import create_redis
 from stakeout_shared.settings import Settings
 from stakeout_shared.storage import S3Client, create_s3_client
 
-STAGE = "perception"
 STT_ROLE = "stt"
 TRANSCRIPT_CHUNK = "TranscriptChunk"
 PROMPT_CHARS = 200
-CODEC = "pcm_s16le"
-SAMPLE_RATE = 16_000
 MIN_SPEECH_SECONDS = 0.5
 MAX_IN_FLIGHT = 4
 LAGGING_SECONDS = 15.0
 SILENCE = Transcript(text="", has_speech=False, language=None, model_call_id=None)
 
 log = structlog.get_logger("stakeout.perception.stt")
-
-
-class StreamNotRegisteredError(Exception):
-    pass
 
 
 def transcript_message_id(stream_id: str, capture_id: str, seq: int) -> str:
@@ -60,19 +60,6 @@ def prompt_tail(text: str, limit: int = PROMPT_CHARS) -> str | None:
     tail = text[-limit:]
     space = tail.find(" ")
     return tail[space + 1 :] if 0 <= space < len(tail) - 1 else tail
-
-
-def parse_s3_uri(uri: str) -> tuple[str, str]:
-    bucket, _, key = uri.removeprefix("s3://").partition("/")
-    if not uri.startswith("s3://") or not bucket or not key:
-        raise ValueError(f"{uri!r} isn't an s3://bucket/key uri")
-    return bucket, key
-
-
-def pcm_samples(wav_bytes: bytes) -> np.ndarray:
-    with wave.open(io.BytesIO(wav_bytes)) as w:
-        frames = w.readframes(w.getnframes())
-    return np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768
 
 
 def chunk_message(row: TranscriptChunk, segment: MediaSegment) -> TranscriptChunkMessage:
@@ -238,8 +225,13 @@ async def run_worker(settings: Settings) -> None:
             transcriber = Transcriber(
                 settings, engine, redis, s3, models, SpeechDetector().speech_seconds
             )
+            meter = EnergyMeter(settings, engine, redis, s3)
+            consumer = socket.gethostname()
             with stop_on_signals(stop):
-                await consume_segments(redis, transcriber, settings, stop, socket.gethostname())
+                await asyncio.gather(
+                    consume_segments(redis, transcriber, settings, stop, consumer),
+                    consume_energy(redis, meter, settings, stop, consumer),
+                )
     finally:
         await models.aclose()
         await redis.aclose()

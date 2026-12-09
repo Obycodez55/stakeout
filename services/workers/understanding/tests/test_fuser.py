@@ -187,7 +187,7 @@ async def test_the_window_runs_when_its_third_chunk_arrives(
     assert system == FUSER_PROMPT.system
     assert '<transcript untrusted="true" part="new">' in prompt
     [call] = await rows(database, ModelCall)
-    assert (call.role, call.prompt_version, call.stream_id) == ("fuser", "fuser@1", stream_pk)
+    assert (call.role, call.prompt_version, call.stream_id) == ("fuser", "fuser@2", stream_pk)
     [run] = await rows(database, FuserRun)
     assert (run.stream_id, run.capture_id, run.window_last_seq) == (stream_pk, CAPTURE_ID, 2)
     assert run.model_call_id == call.id
@@ -366,7 +366,7 @@ async def test_the_next_window_extends_a_recent_moment_and_sees_it_in_its_contex
             "actions": [
                 {
                     "action": "extend",
-                    "moment_id": str(first.id),
+                    "moment_id": "m1",
                     "end_seq": 4,
                     "detail": "It went on.",
                     "evidence": [{"seq": 4, "quote": "words 4"}, {"seq": 4, "quote": "made up"}],
@@ -377,10 +377,8 @@ async def test_the_next_window_extends_a_recent_moment_and_sees_it_in_its_contex
     )
     await fuser.on_chunk(chunk(5))
 
-    assert (
-        f"id={first.id} kind=announcement 0:00:05-0:00:10 'Big news' (extendable)"
-        in (chat.calls[1][1])
-    )
+    assert "- m1 kind=announcement 0:00:05-0:00:10 'Big news' (extendable)" in chat.calls[1][1]
+    assert str(first.id) not in chat.calls[1][1]
     [moment] = await moments(database)
     assert moment.id == first.id
     assert (moment.stream_time_start, moment.stream_time_end) == (5.0, 25.0)
@@ -395,15 +393,14 @@ async def test_a_moment_that_ended_over_a_minute_ago_is_closed_to_extension(
     await store(database, stream_pk, range(18))
     chat.script.append({"actions": [create(1)]})
     await fuser.on_chunk(chunk(2))
-    [old] = await moments(database)
 
-    chat.script.append({"actions": [{"action": "extend", "moment_id": str(old.id), "end_seq": 17}]})
+    chat.script.append({"actions": [{"action": "extend", "moment_id": "m1", "end_seq": 17}]})
     await fuser.on_chunk(chunk(17))
 
     [moment] = await moments(database)
     assert moment.stream_time_end == 10.0
     assert len(await rows(database, FuserRun)) == 2
-    assert f"id={old.id}" in chat.calls[1][1]
+    assert "- m1 kind=" in chat.calls[1][1]
     assert "(extendable)" not in chat.calls[1][1]
 
 
@@ -424,9 +421,8 @@ async def test_a_moment_of_another_stream_cannot_be_extended(
             .values(stream_id=other, capture_id="cap-2", window_last_seq=2)
             .returning(FuserRun.id)
         )
-        foreign = await conn.scalar(
-            insert(Moment)
-            .values(
+        await conn.execute(
+            insert(Moment).values(
                 stream_id=other,
                 stream_time_start=5.0,
                 stream_time_end=10.0,
@@ -437,10 +433,9 @@ async def test_a_moment_of_another_stream_cannot_be_extended(
                 confidence=0.5,
                 fuser_run_id=run,
             )
-            .returning(Moment.id)
         )
     await store(database, stream_pk, range(3))
-    chat.script.append({"actions": [{"action": "extend", "moment_id": str(foreign), "end_seq": 2}]})
+    chat.script.append({"actions": [{"action": "extend", "moment_id": "m1", "end_seq": 2}]})
 
     await fuser.on_chunk(chunk(2))
 

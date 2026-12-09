@@ -2,8 +2,10 @@ import re
 import shutil
 import tempfile
 import wave
+from collections.abc import Sequence
 from pathlib import Path
 
+from stakeout_capture.chat import ChatLine, write_chat
 from stakeout_capture.ffmpeg import ffmpeg_version, require_ffmpeg, run
 from stakeout_capture.frames import select_frames
 from stakeout_shared.replays import (
@@ -28,7 +30,8 @@ MAX_FRAME_SIDE = 1280
 JPEG_QSCALE = "5"
 
 _QUIET = ["ffmpeg", "-y", "-v", "error"]
-_SCENE_TIME = re.compile(r"lavfi\.scd\.time=([0-9.]+)")
+SCENE_TIME = re.compile(r"lavfi\.scd\.time=([0-9.]+)")
+FRAME_TIME = re.compile(r"pts_time:([0-9.]+)")
 
 
 def decode_pcm(src: Path, dest: Path) -> int:
@@ -67,11 +70,13 @@ def write_chunks(pcm: Path, media_dir: Path, audio: AudioInfo) -> dict[str, str]
     return hashes
 
 
-def detect_scene_times_ms(src: Path) -> list[int]:
+def detect_scenes(src: Path) -> tuple[list[int], int]:
     # scdet's threshold is a 0-100 percentage; ours is a fraction
     graph = f"scale=320:-2,scdet=threshold={SCENE_THRESHOLD * 100:g},metadata=mode=print:file=-"
     out = run(["ffmpeg", "-v", "error", "-i", str(src), "-an", "-vf", graph, "-f", "null", "-"])
-    return [round(float(m) * 1000) for m in _SCENE_TIME.findall(out.stdout)]
+    scenes = [round(float(m) * 1000) for m in SCENE_TIME.findall(out.stdout)]
+    frames = [round(float(m) * 1000) for m in FRAME_TIME.findall(out.stdout)]
+    return scenes, max(frames, default=-1) + 1
 
 
 def extract_frame(src: Path, time_ms: int, dest: Path) -> None:
@@ -84,7 +89,13 @@ def extract_frame(src: Path, time_ms: int, dest: Path) -> None:
 
 
 def build_replay_set(
-    src: Path, name: str, replays_dir: Path, *, origin: str | None = None, force: bool = False
+    src: Path,
+    name: str,
+    replays_dir: Path,
+    *,
+    origin: str | None = None,
+    force: bool = False,
+    chat: tuple[str, Sequence[ChatLine]] | None = None,
 ) -> Path:
     require_ffmpeg()
     set_dir = replays_dir / name
@@ -111,9 +122,10 @@ def build_replay_set(
         hashes = write_chunks(pcm, media_dir, audio)
 
     duration = total_samples / SAMPLE_RATE
+    scenes, video_end_ms = detect_scenes(src)
     picks = select_frames(
-        round(duration * 1000),
-        detect_scene_times_ms(src),
+        min(round(duration * 1000), video_end_ms),
+        scenes,
         interval_ms=round(SCHEDULED_INTERVAL * 1000),
         min_gap_ms=round(MIN_FRAME_GAP * 1000),
     )
@@ -124,6 +136,7 @@ def build_replay_set(
         hashes[rel] = sha256_file(set_dir / rel)
         frames.append(FrameEntry(stream_time=pick.time_ms / 1000, reason=pick.reason, file=rel))
 
+    chat_info = write_chat(set_dir, *chat) if chat is not None else None
     write_manifest(
         set_dir,
         ReplayManifest(
@@ -142,6 +155,7 @@ def build_replay_set(
                 min_frame_gap=MIN_FRAME_GAP,
                 scheduled_interval=SCHEDULED_INTERVAL,
             ),
+            chat=chat_info,
         ),
     )
     return set_dir

@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Obycodez55/stakeout/packages/contracts/audio_energy.schema.json",
+  "title": "AudioEnergy",
+  "description": "Loudness of one MediaSegment's audio. See docs/rfcs/0002-m3-chat-hype.md §2.",
+  "type": "object",
+  "required": [
+    "stream_id",
+    "capture_id",
+    "seq",
+    "stream_time_start",
+    "rms_db",
+    "peak_db",
+    "created_at"
+  ],
+  "properties": {
+    "stream_id": {
+      "type": "string",
+      "description": "Canonical stream ID"
+    },
+    "capture_id": {
+      "type": "string",
+      "description": "The capture session whose segment was measured"
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "The measured segment's seq"
+    },
+    "stream_time_start": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Seconds from the start of the stream where the segment's audio starts"
+    },
+    "rms_db": {
+      "type": "array",
+      "items": { "type": "number" },
+      "description": "RMS in dBFS for each second of the segment's audio, floored at -90; five values for a full chunk, fewer for a short last chunk"
+    },
+    "peak_db": {
+      "type": "number",
+      "description": "Peak sample level of the segment in dBFS, floored at -90"
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When the measurement was stored (UTC)"
+    }
+  }
+}

@@ -13,10 +13,9 @@ from sqlalchemy import insert, select
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from stakeout_contracts import Audio, MediaSegment, TranscriptChunk
+from stakeout_perception.common import STAGE, StreamNotRegisteredError
 from stakeout_perception.stt import (
-    STAGE,
     STT_ROLE,
-    StreamNotRegisteredError,
     Transcriber,
     consume_segments,
 )

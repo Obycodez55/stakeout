@@ -1,6 +1,7 @@
 import pytest
 
-from stakeout_perception.stt import parse_s3_uri, prompt_tail, transcript_message_id
+from stakeout_perception.common import parse_s3_uri
+from stakeout_perception.stt import prompt_tail, transcript_message_id
 
 
 def test_the_message_id_extends_the_segment_id() -> None:

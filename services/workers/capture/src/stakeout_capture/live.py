@@ -21,6 +21,7 @@ from stakeout_capture.ended import publish_capture_ended
 from stakeout_capture.pipeline import (
     CHUNK_SECONDS,
     SAMPLE_RATE,
+    CapturedFrame,
     Pipeline,
     ToolMissingError,
     find_tool,
@@ -29,6 +30,7 @@ from stakeout_capture.pipeline import (
     wav_bytes,
 )
 from stakeout_contracts import CaptureRequested
+from stakeout_shared.anchor import stream_anchor
 from stakeout_shared.bus import CAPTURE_REQUESTED, consume, log_unknown_value, stop_on_signals
 from stakeout_shared.capture_switch import PLATFORMS, capture_switches
 from stakeout_shared.db import (
@@ -89,7 +91,7 @@ class CapturePipeline(Protocol):
 
     async def start(self) -> None: ...
     async def read_chunk(self, stall_seconds: float) -> bytes: ...
-    async def take_frames(self, start_ms: int, end_ms: int) -> list[tuple[int, bytes]]: ...
+    async def take_frames(self, start_ms: int, end_ms: int) -> list[CapturedFrame]: ...
     def exit_codes(self) -> list[int | None]: ...
     async def stop(self) -> None: ...
 
@@ -361,7 +363,7 @@ class CaptureWorker:
         stream = capture.stream
         if capture.offset is None:
             assert pipeline.first_sample_at is not None
-            anchor = stream.broadcast_started_at or await self._first_session_start(stream.pk)
+            anchor = await self._anchor(stream.pk)
             capture.offset = stream_time_offset(pipeline.first_sample_at, anchor)
             async with self.engine.begin() as conn:
                 await conn.execute(
@@ -375,8 +377,8 @@ class CaptureWorker:
         start_ms = round(seq * CHUNK_SECONDS * 1000)
         end_ms = start_ms + round(duration * 1000)
         frames = [
-            SegmentFrame(capture.offset + t / 1000, "scheduled", jpeg)
-            for t, jpeg in await pipeline.take_frames(start_ms, end_ms)
+            SegmentFrame(capture.offset + frame.time_ms / 1000, frame.reason, frame.jpeg)
+            for frame in await pipeline.take_frames(start_ms, end_ms)
         ]
         publish_started = time.monotonic()
         await publish_segment(
@@ -414,14 +416,9 @@ class CaptureWorker:
         else:
             await self._end(capture, capture.stopping or ENDED_WORKER_LOST)
 
-    async def _first_session_start(self, stream_pk: uuid.UUID) -> datetime | None:
+    async def _anchor(self, stream_pk: uuid.UUID) -> datetime | None:
         async with self.engine.connect() as conn:
-            return await conn.scalar(
-                select(func.min(CaptureSession.started_at)).where(
-                    CaptureSession.stream_id == stream_pk,
-                    CaptureSession.source == SOURCE_SERVER,
-                )
-            )
+            return await stream_anchor(conn, stream_pk)
 
     async def _end(self, capture: Capture, reason: str, status: str | None = None) -> None:
         if capture.session_id is not None:
