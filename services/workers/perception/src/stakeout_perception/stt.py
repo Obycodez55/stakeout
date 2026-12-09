@@ -5,6 +5,7 @@ import time
 import uuid
 import wave
 from collections.abc import Callable
+from datetime import UTC, datetime
 
 import numpy as np
 import structlog
@@ -37,6 +38,8 @@ PROMPT_CHARS = 200
 CODEC = "pcm_s16le"
 SAMPLE_RATE = 16_000
 MIN_SPEECH_SECONDS = 0.5
+MAX_IN_FLIGHT = 4
+LAGGING_SECONDS = 15.0
 SILENCE = Transcript(text="", has_speech=False, language=None, model_call_id=None)
 
 log = structlog.get_logger("stakeout.perception.stt")
@@ -163,12 +166,16 @@ class Transcriber:
             )
         row = await self._stored(stream_pk, segment)
         assert row is not None
+        lag = (datetime.now(UTC) - segment.wall_time).total_seconds()
         log.info(
             "stt.transcribed",
             has_speech=row.has_speech,
             speech_seconds=speech,
             prompted=prompt is not None,
+            lag_seconds=round(lag, 2),
         )
+        if lag > LAGGING_SECONDS:
+            log.warning("stt.lagging", lag_seconds=round(lag, 1))
         return row
 
     async def _stream_pk(self, stream_id: str) -> uuid.UUID:
@@ -200,6 +207,24 @@ class Transcriber:
             )
 
 
+async def consume_segments(
+    redis: Redis, transcriber: Transcriber, settings: Settings, stop: asyncio.Event, consumer: str
+) -> None:
+    await consume(
+        redis,
+        stage=STAGE,
+        stream=CAPTURE_SEGMENT,
+        group=STAGE,
+        consumer=consumer,
+        model=MediaSegment,
+        handler=transcriber.handle,
+        bus=settings.bus,
+        stop=stop,
+        key=lambda segment: segment.stream_id,
+        max_in_flight=MAX_IN_FLIGHT,
+    )
+
+
 async def run_worker(settings: Settings) -> None:
     stop = asyncio.Event()
     engine = create_engine(settings.database)
@@ -214,17 +239,7 @@ async def run_worker(settings: Settings) -> None:
                 settings, engine, redis, s3, models, SpeechDetector().speech_seconds
             )
             with stop_on_signals(stop):
-                await consume(
-                    redis,
-                    stage=STAGE,
-                    stream=CAPTURE_SEGMENT,
-                    group=STAGE,
-                    consumer=socket.gethostname(),
-                    model=MediaSegment,
-                    handler=transcriber.handle,
-                    bus=settings.bus,
-                    stop=stop,
-                )
+                await consume_segments(redis, transcriber, settings, stop, socket.gethostname())
     finally:
         await models.aclose()
         await redis.aclose()

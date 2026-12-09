@@ -132,7 +132,8 @@ Capture and replay playback publish `CaptureEnded` (`stream_id`, `capture_id`, `
 
 ## 3. Speech to text (#12)
 
-- **Worker:** a perception worker (`stakeout_perception`) consumes `stakeout.capture.segment`, one message at a time. A single STT worker runs in v1. Measured on a busy M1 Pro, mlx-whisper takes ~1.9 s per 5 s chunk with speech (plus ~1 s of handling), so one worker keeps up with about one talk-heavy live stream; silent chunks skip the model. Concurrency (N in flight, one per stream) is added to the consume loop when `bus.lag` shows it's needed.
+- **Worker:** a perception worker (`stakeout_perception`) consumes `stakeout.capture.segment` with several chunks in flight, at most one per stream, so each stream's chunks are transcribed in order and the previous-chunk prompt holds. Measured on a busy M1 Pro, mlx-whisper takes ~1.9 s per 5 s chunk with speech plus ~1 s of handling; overlapping that handling across streams lets one Mac keep up with about 2–3 talk-heavy streams locally, since mlx calls still share one GPU. Groq is network-bound and scales with the in-flight limit. Silent chunks skip the model.
+- **Over capacity:** when transcription can't keep up, the backlog grows and every chunk is still transcribed in order; the worker logs `stt.lagging` with the lag in seconds. More streams than a machine handles locally run on the cloud profile.
 - **One call per segment** through the `stt` role, with the last ~200 characters of the previous chunk in the same session as the decoding prompt (`initial_prompt` for mlx-whisper, `prompt` for Groq). If the previous chunk isn't transcribed yet, the call goes without context and never waits. Words cut at chunk boundaries are accepted and measured by the replay eval; overlapping audio is the fix if it shows.
 - **Silence and hallucinations:** Whisper turbo writes text over silence and noise ("you", "Thank you.") and reports `no_speech_prob` near 0 while doing it, so its own signals can't catch it. The worker runs Silero VAD (its ONNX model on onnxruntime, ~20 ms per chunk) before the model call; a chunk with under 0.5 s of speech is stored with empty text and `has_speech = false`, with no model call and no prompt for the next chunk. On recorded live audio this removed all 359 hallucinated chunks of an ambient feed and kept 104 of 109 spoken chunks of a commentated one. Adapters still request per-segment detail and drop Whisper segments with `no_speech_prob > 0.6` and `avg_logprob < -1.0`, or `compression_ratio > 2.4`.
 - **No speaker labels** and no `speaker` column in M2 (a backlog issue under #12).
@@ -141,7 +142,7 @@ Capture and replay playback publish `CaptureEnded` (`stream_id`, `capture_id`, `
 
 The handler inserts with `ON CONFLICT DO NOTHING`, then publishes `TranscriptChunk` (the same fields minus database ids) on `stakeout.perception.transcript` with id `<stream_id>:<capture_id>:<seq>:transcript`. On a redelivery the row exists, so it re-publishes the stored row without a model call.
 
-*Alternatives:* overlapping windows (fixes boundary words, but needs word timestamps from every provider and ~40% more audio); 30 s windows (best accuracy, breaks the latency budget); energy VAD (ambient feeds are as loud as speech); Whisper's own signals alone (confident hallucinations pass); the `silero-vad` package (requires torch); a known-phrase filter ("thanks for watching") on top of VAD (left for the replay eval to justify); pyannote diarization (heavy, and cross-chunk speaker identity is its own design problem); a thin `TranscriptReady` event (a database read per segment for every consumer).
+*Alternatives:* several worker processes (a Whisper copy per process fighting for one GPU, and a stream's chunks out of order); batching streams into one mlx call (not cleanly supported); dropping stale chunks when behind (holes in the timeline); overlapping windows (fixes boundary words, but needs word timestamps from every provider and ~40% more audio); 30 s windows (best accuracy, breaks the latency budget); energy VAD (ambient feeds are as loud as speech); Whisper's own signals alone (confident hallucinations pass); the `silero-vad` package (requires torch); a known-phrase filter ("thanks for watching") on top of VAD (left for the replay eval to justify); pyannote diarization (heavy, and cross-chunk speaker identity is its own design problem); a thin `TranscriptReady` event (a database read per segment for every consumer).
 
 ---
 
@@ -326,7 +327,7 @@ No `hype` column: once the hype meter exists, a moment's hype is worked out from
 - Live-edge error in `stream_time`: if the measured error matters, switch to HLS program date-time.
 - Scene-change frames on live capture (M3).
 - Timeline gaps when capture restarts (M6).
-- STT concurrency, when `bus.lag` shows the single worker can't keep up.
+- Spilling STT over to Groq when the local backlog passes a threshold, once multi-stream data shows it's worth it.
 
 ## Slices
 

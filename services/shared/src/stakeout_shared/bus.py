@@ -4,6 +4,7 @@ import json
 import signal
 import sys
 import time
+from collections import deque
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from datetime import UTC, datetime
 from typing import Any
@@ -24,6 +25,7 @@ PERCEPTION_TRANSCRIPT = "stakeout.perception.transcript"
 BATCH_SIZE = 10
 MAX_BLOCK_MS = 1000
 MAX_ERROR_LENGTH = 1000
+HELD_PER_SLOT = 4
 
 log = structlog.get_logger("stakeout.bus")
 
@@ -93,6 +95,14 @@ class _Released(Exception):
     pass
 
 
+def _entry_order(entry_id: str) -> tuple[int, int]:
+    ms, _, seq = entry_id.partition("-")
+    return int(ms), int(seq or 0)
+
+
+type _Entry[M] = tuple[str, Mapping[Any, Any], int, M]
+
+
 class _Consumer[M: BaseModel]:
     def __init__(
         self,
@@ -107,6 +117,8 @@ class _Consumer[M: BaseModel]:
         bus: BusSettings,
         stop: asyncio.Event,
         shutdown_grace_seconds: float,
+        key: Callable[[M], str] | None = None,
+        max_in_flight: int = 1,
     ) -> None:
         self.redis = redis
         self.stage = stage
@@ -121,6 +133,13 @@ class _Consumer[M: BaseModel]:
         self.stop_wait = asyncio.ensure_future(stop.wait())
         self.claim_idle_ms = int(bus.claim_idle_seconds * 1000)
         self.block_ms = max(50, min(MAX_BLOCK_MS, self.claim_idle_ms))
+        self.key = key
+        self.max_in_flight = max_in_flight
+        self.max_held = max_in_flight * HELD_PER_SLOT
+        self.queues: dict[str, deque[_Entry[M]]] = {}
+        self.running: dict[str, asyncio.Task[None]] = {}
+        self.held: set[str] = set()
+        self.freed = asyncio.Event()
 
     async def run(self) -> None:
         try:
@@ -130,12 +149,36 @@ class _Consumer[M: BaseModel]:
                 if time.monotonic() >= next_lag_log:
                     await self._log_lag()
                     next_lag_log = time.monotonic() + self.bus.lag_log_interval_seconds
+                await self._keep_held()
                 await self._reclaim()
                 if self.stop.is_set():
                     break
-                await self._read_new()
+                free = self.max_held - len(self.held) if self.key else BATCH_SIZE
+                if free > 0:
+                    await self._read_new(min(BATCH_SIZE, free))
+                else:
+                    await self._wait_for_room()
         finally:
+            tasks = list(self.running.values())
+            if not self.stop.is_set():
+                for task in tasks:
+                    task.cancel()
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
             self.stop_wait.cancel()
+
+    async def _keep_held(self) -> None:
+        # Messages waiting their turn stay pending; claiming them back to ourselves with JUSTID
+        # resets their idle time without counting a delivery, so no reclaim takes them meanwhile.
+        if self.held:
+            await self.redis.xclaim(
+                self.stream, self.group, self.consumer, 0, list(self.held), justid=True
+            )
+
+    async def _wait_for_room(self) -> None:
+        self.freed.clear()
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(self.freed.wait(), self.block_ms / 1000)
 
     async def _ensure_group(self) -> None:
         try:
@@ -159,6 +202,8 @@ class _Consumer[M: BaseModel]:
                 if not fields:
                     continue
                 entry_id = _text(entry_id)
+                if entry_id in self.held:
+                    continue
                 pending = await self.redis.xpending_range(
                     self.stream, self.group, min=entry_id, max=entry_id, count=1
                 )
@@ -168,12 +213,12 @@ class _Consumer[M: BaseModel]:
             if cursor == "0-0":
                 return
 
-    async def _read_new(self) -> None:
+    async def _read_new(self, count: int = BATCH_SIZE) -> None:
         result: Any = await self.redis.xreadgroup(
             self.group,
             self.consumer,
             {self.stream: ">"},
-            count=BATCH_SIZE,
+            count=count,
             block=self.block_ms,
         )
         for _, entries in result or []:
@@ -209,10 +254,49 @@ class _Consumer[M: BaseModel]:
             except ValidationError as exc:
                 await self._dead_letter(entry_id, fields, deliveries, _validation_error(exc))
                 return
+            if self.key is not None:
+                self._enqueue(self.key(payload), (entry_id, fields, deliveries, payload))
+                return
             with structlog.contextvars.bound_contextvars(
                 stream_id=getattr(payload, "stream_id", None)
             ):
                 await self._handle(entry_id, fields, deliveries, payload)
+
+    def _enqueue(self, key: str, entry: _Entry[M]) -> None:
+        if entry[0] in self.held:
+            return
+        self.held.add(entry[0])
+        self.queues.setdefault(key, deque()).append(entry)
+        self._dispatch()
+
+    def _dispatch(self) -> None:
+        waiting = [k for k, q in self.queues.items() if q and k not in self.running]
+        waiting.sort(key=lambda k: _entry_order(self.queues[k][0][0]))
+        for key in waiting[: self.max_in_flight - len(self.running)]:
+            entry = self.queues[key].popleft()
+            if not self.queues[key]:
+                del self.queues[key]
+            self.running[key] = asyncio.create_task(self._run_entry(key, entry))
+
+    async def _run_entry(self, key: str, entry: _Entry[M]) -> None:
+        entry_id, fields, deliveries, payload = entry
+        try:
+            with structlog.contextvars.bound_contextvars(
+                stage=self.stage,
+                stream=self.stream,
+                msg_id=_field(fields, "id") or entry_id,
+                deliveries=deliveries,
+                stream_id=getattr(payload, "stream_id", None),
+            ):
+                await self._handle(entry_id, fields, deliveries, payload)
+        except Exception:
+            log.exception("bus.handler_task_failed", entry_id=entry_id)
+        finally:
+            self.running.pop(key, None)
+            self.held.discard(entry_id)
+            self.freed.set()
+            if not self.stop.is_set():
+                self._dispatch()
 
     async def _handle(
         self, entry_id: str, fields: Mapping[Any, Any], deliveries: int, payload: M
@@ -288,6 +372,8 @@ async def consume[M: BaseModel](
     bus: BusSettings,
     stop: asyncio.Event,
     shutdown_grace_seconds: float = 8.0,
+    key: Callable[[M], str] | None = None,
+    max_in_flight: int = 1,
 ) -> None:
     await _Consumer(
         redis,
@@ -300,6 +386,8 @@ async def consume[M: BaseModel](
         bus=bus,
         stop=stop,
         shutdown_grace_seconds=shutdown_grace_seconds,
+        key=key,
+        max_in_flight=max_in_flight,
     ).run()
 
 

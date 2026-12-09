@@ -13,7 +13,13 @@ from sqlalchemy import insert, select
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from stakeout_contracts import Audio, MediaSegment, TranscriptChunk
-from stakeout_perception.stt import STAGE, STT_ROLE, StreamNotRegisteredError, Transcriber
+from stakeout_perception.stt import (
+    STAGE,
+    STT_ROLE,
+    StreamNotRegisteredError,
+    Transcriber,
+    consume_segments,
+)
 from stakeout_shared.bus import CAPTURE_SEGMENT, PERCEPTION_TRANSCRIPT, consume, publish
 from stakeout_shared.db import CaptureSession, ModelCall, Stream
 from stakeout_shared.db import TranscriptChunk as TranscriptRow
@@ -131,13 +137,19 @@ def transcriber(
 
 
 async def segment(
-    s3: S3Client, bucket: str, seq: int, *, codec: str = "pcm_s16le", audio: bytes | None = None
+    s3: S3Client,
+    bucket: str,
+    seq: int,
+    *,
+    codec: str = "pcm_s16le",
+    audio: bytes | None = None,
+    stream_id: str = STREAM_ID,
 ) -> MediaSegment:
-    key = f"live/x/{CAPTURE_ID}/audio/{seq}.wav"
+    key = f"live/{stream_id}/{CAPTURE_ID}/audio/{seq}.wav"
     body = audio or wav()
     await s3.put_object(Bucket=bucket, Key=key, Body=body)
     return MediaSegment(
-        stream_id=STREAM_ID,
+        stream_id=stream_id,
         source="server",
         capture_id=CAPTURE_ID,
         seq=seq,
@@ -383,3 +395,137 @@ async def test_a_duplicate_bus_message_is_transcribed_once(
         "max": None,
         "consumers": [],
     }
+
+
+class SlowWhisper(FakeWhisper):
+    def __init__(self) -> None:
+        super().__init__()
+        self.running = 0
+        self.most_at_once = 0
+
+    async def transcribe(self, model: str, wav: bytes, prompt: str | None) -> Transcription:
+        self.running += 1
+        self.most_at_once = max(self.most_at_once, self.running)
+        await asyncio.sleep(0.1)
+        self.running -= 1
+        return await super().transcribe(model, wav, prompt)
+
+
+async def test_streams_are_transcribed_in_parallel_each_in_order_and_once(
+    settings: Settings,
+    database: AsyncEngine,
+    redis: Any,
+    s3: S3Client,
+    bucket: str,
+    stream_pk: uuid.UUID,
+    detector: FakeDetector,
+) -> None:
+    other = "yt:other"
+    async with database.begin() as conn:
+        await conn.execute(
+            insert(Stream).values(
+                stream_id=other, platform="youtube", url="https://y", status="live"
+            )
+        )
+    whisper = SlowWhisper()
+    models_file = load_models_file()
+    models = Models(
+        resolve_roles(models_file, "local", {}, [STT_ROLE]), models_file, {"mlx": whisper}, database
+    )
+    transcriber = Transcriber(settings, database, redis, s3, models, detector.speech_seconds)
+    source: dict[bytes, tuple[str, int]] = {}
+    for seq in range(4):
+        for i, stream_id in enumerate((STREAM_ID, other)):
+            audio = wav(5.0 - 0.01 * (seq * 2 + i))
+            source[audio] = (stream_id, seq)
+            message = await segment(s3, bucket, seq, audio=audio, stream_id=stream_id)
+            msg_id = segment_message_id(stream_id, CAPTURE_ID, seq)
+            for _ in range(2 if seq == 1 else 1):
+                await publish(redis, CAPTURE_SEGMENT, MEDIA_SEGMENT, msg_id, message, settings.bus)
+
+    stop = asyncio.Event()
+    loop = asyncio.create_task(consume_segments(redis, transcriber, settings, stop, "test"))
+    for _ in range(200):
+        if len(await published(redis)) >= 10:
+            break
+        await asyncio.sleep(0.05)
+    stop.set()
+    await loop
+
+    calls = [(source[audio], prompt) for audio, prompt in whisper.calls]
+    assert len(calls) == 8
+    assert whisper.most_at_once == 2
+    async with database.connect() as conn:
+        stored = {
+            (sid, seq): text
+            for sid, seq, text in (
+                await conn.execute(
+                    select(Stream.stream_id, TranscriptRow.seq, TranscriptRow.text).join(
+                        Stream, Stream.id == TranscriptRow.stream_id
+                    )
+                )
+            ).all()
+        }
+    for stream_id in (STREAM_ID, other):
+        ours = [(seq, prompt) for (sid, seq), prompt in calls if sid == stream_id]
+        assert [seq for seq, _ in ours] == [0, 1, 2, 3]
+        assert [prompt for _, prompt in ours] == [
+            None,
+            *(stored[(stream_id, seq)].strip() for seq in range(3)),
+        ]
+    assert len(await rows(database)) == 8
+    assert (await redis.xpending(CAPTURE_SEGMENT, STAGE))["pending"] == 0
+
+
+async def test_a_crash_mid_batch_neither_repeats_nor_skips_a_chunk(
+    settings: Settings,
+    database: AsyncEngine,
+    redis: Any,
+    s3: S3Client,
+    bucket: str,
+    stream_pk: uuid.UUID,
+    detector: FakeDetector,
+) -> None:
+    whisper = SlowWhisper()
+    models_file = load_models_file()
+    models = Models(
+        resolve_roles(models_file, "local", {}, [STT_ROLE]), models_file, {"mlx": whisper}, database
+    )
+    bus = settings.bus.model_copy(update={"claim_idle_seconds": 0.5})
+    settings = settings.model_copy(update={"bus": bus})
+    for seq in range(6):
+        message = await segment(s3, bucket, seq)
+        msg_id = segment_message_id(STREAM_ID, CAPTURE_ID, seq)
+        await publish(redis, CAPTURE_SEGMENT, MEDIA_SEGMENT, msg_id, message, bus)
+
+    class CrashesAfterStoring(Transcriber):
+        async def handle(self, segment: MediaSegment) -> None:
+            await super().handle(segment)
+            if segment.seq == 2:
+                crashed.set()
+                await asyncio.Event().wait()
+
+    crashed = asyncio.Event()
+    first = CrashesAfterStoring(settings, database, redis, s3, models, detector.speech_seconds)
+    loop = asyncio.create_task(consume_segments(redis, first, settings, asyncio.Event(), "c1"))
+    await asyncio.wait_for(crashed.wait(), 10)
+    loop.cancel()
+    await asyncio.gather(loop, return_exceptions=True)
+    assert len(whisper.calls) == 3
+
+    second = Transcriber(settings, database, redis, s3, models, detector.speech_seconds)
+    stop = asyncio.Event()
+    loop = asyncio.create_task(consume_segments(redis, second, settings, stop, "c2"))
+    for _ in range(200):
+        if (await redis.xpending(CAPTURE_SEGMENT, STAGE))["pending"] == 0:
+            break
+        await asyncio.sleep(0.05)
+    stop.set()
+    await loop
+
+    assert len(whisper.calls) == 6
+    assert [row.seq for row in await rows(database)] == list(range(6))
+    ids = [msg_id for msg_id, _ in await published(redis)]
+    assert sorted(set(ids)) == sorted(
+        f"{STREAM_ID}:{CAPTURE_ID}:{seq}:transcript" for seq in range(6)
+    )

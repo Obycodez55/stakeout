@@ -52,6 +52,10 @@ async def wait_for(condition: Callable[[], Awaitable[bool]], within: float = 10)
         await asyncio.sleep(0.05)
 
 
+def _stream_key(msg: Any) -> str:
+    return str(msg.stream_id)
+
+
 @contextlib.asynccontextmanager
 async def running(
     redis: Any,
@@ -61,6 +65,7 @@ async def running(
     stream: str = STREAM,
     consumer: str = "c1",
     bus: BusSettings = FAST,
+    max_in_flight: int | None = None,
 ) -> AsyncIterator[asyncio.Event]:
     stop = asyncio.Event()
     task = asyncio.create_task(
@@ -74,6 +79,8 @@ async def running(
             handler=handler,
             bus=bus,
             stop=stop,
+            key=_stream_key if max_in_flight else None,
+            max_in_flight=max_in_flight or 1,
         )
     )
     try:
@@ -425,3 +432,86 @@ async def test_stream_id_does_not_leak_into_later_logs(redis: Any) -> None:
     assert contexts
     assert "stream_id" not in contexts[0]
     assert contexts[0]["msg_id"] == "bad"
+
+
+class Tracker:
+    def __init__(self, seconds: float) -> None:
+        self.seconds = seconds
+        self.running: dict[str, int] = {}
+        self.most_at_once = 0
+        self.most_per_key = 0
+        self.done: list[tuple[str, int]] = []
+        self.calls = 0
+
+    async def __call__(self, msg: Ping) -> None:
+        self.calls += 1
+        self.running[msg.stream_id] = self.running.get(msg.stream_id, 0) + 1
+        self.most_at_once = max(self.most_at_once, sum(self.running.values()))
+        self.most_per_key = max(self.most_per_key, self.running[msg.stream_id])
+        await asyncio.sleep(self.seconds)
+        self.running[msg.stream_id] -= 1
+        self.done.append((msg.stream_id, msg.n))
+
+
+async def _publish_pings(redis: Any, keys: list[str], per_key: int) -> None:
+    for n in range(per_key):
+        for key in keys:
+            await publish(redis, STREAM, "Ping", f"{key}:{n}", {"stream_id": key, "n": n}, FAST)
+
+
+async def test_keyed_messages_run_in_order_per_key_and_in_parallel_across_keys(
+    redis: Any,
+) -> None:
+    tracker = Tracker(0.05)
+    await _publish_pings(redis, ["a", "b", "c"], 6)
+    async with running(redis, tracker, max_in_flight=4):
+        await wait_for(lambda: _count_done(tracker, 18))
+    for key in "abc":
+        assert [n for k, n in tracker.done if k == key] == list(range(6))
+    assert tracker.most_per_key == 1
+    assert tracker.most_at_once == 3
+    assert await pending(redis) == 0
+
+
+async def test_keyed_messages_never_exceed_the_in_flight_cap(redis: Any) -> None:
+    tracker = Tracker(0.05)
+    await _publish_pings(redis, [f"s{i}" for i in range(6)], 3)
+    async with running(redis, tracker, max_in_flight=2):
+        await wait_for(lambda: _count_done(tracker, 18))
+    assert tracker.most_at_once == 2
+
+
+async def test_messages_waiting_their_turn_are_not_reclaimed_as_idle(redis: Any) -> None:
+    tracker = Tracker(0.3)
+    await _publish_pings(redis, ["a"], 5)
+    async with running(redis, tracker, max_in_flight=2):
+        await wait_for(lambda: _count_done(tracker, 5))
+    assert tracker.calls == 5
+    assert [n for _, n in tracker.done] == list(range(5))
+
+
+async def test_a_stop_mid_batch_leaves_unfinished_messages_for_the_next_consumer(
+    redis: Any,
+) -> None:
+    first = Tracker(0.2)
+    await _publish_pings(redis, ["a", "b"], 5)
+    async with running(redis, first, consumer="c1", max_in_flight=2):
+        await wait_for(lambda: _count_done(first, 3))
+    finished = set(first.done)
+    second = Tracker(0.01)
+    async with running(redis, second, consumer="c2", max_in_flight=2):
+        await wait_for(lambda: _pending_is(redis, 0))
+    assert finished | set(second.done) == {(k, n) for k in "ab" for n in range(5)}
+    assert not finished & set(second.done)
+    for key in "ab":
+        assert [n for k, n in second.done if k == key] == sorted(
+            n for k, n in second.done if k == key
+        )
+
+
+async def _count_done(tracker: Tracker, n: int) -> bool:
+    return len(tracker.done) >= n
+
+
+async def _pending_is(redis: Any, n: int) -> bool:
+    return await pending(redis) == n
