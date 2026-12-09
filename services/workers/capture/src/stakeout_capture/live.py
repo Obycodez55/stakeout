@@ -8,7 +8,7 @@ import uuid
 from collections import deque
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 
 import structlog
@@ -62,10 +62,12 @@ STAGE = "capture"
 HEARTBEAT_SECONDS = 10.0
 STALE_AFTER = timedelta(seconds=30)
 STALL_SECONDS = 60.0
+FIRST_AUDIO_SECONDS = 45.0
 BACKOFF_SECONDS = (2.0, 5.0, 15.0, 30.0)
 MAX_DEATHS = 5
 DEATH_WINDOW_SECONDS = 600.0
 STOP_WAIT_SECONDS = 15.0
+LAGGING_SECONDS = 10.0
 
 log = structlog.get_logger("stakeout.capture.live")
 
@@ -82,6 +84,7 @@ class LiveStream:
 
 class CapturePipeline(Protocol):
     first_sample_at: datetime | None
+    source_bytes: int
     errors: deque[str]
 
     async def start(self) -> None: ...
@@ -125,6 +128,20 @@ def recent_deaths(deaths: deque[float], now: float) -> int:
     return len(deaths)
 
 
+def stall_reason(source_bytes_before: int, source_bytes_now: int) -> str:
+    if source_bytes_now == 0:
+        return "source sent no data"
+    if source_bytes_now == source_bytes_before:
+        return "source stopped sending data"
+    return "source is sending data but ffmpeg produced no audio"
+
+
+def capture_lag(first_sample_at: datetime | None, media_seconds: float, now: datetime) -> float:
+    if first_sample_at is None:
+        return 0.0
+    return (now - first_sample_at).total_seconds() - media_seconds
+
+
 def tool_versions() -> dict[str, str]:
     versions: dict[str, str] = {}
     for tool, args in (
@@ -151,6 +168,7 @@ class Capture:
     pipeline: CapturePipeline | None = None
     next_seq: int = 0
     last_seq: int | None = None
+    media_seconds: float = 0.0
     offset: float | None = None
     stopping: str | None = None
     stop_event: asyncio.Event = field(default_factory=asyncio.Event)
@@ -256,6 +274,7 @@ class CaptureWorker:
         capture.session_id = session_id
         capture.next_seq = 0
         capture.last_seq = None
+        capture.media_seconds = 0.0
         capture.offset = None
         capture.pipeline = self.pipelines(stream)
         log.info("capture.started", stream_id=stream.stream_id, capture_id=session_id)
@@ -316,10 +335,21 @@ class CaptureWorker:
         pipeline = capture.pipeline
         assert pipeline is not None
         while not capture.stopping:
+            started = pipeline.first_sample_at is not None
+            source_bytes = pipeline.source_bytes
+            wait = STALL_SECONDS if started else FIRST_AUDIO_SECONDS
             try:
-                pcm = await pipeline.read_chunk(STALL_SECONDS)
+                pcm = await pipeline.read_chunk(wait)
             except TimeoutError:
-                log.warning("capture.stalled", stream_id=capture.stream.stream_id)
+                log.warning(
+                    "capture.stalled" if started else "capture.no_audio",
+                    stream_id=capture.stream.stream_id,
+                    capture_id=capture.session_id,
+                    waited_seconds=wait,
+                    reason=stall_reason(source_bytes, pipeline.source_bytes),
+                    source_bytes=pipeline.source_bytes,
+                    errors=list(pipeline.errors)[-5:],
+                )
                 return
             if not pcm:
                 return
@@ -349,6 +379,7 @@ class CaptureWorker:
             SegmentFrame(capture.offset + t / 1000, "scheduled", jpeg)
             for t, jpeg in await pipeline.take_frames(start_ms, end_ms)
         ]
+        publish_started = time.monotonic()
         await publish_segment(
             self.redis,
             self.s3,
@@ -365,6 +396,18 @@ class CaptureWorker:
         )
         capture.last_seq = seq
         capture.next_seq = seq + 1
+        capture.media_seconds += duration
+        log.info(
+            "capture.segment_published",
+            stream_id=stream.stream_id,
+            capture_id=capture.session_id,
+            seq=seq,
+            stream_time=round(stream_time, 3),
+            lag_seconds=round(
+                capture_lag(pipeline.first_sample_at, capture.media_seconds, datetime.now(UTC)), 2
+            ),
+            publish_ms=round((time.monotonic() - publish_started) * 1000),
+        )
 
     async def _finish_stopped(self, capture: Capture) -> None:
         if capture.stopping == ENDED_KILL_SWITCH:
@@ -454,11 +497,28 @@ class CaptureWorker:
             for capture in self.captures.values():
                 if capture.session_id is None or capture.stopping:
                     continue
+                self._log_lag(capture)
                 await conn.execute(
                     update(CaptureSession)
                     .where(CaptureSession.id == capture.session_id)
                     .values(last_heartbeat_at=func.now(), last_seq=capture.last_seq)
                 )
+
+    def _log_lag(self, capture: Capture) -> None:
+        first_sample_at = capture.pipeline.first_sample_at if capture.pipeline else None
+        if first_sample_at is None:
+            return
+        lag = capture_lag(first_sample_at, capture.media_seconds, datetime.now(UTC))
+        fields = {
+            "stream_id": capture.stream.stream_id,
+            "capture_id": capture.session_id,
+            "lag_seconds": round(lag, 1),
+            "last_seq": capture.last_seq,
+        }
+        if lag > LAGGING_SECONDS:
+            log.warning("capture.lagging", **fields)
+        else:
+            log.info("capture.lag", **fields)
 
     async def _resume_live_streams(self, switches: dict[str, bool]) -> None:
         open_session = exists().where(

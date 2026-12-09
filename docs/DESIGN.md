@@ -128,7 +128,7 @@ Segment media: audio is cut into exact 5.0 s chunks by sample count (80,000 samp
 ### 5.2 Sources
 
 **ServerCapture**
-- One capture pipeline per active stream, all run by one capture worker: `yt-dlp` (YouTube) or `streamlink` (Twitch, HLS) → `ffmpeg` → segments. A dead pipeline or a restarted worker starts a new capture session ([RFC 0001](rfcs/0001-m2-server-capture-speech-timeline.md)).
+- One capture pipeline per active stream, all run by one capture worker: `streamlink` (YouTube, Twitch, HLS) → `ffmpeg` → segments. A dead pipeline or a restarted worker starts a new capture session ([RFC 0001](rfcs/0001-m2-server-capture-speech-timeline.md)).
 - Shared by every user following that stream.
 - **Per-platform kill switch:** defaults in settings (`CAPTURE__SERVER__YOUTUBE__ENABLED`), overridden at runtime in Redis (`just capture-switch youtube off`), so a risky platform can be turned off within seconds without a release or restart. Running captures on it stop and new ones are refused.
 

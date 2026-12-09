@@ -19,13 +19,14 @@ CHUNK_BYTES = int(SAMPLE_RATE * CHUNK_SECONDS) * 2
 FRAME_INTERVAL_MS = 20_000
 FRAME_WAIT_SECONDS = 2.0
 STOP_TIMEOUT_SECONDS = 2.0
+RELAY_READ_BYTES = 1 << 16
 
 _SECONDS = FRAME_INTERVAL_MS // 1000
 FRAME_SELECT = (
     f"select='isnan(prev_selected_t)+gt(floor(t/{_SECONDS}),floor(prev_selected_t/{_SECONDS}))'"
 )
 
-YOUTUBE_FORMAT = "bv*[height<=720]+ba/b[height<=720]/b"
+YOUTUBE_QUALITY = "720p60,720p,480p60,480p,best"
 STREAMLINK_MAX_QUALITY = ">=1080p"
 
 
@@ -44,30 +45,12 @@ def find_tool(name: str) -> str:
 
 
 def source_command(platform: str, media_url: str) -> list[str]:
+    streamlink = [find_tool("streamlink"), "--stdout", "--loglevel", "warning"]
     if platform == "youtube":
-        return [
-            find_tool("yt-dlp"),
-            "--quiet",
-            "--no-warnings",
-            "--no-part",
-            "-f",
-            YOUTUBE_FORMAT,
-            "-o",
-            "-",
-            media_url,
-        ]
+        return [*streamlink, media_url, YOUTUBE_QUALITY]
     if platform in ("twitch", "hls"):
         url = media_url if platform == "twitch" else f"hls://{media_url}"
-        return [
-            find_tool("streamlink"),
-            "--stdout",
-            "--loglevel",
-            "warning",
-            "--stream-sorting-excludes",
-            STREAMLINK_MAX_QUALITY,
-            url,
-            "best",
-        ]
+        return [*streamlink, "--stream-sorting-excludes", STREAMLINK_MAX_QUALITY, url, "best"]
     raise ValueError(f"no capture pipeline for platform {platform!r}")
 
 
@@ -79,6 +62,8 @@ def ffmpeg_command(frames_dir: Path) -> list[str]:
         "-hide_banner",
         "-loglevel",
         "error",
+        "-skip_frame:v",
+        "nokey",
         "-i",
         "pipe:0",
         "-map",
@@ -139,25 +124,26 @@ class Pipeline:
         self.frames = tempfile.TemporaryDirectory(prefix="stakeout-frames-")
         self.frames_dir = Path(self.frames.name)
         self.first_sample_at: datetime | None = None
+        self.source_bytes = 0
         self.errors: deque[str] = deque(maxlen=20)
         self._processes: list[asyncio.subprocess.Process] = []
         self._drains: list[asyncio.Task[None]] = []
+        self._relay: asyncio.Task[None] | None = None
         self._stopping: asyncio.Future[None] | None = None
 
     async def start(self) -> None:
-        read_end, write_end = os.pipe()
         try:
             source = await asyncio.create_subprocess_exec(
                 *self.source_args,
                 stdin=asyncio.subprocess.DEVNULL,
-                stdout=write_end,
+                stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 start_new_session=True,
             )
             self._processes.append(source)
             ffmpeg = await asyncio.create_subprocess_exec(
                 *ffmpeg_command(self.frames_dir),
-                stdin=read_end,
+                stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 start_new_session=True,
@@ -166,12 +152,24 @@ class Pipeline:
         except BaseException:
             await self.stop()
             raise
-        finally:
-            os.close(read_end)
-            os.close(write_end)
         for process, name in ((source, Path(self.source_args[0]).name), (ffmpeg, "ffmpeg")):
             assert process.stderr is not None
             self._drains.append(asyncio.create_task(self._drain(process.stderr, name)))
+        assert source.stdout is not None and ffmpeg.stdin is not None
+        self._relay = asyncio.create_task(self._relay_source(source.stdout, ffmpeg.stdin))
+
+    async def _relay_source(
+        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        try:
+            while data := await reader.read(RELAY_READ_BYTES):
+                self.source_bytes += len(data)
+                writer.write(data)
+                await writer.drain()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        finally:
+            writer.close()
 
     async def _drain(self, stream: asyncio.StreamReader, name: str) -> None:
         async for line in stream:
@@ -224,6 +222,8 @@ class Pipeline:
         await asyncio.shield(self._stopping)
 
     async def _stop(self) -> None:
+        if self._relay is not None:
+            self._relay.cancel()
         for process in self._processes:
             if process.returncode is None:
                 _signal_group(process.pid, signal.SIGTERM)
@@ -233,8 +233,9 @@ class Pipeline:
             except TimeoutError:
                 _signal_group(process.pid, signal.SIGKILL)
                 await process.wait()
-        if self._drains:
-            await asyncio.gather(*self._drains, return_exceptions=True)
+        await asyncio.gather(
+            *self._drains, *([self._relay] if self._relay else []), return_exceptions=True
+        )
         self.frames.cleanup()
 
 

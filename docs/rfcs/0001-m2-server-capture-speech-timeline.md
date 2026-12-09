@@ -69,9 +69,11 @@ The API publishes `CaptureRequested` (`stream_id`, resolved media URL, `broadcas
 
 ### One worker, one pipeline per stream
 
-One capture worker process runs one asyncio task per active stream. Each task owns a subprocess pipeline: yt-dlp (YouTube) or streamlink (Twitch, HLS) piped into ffmpeg. The heavy media work is in those subprocesses; Python reads pipes, cuts chunks and calls the M1 segment publisher. Exactly one capture worker runs in v1.
+One capture worker process runs one asyncio task per active stream. Each task owns a subprocess pipeline: streamlink (YouTube, Twitch, HLS) piped into ffmpeg; yt-dlp only resolves YouTube metadata. The heavy media work is in those subprocesses; Python reads pipes, cuts chunks and calls the M1 segment publisher. Exactly one capture worker runs in v1.
 
 *Alternative:* a supervisor starting a Python process per stream. Better isolation and per-stream memory, but a process manager and an IPC channel for heartbeats and the kill switch, for isolation the subprocess boundary already mostly gives.
+
+*Alternative for YouTube:* yt-dlp as the source. YouTube live streams now offer only split audio and video, and yt-dlp merges them to stdout through ffmpeg's HLS reader, which fetches playlists uncompressed. A one-hour DVR playlist is 0.9–4.4 MB uncompressed (30 KB gzipped) and is reloaded every segment, so on a 10 Mbit/s link a stream with 1 s segments arrived at 0.44× real time and took 21 s to start, against streamlink's 1.0× and 3 s.
 
 ### `capture_sessions`
 
@@ -88,7 +90,7 @@ One capture worker process runs one asyncio task per active stream. Each task ow
 ### Pipeline output
 
 - **Audio:** ffmpeg writes 16 kHz mono `s16le` to a pipe; Python cuts exact 80,000-sample chunks, the same rule as the replay builder, so `stream_time = offset + seq × 5.0` with no drift. Chunks are `pcm_s16le` WAV.
-- **Frames:** a second ffmpeg output writes one JPEG every 20 s of `stream_time`, longest side 1280 px, `reason = "scheduled"`, attached to the segment whose range contains it. Scene-change frames on live capture arrive in M3 with the audio and scene signals work.
+- **Frames:** a second ffmpeg output writes one JPEG every 20 s of `stream_time` (the first keyframe after each boundary; only keyframes are decoded, about a tenth of the CPU of decoding every frame), longest side 1280 px, `reason = "scheduled"`, attached to the segment whose range contains it. Scene-change frames on live capture arrive in M3 with the audio and scene signals work.
 - **Object keys:** `live/<streams.id>/<capture_id>/audio/<seq>.wav` and `live/<streams.id>/<capture_id>/frames/<stream_time_ms>.jpg`. Replays keep `replay/<set>/<run>`.
 
 *Alternatives for frames:* audio only (strictly incremental, but every live recording made in M2 and M3 is useless for vision and scene evals, and a live stream can't be captured again); full replay-builder parity with live `scdet` (real work that M3 owns).

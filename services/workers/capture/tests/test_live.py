@@ -39,6 +39,7 @@ class FakePipeline:
         self.chunks = chunks
         self.interval = interval
         self.first_sample_at: datetime | None = None
+        self.source_bytes = 0
         self.errors: deque[str] = deque(["fake: died"])
         self.started = False
         self.stopped = asyncio.Event()
@@ -68,6 +69,11 @@ class FakePipeline:
 
     async def stop(self) -> None:
         self.stopped.set()
+
+
+class SilentPipeline(FakePipeline):
+    async def read_chunk(self, stall_seconds: float) -> bytes:
+        raise TimeoutError
 
 
 class Pipelines:
@@ -233,6 +239,10 @@ async def _count(redis: Any, n: int) -> bool:
     return len(await segments(redis)) >= n
 
 
+async def _ended_count(redis: Any, n: int) -> bool:
+    return len(await ended(redis)) >= n
+
+
 async def test_a_redelivered_request_starts_one_capture(
     make_worker: MakeWorker, database: AsyncEngine
 ) -> None:
@@ -335,6 +345,27 @@ async def test_a_dead_pipeline_restarts_as_a_new_session(
     assert [(e.capture_id, e.reason) for _, e in await ended(redis)] == [
         (first.id, "pipeline_error")
     ]
+
+
+async def test_a_source_that_sends_nothing_ends_the_session_with_a_reason(
+    make_worker: MakeWorker, database: AsyncEngine, redis: Any
+) -> None:
+    await add_stream(database)
+
+    class Silent(Pipelines):
+        def __call__(self, stream: Any) -> FakePipeline:
+            pipeline = SilentPipeline()
+            self.made.append(pipeline)
+            return pipeline
+
+    worker = await make_worker(Silent(None))
+    with capture_logs() as logs:
+        await worker.handle_request(request())
+        await eventually(lambda: _ended_count(redis, 1))
+
+    [no_audio, *_] = [e for e in logs if e["event"] == "capture.no_audio"]
+    assert no_audio["reason"] == "source sent no data"
+    assert (await sessions(database))[0].ended_reason == "pipeline_error"
 
 
 async def test_five_deaths_in_ten_minutes_mark_the_stream_error(

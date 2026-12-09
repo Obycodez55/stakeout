@@ -8,7 +8,13 @@ from pathlib import Path
 
 import pytest
 
-from stakeout_capture.live import backoff_delay, media_url_for, recent_deaths
+from stakeout_capture.live import (
+    backoff_delay,
+    capture_lag,
+    media_url_for,
+    recent_deaths,
+    stall_reason,
+)
 from stakeout_capture.pipeline import (
     CHUNK_BYTES,
     Pipeline,
@@ -62,6 +68,26 @@ def test_wav_bytes_wraps_pcm_as_16khz_mono() -> None:
         assert w.getnframes() == 16_000
 
 
+def test_lag_is_wall_time_since_the_first_sample_minus_media_delivered() -> None:
+    assert capture_lag(START, 50.0, START + timedelta(seconds=57.5)) == 7.5
+
+
+@pytest.mark.parametrize(
+    ("before", "now", "reason"),
+    [
+        (0, 0, "source sent no data"),
+        (500, 500, "source stopped sending data"),
+        (500, 900, "source is sending data but ffmpeg produced no audio"),
+    ],
+)
+def test_a_stall_says_which_side_of_the_pipe_went_quiet(before: int, now: int, reason: str) -> None:
+    assert stall_reason(before, now) == reason
+
+
+def test_there_is_no_lag_before_the_first_sample() -> None:
+    assert capture_lag(None, 0.0, START) == 0.0
+
+
 @pytest.mark.parametrize(("deaths", "delay"), [(1, 2.0), (2, 5.0), (3, 15.0), (4, 30.0), (9, 30.0)])
 def test_backoff_steps_then_holds(deaths: int, delay: float) -> None:
     assert backoff_delay(deaths) == delay
@@ -88,10 +114,11 @@ def test_twitch_and_hls_capture_their_registered_url() -> None:
     assert media_url_for(stream) == "https://www.twitch.tv/x"
 
 
-def test_youtube_goes_through_yt_dlp_to_stdout() -> None:
+def test_youtube_goes_through_streamlink_at_720p_or_below() -> None:
     command = source_command("youtube", "https://www.youtube.com/watch?v=abc")
-    assert Path(command[0]).name == "yt-dlp"
-    assert command[-3:] == ["-o", "-", "https://www.youtube.com/watch?v=abc"]
+    assert Path(command[0]).name == "streamlink"
+    assert "--stdout" in command
+    assert command[-2:] == ["https://www.youtube.com/watch?v=abc", "720p60,720p,480p60,480p,best"]
 
 
 def test_an_unknown_platform_has_no_pipeline() -> None:
@@ -104,6 +131,7 @@ def test_ffmpeg_writes_pcm_to_stdout_and_frames_to_the_directory(tmp_path: Path)
     assert command[command.index("-f") + 1 : command.index("-f") + 3] == ["s16le", "pipe:1"]
     assert command[-1] == str(tmp_path / "%d.jpg")
     assert "select=" in command[command.index("-vf") + 1]
+    assert command.index("nokey") < command.index("-i")
 
 
 async def test_stopping_a_pipeline_twice_at_once_is_safe(ffmpeg: None) -> None:
