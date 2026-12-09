@@ -60,11 +60,8 @@
 | 3.5 | Eval harness v0 | Labeled expectations format; runner reporting moment hits/misses, timing error and hype-peak alignment | One command scores a replay set against its labels |
 
 
-Open questions to settle when the eval harness is designed:
-- Where the eval runner lives (a separate package; it plays sets through the replay library and reads results through the API or database, never importing worker code).
-- How CI gets real replay media: MinIO in CI or an early private R2 bucket before production. An hour of replay is ~115 MB of audio plus frames, which decides whether CI fetches full sets or only a short PR set.
-- Cleanup of old replay runs' bus entries and stored media.
-- A re-drive command for dead-lettered messages.
+Design and slices: [RFC 0002](rfcs/0002-m3-chat-hype.md). Twitch chat follows YouTube chat rather than running beside it, since it reuses the chat process YouTube chat builds; the fix for fuser extends (#24) joins M3 before the hype meter; where real replay media lives for CI moves to 4.8.
+
 ---
 
 ## M4 — Triggers and alerts
