@@ -125,7 +125,7 @@ source_modules = [
 forbidden_modules = ["stakeout_testing"]
 
 [[tool.mypy.overrides]]
-module = ["aioboto3.*", "aiobotocore.*", "botocore.*", "testcontainers.*", "dotenv.*", "docker.*", "yaml.*", "yt_dlp.*", "mlx_whisper.*", "onnxruntime.*"]
+module = ["aioboto3.*", "aiobotocore.*", "botocore.*", "testcontainers.*", "dotenv.*", "docker.*", "yaml.*", "yt_dlp.*", "mlx_whisper.*", "huggingface_hub.*", "onnxruntime.*"]
 ignore_missing_imports = true
 
 [tool.datamodel-codegen]
