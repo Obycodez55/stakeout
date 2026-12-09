@@ -5,13 +5,17 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from stakeout_contracts import ChatReplayWindow
 from stakeout_contracts import ChatWindow as ChatWindowMessage
+from stakeout_perception.chat.stats import WindowMessage, window_stats
 from stakeout_perception.chat.windows import ClosedWindow
+from stakeout_perception.common import StreamNotRegisteredError
 from stakeout_shared.bus import PERCEPTION_CHAT, publish
-from stakeout_shared.db import ChatWindow
+from stakeout_shared.db import ChatWindow, Stream
 from stakeout_shared.settings import BusSettings
 
 CHAT_WINDOW = "ChatWindow"
+SOURCE_REPLAY = "replay"
 
 
 def chat_window_message_id(stream_id: str, window_start: int) -> str:
@@ -23,6 +27,27 @@ class ChatWindowSink:
         self.engine = engine
         self.redis = redis
         self.bus = bus
+
+    async def write_replay(self, message: ChatReplayWindow) -> None:
+        async with self.engine.connect() as conn:
+            stream_pk = await conn.scalar(
+                select(Stream.id).where(Stream.stream_id == message.stream_id)
+            )
+        if stream_pk is None:
+            raise StreamNotRegisteredError(f"stream {message.stream_id!r} has no streams row")
+        stats = window_stats(
+            [
+                WindowMessage(m.stream_time, m.author_hash, m.text, tuple(m.emotes or ()))
+                for m in message.messages
+            ]
+        )
+        window = ClosedWindow(
+            message.window_start,
+            message.window_end,
+            message.chat_available is not False,
+            stats,
+        )
+        await self.write(stream_pk, message.stream_id, SOURCE_REPLAY, window)
 
     async def write(
         self, stream_pk: uuid.UUID, stream_id: str, source: str, window: ClosedWindow

@@ -7,7 +7,8 @@ from typing import Any
 import pytest
 
 from stakeout_perception.chat.model import ChatMessage
-from stakeout_perception.chat.raw import RawChatLog, raw_chat_key
+from stakeout_perception.chat.raw import RawChatLog
+from stakeout_shared.segments import raw_chat_key
 from stakeout_shared.settings import Settings
 from stakeout_shared.storage import S3Client, create_s3_client
 

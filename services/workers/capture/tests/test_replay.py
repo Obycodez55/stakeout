@@ -10,13 +10,14 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from stakeout_capture.build import build_replay_set
+from stakeout_capture.chat import ChatLine, write_chat
 from stakeout_capture.replay import ReplayMediaError, ReplayRunIdTakenError, play_replay
 from stakeout_capture.synth import generate_source
-from stakeout_contracts import CaptureEnded, MediaSegment
-from stakeout_shared.bus import CAPTURE_ENDED, CAPTURE_SEGMENT
+from stakeout_contracts import CaptureEnded, ChatReplayWindow, MediaSegment
+from stakeout_shared.bus import CAPTURE_ENDED, CAPTURE_SEGMENT, CHAT_REPLAY
 from stakeout_shared.db import CaptureSession, Stream
 from stakeout_shared.redis import create_redis
-from stakeout_shared.replays import audio_file, read_manifest
+from stakeout_shared.replays import MANIFEST_NAME, audio_file, read_manifest
 from stakeout_shared.settings import Settings
 from stakeout_shared.storage import create_s3_client
 
@@ -220,3 +221,78 @@ async def test_a_finished_replay_publishes_capture_ended(
         last_seq=manifest.audio.chunk_count - 1,
         reason="replay_done",
     )
+
+
+async def chat_windows(redis: Any) -> list[tuple[str, str, ChatReplayWindow]]:
+    return [
+        (
+            entry_id.decode(),
+            fields[b"id"].decode(),
+            ChatReplayWindow.model_validate(json.loads(fields[b"data"])),
+        )
+        for entry_id, fields in await redis.xrange(CHAT_REPLAY)
+    ]
+
+
+def with_chat(replay_set: Path, tmp_path: Path, lines: list[ChatLine]) -> Path:
+    chatty = tmp_path / "tiny"
+    shutil.copytree(replay_set, chatty)
+    info = write_chat(chatty, "youtube", lines)
+    raw = json.loads((chatty / MANIFEST_NAME).read_text())
+    (chatty / MANIFEST_NAME).write_text(json.dumps({**raw, "chat": info.model_dump()}))
+    return chatty
+
+
+async def test_a_set_without_chat_publishes_unavailable_windows(
+    replay_set: Path, settings: Settings, bucket: str, redis: Any
+) -> None:
+    stream_id = await play_replay(replay_set, settings, run_id="nochat", pace="fast")
+
+    published = await chat_windows(redis)
+    assert [(w.window_start, w.window_end) for _, _, w in published] == [(0, 10)]
+    _, msg_id, window = published[0]
+    assert msg_id == f"{stream_id}:chat:0"
+    assert (window.stream_id, window.chat_available, window.messages) == (stream_id, False, [])
+
+
+async def test_recorded_chat_is_published_per_window_after_playback_passes_its_end(
+    replay_set: Path, settings: Settings, bucket: str, redis: Any, tmp_path: Path
+) -> None:
+    lines = [
+        ChatLine(id="a", stream_time=1.0, author_hash="h1", text="hello", emotes=[":wave:"]),
+        ChatLine(id="b", stream_time=9.99, author_hash="h2", text="bye"),
+        ChatLine(id="c", stream_time=10.5, author_hash="h1", text="partial window"),
+    ]
+    chatty = with_chat(replay_set, tmp_path, lines)
+
+    stream_id = await play_replay(chatty, settings, run_id="chat", pace="fast")
+
+    ((window_entry, msg_id, window),) = await chat_windows(redis)
+    assert msg_id == f"{stream_id}:chat:0"
+    assert window.chat_available is True
+    assert [(m.stream_time, m.author_hash, m.text, m.emotes) for m in window.messages] == [
+        (1.0, "h1", "hello", [":wave:"]),
+        (9.99, "h2", "bye", []),
+    ]
+    entries = {seg.seq: entry_id for entry_id, seg in await segment_entries(redis)}
+    assert entries[1] < window_entry
+    assert entries[2] < window_entry
+    ended = (await redis.xrange(CAPTURE_ENDED))[0][0].decode()
+    assert window_entry < ended
+
+
+async def segment_entries(redis: Any) -> list[tuple[str, MediaSegment]]:
+    return [
+        (entry_id.decode(), MediaSegment.model_validate(json.loads(fields[b"data"])))
+        for entry_id, fields in await redis.xrange(CAPTURE_SEGMENT)
+    ]
+
+
+async def test_replaying_a_run_republishes_the_same_chat_window_ids(
+    replay_set: Path, settings: Settings, bucket: str, redis: Any
+) -> None:
+    await play_replay(replay_set, settings, run_id="again2", pace="fast")
+    await play_replay(replay_set, settings, run_id="again2", pace="fast")
+    assert [msg_id for _, msg_id, _ in await chat_windows(redis)] == [
+        "replay:tiny:again2:chat:0"
+    ] * 2

@@ -6,6 +6,7 @@ from botocore.exceptions import ClientError
 
 from stakeout_perception.chat.model import ChatMessage
 from stakeout_perception.chat.stats import author_hash
+from stakeout_shared.segments import raw_chat_key
 from stakeout_shared.storage import S3Client
 
 log = structlog.get_logger("stakeout.perception.chat")
@@ -13,10 +14,6 @@ log = structlog.get_logger("stakeout.perception.chat")
 MINUTE_SECONDS = 60
 KEEP_MINUTES = 3
 NOT_FOUND_CODES = {"NoSuchKey", "404"}
-
-
-def raw_chat_key(stream_pk: uuid.UUID, minute: int) -> str:
-    return f"live/{stream_pk}/chat/{minute}.jsonl"
 
 
 class RawChatLog:

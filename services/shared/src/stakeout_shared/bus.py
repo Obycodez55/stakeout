@@ -23,6 +23,7 @@ CAPTURE_ENDED = "stakeout.capture.ended"
 PERCEPTION_TRANSCRIPT = "stakeout.perception.transcript"
 PERCEPTION_ENERGY = "stakeout.perception.energy"
 PERCEPTION_CHAT = "stakeout.perception.chat"
+CHAT_REPLAY = "stakeout.chat.replay"
 
 BATCH_SIZE = 10
 MAX_BLOCK_MS = 1000

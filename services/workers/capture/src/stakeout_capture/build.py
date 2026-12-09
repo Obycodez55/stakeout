@@ -2,8 +2,10 @@ import re
 import shutil
 import tempfile
 import wave
+from collections.abc import Sequence
 from pathlib import Path
 
+from stakeout_capture.chat import ChatLine, write_chat
 from stakeout_capture.ffmpeg import ffmpeg_version, require_ffmpeg, run
 from stakeout_capture.frames import select_frames
 from stakeout_shared.replays import (
@@ -84,7 +86,13 @@ def extract_frame(src: Path, time_ms: int, dest: Path) -> None:
 
 
 def build_replay_set(
-    src: Path, name: str, replays_dir: Path, *, origin: str | None = None, force: bool = False
+    src: Path,
+    name: str,
+    replays_dir: Path,
+    *,
+    origin: str | None = None,
+    force: bool = False,
+    chat: tuple[str, Sequence[ChatLine]] | None = None,
 ) -> Path:
     require_ffmpeg()
     set_dir = replays_dir / name
@@ -124,6 +132,7 @@ def build_replay_set(
         hashes[rel] = sha256_file(set_dir / rel)
         frames.append(FrameEntry(stream_time=pick.time_ms / 1000, reason=pick.reason, file=rel))
 
+    chat_info = write_chat(set_dir, *chat) if chat is not None else None
     write_manifest(
         set_dir,
         ReplayManifest(
@@ -142,6 +151,7 @@ def build_replay_set(
                 min_frame_gap=MIN_FRAME_GAP,
                 scheduled_interval=SCHEDULED_INTERVAL,
             ),
+            chat=chat_info,
         ),
     )
     return set_dir

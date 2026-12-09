@@ -31,6 +31,10 @@ def replay_stream_id(set_name: str, run_id: str) -> str:
     return f"{REPLAY_PREFIX}{set_name}:{run_id}"
 
 
+def raw_chat_key(stream_pk: uuid.UUID, minute: int) -> str:
+    return f"live/{stream_pk}/chat/{minute}.jsonl"
+
+
 def key_prefix(
     stream_id: str, source: str, capture_id: str, stream_pk: uuid.UUID | None = None
 ) -> str:

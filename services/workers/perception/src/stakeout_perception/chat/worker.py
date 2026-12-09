@@ -6,12 +6,18 @@ import httpx
 import structlog
 from redis.asyncio import Redis
 
-from stakeout_contracts import CaptureEnded, CaptureRequested
+from stakeout_contracts import CaptureEnded, CaptureRequested, ChatReplayWindow
 from stakeout_perception.chat.manager import ChatManager, SourceFactory, StreamRef
 from stakeout_perception.chat.model import ChatEvent, ChatSource, ChatStatus, Clock, SystemClock
 from stakeout_perception.chat.twitch import TwitchChatSource, channel_of
 from stakeout_perception.chat.youtube import YouTubeChatSource, YouTubeQuota
-from stakeout_shared.bus import CAPTURE_ENDED, CAPTURE_REQUESTED, consume, stop_on_signals
+from stakeout_shared.bus import (
+    CAPTURE_ENDED,
+    CAPTURE_REQUESTED,
+    CHAT_REPLAY,
+    consume,
+    stop_on_signals,
+)
 from stakeout_shared.db import create_engine
 from stakeout_shared.redis import create_redis
 from stakeout_shared.settings import Settings
@@ -61,7 +67,21 @@ async def consume_chat(
     async def ended(message: CaptureEnded) -> None:
         manager.wake.set()
 
+    async def replay_window(message: ChatReplayWindow) -> None:
+        await manager.sink.write_replay(message)
+
     await asyncio.gather(
+        consume(
+            redis,
+            stage=STAGE,
+            stream=CHAT_REPLAY,
+            group=GROUP,
+            consumer=consumer,
+            model=ChatReplayWindow,
+            handler=replay_window,
+            bus=settings.bus,
+            stop=stop,
+        ),
         consume(
             redis,
             stage=STAGE,
