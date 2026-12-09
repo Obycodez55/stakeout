@@ -6,9 +6,11 @@ from .transcript_chunk_schema import TranscriptChunk
 from .media_segment_schema import Audio, Frame, MediaSegment
 from .capture_requested_schema import CaptureRequested
 from .capture_ended_schema import CaptureEnded
+from .audio_energy_schema import AudioEnergy
 
 __all__ = [
     "Audio",
+    "AudioEnergy",
     "CaptureEnded",
     "CaptureRequested",
     "Frame",

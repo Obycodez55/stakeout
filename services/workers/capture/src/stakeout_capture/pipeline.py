@@ -10,8 +10,18 @@ import wave
 from collections import deque
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import NamedTuple
 
-from stakeout_capture.build import JPEG_QSCALE, MAX_FRAME_SIDE
+import structlog
+
+from stakeout_capture.build import (
+    JPEG_QSCALE,
+    MAX_FRAME_SIDE,
+    MIN_FRAME_GAP,
+    SCENE_THRESHOLD,
+    SCENE_TIME,
+)
+from stakeout_capture.frames import SCENE_CHANGE, pick_window
 
 SAMPLE_RATE = 16_000
 CHUNK_SECONDS = 5.0
@@ -19,6 +29,10 @@ CHUNK_BYTES = int(SAMPLE_RATE * CHUNK_SECONDS) * 2
 FRAME_INTERVAL_MS = 20_000
 FRAME_WAIT_SECONDS = 2.0
 STOP_TIMEOUT_SECONDS = 2.0
+SCENE_WIDTH = 320
+KEYFRAMES_DIR = "keyframes"
+SCENES_FILE = "scenes.txt"
+TIME_MATCH_MS = 2
 RELAY_READ_BYTES = 1 << 16
 
 _SECONDS = FRAME_INTERVAL_MS // 1000
@@ -28,6 +42,15 @@ FRAME_SELECT = (
 
 YOUTUBE_QUALITY = "720p60,720p,480p60,480p,best"
 STREAMLINK_MAX_QUALITY = ">=1080p"
+
+
+log = structlog.get_logger("stakeout.capture.pipeline")
+
+
+class CapturedFrame(NamedTuple):
+    time_ms: int
+    reason: str
+    jpeg: bytes
 
 
 class ToolMissingError(RuntimeError):
@@ -57,6 +80,40 @@ def source_command(platform: str, media_url: str) -> list[str]:
 def ffmpeg_command(frames_dir: Path) -> list[str]:
     side = MAX_FRAME_SIDE
     scale = f"scale=w='if(gt(iw,ih),min({side},iw),-2)':h='if(gt(iw,ih),-2,min({side},ih))'"
+    encode = f"{scale},format=yuvj420p,settb=1/1000"
+    scenes = frames_dir / SCENES_FILE
+    detect = (
+        f"scale={SCENE_WIDTH}:-2,scdet=threshold={SCENE_THRESHOLD * 100:g},"
+        f"metadata=mode=print:file={scenes}:direct=1"
+    )
+    graph = (
+        "[0:v:0]split=3[scheduled][detect][keyframes];"
+        f"[scheduled]{FRAME_SELECT},{encode}[s];"
+        f"[detect]{detect}[d];"
+        f"[keyframes]{encode}[k]"
+    )
+
+    def images(label: str, directory: Path) -> list[str]:
+        return [
+            "-map",
+            label,
+            "-fps_mode",
+            "vfr",
+            "-enc_time_base:v",
+            "1/1000",
+            "-threads:v",
+            "1",
+            "-q:v",
+            JPEG_QSCALE,
+            "-f",
+            "image2",
+            "-atomic_writing",
+            "1",
+            "-frame_pts",
+            "1",
+            str(directory / "%d.jpg"),
+        ]
+
     return [
         find_tool("ffmpeg"),
         "-hide_banner",
@@ -66,6 +123,8 @@ def ffmpeg_command(frames_dir: Path) -> list[str]:
         "nokey",
         "-i",
         "pipe:0",
+        "-filter_complex",
+        graph,
         "-map",
         "0:a:0",
         "-ac",
@@ -75,25 +134,13 @@ def ffmpeg_command(frames_dir: Path) -> list[str]:
         "-f",
         "s16le",
         "pipe:1",
+        *images("[s]", frames_dir),
         "-map",
-        "0:v:0",
-        "-vf",
-        f"{FRAME_SELECT},{scale},format=yuvj420p,settb=1/1000",
-        "-fps_mode",
-        "vfr",
-        "-enc_time_base:v",
-        "1/1000",
-        "-threads:v",
-        "1",
-        "-q:v",
-        JPEG_QSCALE,
+        "[d]",
         "-f",
-        "image2",
-        "-atomic_writing",
-        "1",
-        "-frame_pts",
-        "1",
-        str(frames_dir / "%d.jpg"),
+        "null",
+        "-",
+        *images("[k]", frames_dir / KEYFRAMES_DIR),
     ]
 
 
@@ -123,6 +170,10 @@ class Pipeline:
         self.source_args = source
         self.frames = tempfile.TemporaryDirectory(prefix="stakeout-frames-")
         self.frames_dir = Path(self.frames.name)
+        (self.frames_dir / KEYFRAMES_DIR).mkdir()
+        self._scene_ms: list[int] = []
+        self._scenes_read = 0
+        self._last_scene_ms: int | None = None
         self.first_sample_at: datetime | None = None
         self.source_bytes = 0
         self.errors: deque[str] = deque(maxlen=20)
@@ -192,10 +243,22 @@ class Pipeline:
             buffer += data
         return bytes(buffer[: len(buffer) - len(buffer) % 2])
 
-    def _frame_times(self) -> list[int]:
-        return sorted(int(path.stem) for path in self.frames_dir.glob("*.jpg"))
+    def _frame_times(self, directory: Path | None = None) -> list[int]:
+        return sorted(int(path.stem) for path in (directory or self.frames_dir).glob("*.jpg"))
 
-    async def take_frames(self, start_ms: int, end_ms: int) -> list[tuple[int, bytes]]:
+    def _read_scene_times(self) -> None:
+        path = self.frames_dir / SCENES_FILE
+        if not path.exists():
+            return
+        with path.open("rb") as f:
+            f.seek(self._scenes_read)
+            data = f.read()
+        complete = data[: data.rfind(b"\n") + 1]
+        self._scenes_read += len(complete)
+        text = complete.decode(errors="replace")
+        self._scene_ms += [round(float(m) * 1000) for m in SCENE_TIME.findall(text)]
+
+    async def take_frames(self, start_ms: int, end_ms: int) -> list[CapturedFrame]:
         boundary = frame_boundary(start_ms, end_ms)
         if boundary is not None:
             deadline = asyncio.get_running_loop().time() + FRAME_WAIT_SECONDS
@@ -203,14 +266,43 @@ class Pipeline:
                 if asyncio.get_running_loop().time() >= deadline:
                     break
                 await asyncio.sleep(0.1)
+        keys_dir = self.frames_dir / KEYFRAMES_DIR
+        scheduled = self._frame_times()
+        keyframes = self._frame_times(keys_dir)
+        self._read_scene_times()
+        for t in self._scene_ms:
+            if t < start_ms:
+                log.warning("capture.scene_frame_late", time_ms=t)
+        self._scene_ms = [t for t in self._scene_ms if t >= start_ms]
+        scenes = [
+            match
+            for t in self._scene_ms
+            if (match := next((k for k in keyframes if abs(k - t) <= TIME_MATCH_MS), None))
+            is not None
+        ]
+        picks = pick_window(
+            scheduled,
+            scenes,
+            start_ms=start_ms,
+            end_ms=end_ms,
+            min_gap_ms=round(MIN_FRAME_GAP * 1000),
+            previous_scene_ms=self._last_scene_ms,
+        )
         frames = []
-        for t in self._frame_times():
-            if t >= end_ms:
-                break
-            path = self.frames_dir / f"{t}.jpg"
-            if t >= start_ms:
-                frames.append((t, path.read_bytes()))
-            path.unlink()
+        for pick in picks:
+            directory = keys_dir if pick.reason == SCENE_CHANGE else self.frames_dir
+            frames.append(
+                CapturedFrame(
+                    pick.time_ms, pick.reason, (directory / f"{pick.time_ms}.jpg").read_bytes()
+                )
+            )
+            if pick.reason == SCENE_CHANGE:
+                self._last_scene_ms = pick.time_ms
+        for directory, times in ((self.frames_dir, scheduled), (keys_dir, keyframes)):
+            for t in times:
+                if t < end_ms:
+                    (directory / f"{t}.jpg").unlink()
+        self._scene_ms = [t for t in self._scene_ms if t >= end_ms]
         return frames
 
     def exit_codes(self) -> list[int | None]:

@@ -21,6 +21,7 @@ from stakeout_capture.ended import publish_capture_ended
 from stakeout_capture.pipeline import (
     CHUNK_SECONDS,
     SAMPLE_RATE,
+    CapturedFrame,
     Pipeline,
     ToolMissingError,
     find_tool,
@@ -89,7 +90,7 @@ class CapturePipeline(Protocol):
 
     async def start(self) -> None: ...
     async def read_chunk(self, stall_seconds: float) -> bytes: ...
-    async def take_frames(self, start_ms: int, end_ms: int) -> list[tuple[int, bytes]]: ...
+    async def take_frames(self, start_ms: int, end_ms: int) -> list[CapturedFrame]: ...
     def exit_codes(self) -> list[int | None]: ...
     async def stop(self) -> None: ...
 
@@ -375,8 +376,8 @@ class CaptureWorker:
         start_ms = round(seq * CHUNK_SECONDS * 1000)
         end_ms = start_ms + round(duration * 1000)
         frames = [
-            SegmentFrame(capture.offset + t / 1000, "scheduled", jpeg)
-            for t, jpeg in await pipeline.take_frames(start_ms, end_ms)
+            SegmentFrame(capture.offset + frame.time_ms / 1000, frame.reason, frame.jpeg)
+            for frame in await pipeline.take_frames(start_ms, end_ms)
         ]
         publish_started = time.monotonic()
         await publish_segment(

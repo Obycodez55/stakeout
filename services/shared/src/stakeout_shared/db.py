@@ -19,7 +19,7 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -152,6 +152,20 @@ class TranscriptChunk(Base):
     has_speech: Mapped[bool] = mapped_column(Boolean)
     language: Mapped[str | None] = mapped_column(Text)
     model_call_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("model_calls.id"))
+    created_at: Mapped[datetime] = _timestamp(server_default=func.now())
+
+
+class AudioEnergy(Base):
+    __tablename__ = "audio_energy"
+    __table_args__ = (UniqueConstraint("stream_id", "capture_id", "seq"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True, default=uuid7)
+    stream_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("streams.id"))
+    capture_id: Mapped[str] = mapped_column(ForeignKey("capture_sessions.id"))
+    seq: Mapped[int] = mapped_column(Integer)
+    stream_time_start: Mapped[float] = mapped_column(Float)
+    rms_db: Mapped[list[float]] = mapped_column(ARRAY(Float))
+    peak_db: Mapped[float] = mapped_column(Float)
     created_at: Mapped[datetime] = _timestamp(server_default=func.now())
 
 

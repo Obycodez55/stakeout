@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from structlog.testing import capture_logs
 
 from stakeout_capture.live import (
     backoff_delay,
@@ -129,8 +130,8 @@ def test_an_unknown_platform_has_no_pipeline() -> None:
 def test_ffmpeg_writes_pcm_to_stdout_and_frames_to_the_directory(tmp_path: Path) -> None:
     command = ffmpeg_command(tmp_path)
     assert command[command.index("-f") + 1 : command.index("-f") + 3] == ["s16le", "pipe:1"]
-    assert command[-1] == str(tmp_path / "%d.jpg")
-    assert "select=" in command[command.index("-vf") + 1]
+    assert str(tmp_path / "%d.jpg") in command
+    assert "select=" in command[command.index("-filter_complex") + 1]
     assert command.index("nokey") < command.index("-i")
 
 
@@ -143,3 +144,26 @@ async def test_stopping_a_pipeline_twice_at_once_is_safe(ffmpeg: None) -> None:
 
     assert all(code is not None for code in pipeline.exit_codes())
     assert not pipeline.frames_dir.exists()
+
+
+async def test_a_scene_frame_detected_after_its_chunk_was_taken_is_logged_and_dropped() -> None:
+    pipeline = Pipeline(["true"])
+    scenes = pipeline.frames_dir / "scenes.txt"
+    keyframes = pipeline.frames_dir / "keyframes"
+    try:
+        scenes.write_text("lavfi.scd.time=3.0\n")
+        (keyframes / "3000.jpg").write_bytes(b"early")
+        first = await pipeline.take_frames(0, 5000)
+        assert [(f.time_ms, f.reason) for f in first] == [(3000, "scene_change")]
+
+        with scenes.open("a") as f:
+            f.write("lavfi.scd.time=4.0\nlavfi.scd.time=7.0\n")
+        (keyframes / "4000.jpg").write_bytes(b"late")
+        (keyframes / "7000.jpg").write_bytes(b"on time")
+        with capture_logs() as logs:
+            second = await pipeline.take_frames(5000, 10_000)
+    finally:
+        await pipeline.stop()
+
+    assert [(f.time_ms, f.reason) for f in second] == [(7000, "scene_change")]
+    assert [e["time_ms"] for e in logs if e["event"] == "capture.scene_frame_late"] == [4000]

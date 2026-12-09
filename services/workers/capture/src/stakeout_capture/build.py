@@ -28,7 +28,7 @@ MAX_FRAME_SIDE = 1280
 JPEG_QSCALE = "5"
 
 _QUIET = ["ffmpeg", "-y", "-v", "error"]
-_SCENE_TIME = re.compile(r"lavfi\.scd\.time=([0-9.]+)")
+SCENE_TIME = re.compile(r"lavfi\.scd\.time=([0-9.]+)")
 
 
 def decode_pcm(src: Path, dest: Path) -> int:
@@ -71,7 +71,7 @@ def detect_scene_times_ms(src: Path) -> list[int]:
     # scdet's threshold is a 0-100 percentage; ours is a fraction
     graph = f"scale=320:-2,scdet=threshold={SCENE_THRESHOLD * 100:g},metadata=mode=print:file=-"
     out = run(["ffmpeg", "-v", "error", "-i", str(src), "-an", "-vf", graph, "-f", "null", "-"])
-    return [round(float(m) * 1000) for m in _SCENE_TIME.findall(out.stdout)]
+    return [round(float(m) * 1000) for m in SCENE_TIME.findall(out.stdout)]
 
 
 def extract_frame(src: Path, time_ms: int, dest: Path) -> None:
