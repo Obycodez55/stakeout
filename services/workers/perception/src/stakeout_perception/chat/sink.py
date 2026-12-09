@@ -1,0 +1,78 @@
+import uuid
+
+from redis.asyncio import Redis
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from stakeout_contracts import ChatWindow as ChatWindowMessage
+from stakeout_perception.chat.windows import ClosedWindow
+from stakeout_shared.bus import PERCEPTION_CHAT, publish
+from stakeout_shared.db import ChatWindow
+from stakeout_shared.settings import BusSettings
+
+CHAT_WINDOW = "ChatWindow"
+
+
+def chat_window_message_id(stream_id: str, window_start: int) -> str:
+    return f"{stream_id}:chat:{window_start}"
+
+
+class ChatWindowSink:
+    def __init__(self, engine: AsyncEngine, redis: Redis, bus: BusSettings) -> None:
+        self.engine = engine
+        self.redis = redis
+        self.bus = bus
+
+    async def write(
+        self, stream_pk: uuid.UUID, stream_id: str, source: str, window: ClosedWindow
+    ) -> None:
+        stats = window.stats
+        async with self.engine.begin() as conn:
+            await conn.execute(
+                insert(ChatWindow)
+                .values(
+                    stream_id=stream_pk,
+                    window_start=window.window_start,
+                    window_end=window.window_end,
+                    chat_available=window.chat_available,
+                    message_count=stats.message_count,
+                    unique_authors=stats.unique_authors,
+                    emote_count=stats.emote_count,
+                    top_emotes=stats.top_emotes,
+                    top_tokens=stats.top_tokens,
+                    sample=stats.sample,
+                    source=source,
+                )
+                .on_conflict_do_nothing(
+                    index_elements=[ChatWindow.stream_id, ChatWindow.window_start]
+                )
+            )
+            row = (
+                await conn.execute(
+                    select(ChatWindow).where(
+                        ChatWindow.stream_id == stream_pk,
+                        ChatWindow.window_start == window.window_start,
+                    )
+                )
+            ).one()
+        await publish(
+            self.redis,
+            PERCEPTION_CHAT,
+            CHAT_WINDOW,
+            chat_window_message_id(stream_id, row.window_start),
+            ChatWindowMessage(
+                stream_id=stream_id,
+                window_start=row.window_start,
+                window_end=row.window_end,
+                chat_available=row.chat_available,
+                message_count=row.message_count,
+                unique_authors=row.unique_authors,
+                emote_count=row.emote_count,
+                top_emotes=row.top_emotes,
+                top_tokens=row.top_tokens,
+                sample=row.sample,
+                source=row.source,
+            ),
+            self.bus,
+        )

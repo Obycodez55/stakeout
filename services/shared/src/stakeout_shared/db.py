@@ -215,6 +215,25 @@ class Moment(Base):
     updated_at: Mapped[datetime] = _timestamp(server_default=func.now(), onupdate=func.now())
 
 
+class ChatWindow(Base):
+    __tablename__ = "chat_windows"
+    __table_args__ = (UniqueConstraint("stream_id", "window_start"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True, default=uuid7)
+    stream_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("streams.id"))
+    window_start: Mapped[int] = mapped_column(Integer)
+    window_end: Mapped[int] = mapped_column(Integer)
+    chat_available: Mapped[bool] = mapped_column(Boolean)
+    message_count: Mapped[int] = mapped_column(Integer)
+    unique_authors: Mapped[int] = mapped_column(Integer)
+    emote_count: Mapped[int] = mapped_column(Integer)
+    top_emotes: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    top_tokens: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    sample: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    source: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = _timestamp(server_default=func.now())
+
+
 def async_database_url(url: str) -> str:
     return url.replace("postgresql://", "postgresql+asyncpg://", 1)
 

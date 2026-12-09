@@ -61,6 +61,9 @@ capture-worker:
 perception-worker:
     uv run stakeout-perception
 
+chat-worker:
+    uv run stakeout-perception chat
+
 understanding-worker:
     uv run stakeout-understanding
 

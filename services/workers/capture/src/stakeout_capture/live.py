@@ -30,6 +30,7 @@ from stakeout_capture.pipeline import (
     wav_bytes,
 )
 from stakeout_contracts import CaptureRequested
+from stakeout_shared.anchor import stream_anchor
 from stakeout_shared.bus import CAPTURE_REQUESTED, consume, log_unknown_value, stop_on_signals
 from stakeout_shared.capture_switch import PLATFORMS, capture_switches
 from stakeout_shared.db import (
@@ -362,7 +363,7 @@ class CaptureWorker:
         stream = capture.stream
         if capture.offset is None:
             assert pipeline.first_sample_at is not None
-            anchor = stream.broadcast_started_at or await self._first_session_start(stream.pk)
+            anchor = await self._anchor(stream.pk)
             capture.offset = stream_time_offset(pipeline.first_sample_at, anchor)
             async with self.engine.begin() as conn:
                 await conn.execute(
@@ -415,14 +416,9 @@ class CaptureWorker:
         else:
             await self._end(capture, capture.stopping or ENDED_WORKER_LOST)
 
-    async def _first_session_start(self, stream_pk: uuid.UUID) -> datetime | None:
+    async def _anchor(self, stream_pk: uuid.UUID) -> datetime | None:
         async with self.engine.connect() as conn:
-            return await conn.scalar(
-                select(func.min(CaptureSession.started_at)).where(
-                    CaptureSession.stream_id == stream_pk,
-                    CaptureSession.source == SOURCE_SERVER,
-                )
-            )
+            return await stream_anchor(conn, stream_pk)
 
     async def _end(self, capture: Capture, reason: str, status: str | None = None) -> None:
         if capture.session_id is not None:

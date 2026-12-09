@@ -19,6 +19,7 @@ FLAT_ENV_NAMES: dict[str, tuple[str, str]] = {
     "S3_BUCKET": ("storage", "bucket"),
     "ANTHROPIC_API_KEY": ("models", "anthropic_api_key"),
     "GROQ_API_KEY": ("models", "groq_api_key"),
+    "YOUTUBE_API_KEY": ("chat", "youtube_api_key"),
 }
 
 ENV_FILE = ".env"
@@ -72,6 +73,15 @@ class ModelsSettings(BaseModel):
         return value if value and value.get_secret_value() else None
 
 
+class ChatSettings(BaseModel):
+    youtube_api_key: SecretStr | None = None
+
+    @field_validator("youtube_api_key")
+    @classmethod
+    def _blank_is_unset(cls, value: SecretStr | None) -> SecretStr | None:
+        return value if value and value.get_secret_value() else None
+
+
 class PlatformCaptureSettings(BaseModel):
     enabled: bool = True
 
@@ -114,6 +124,7 @@ class Settings(BaseSettings):
     bus: BusSettings = Field(default_factory=BusSettings)
     models: ModelsSettings = Field(default_factory=ModelsSettings)
     capture: CaptureSettings = Field(default_factory=CaptureSettings)
+    chat: ChatSettings = Field(default_factory=ChatSettings)
 
     @classmethod
     def settings_customise_sources(

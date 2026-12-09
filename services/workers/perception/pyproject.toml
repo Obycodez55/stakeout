@@ -3,6 +3,7 @@ name = "stakeout-perception"
 version = "0.0.0"
 requires-python = ">=3.12"
 dependencies = [
+    "httpx>=0.27",
     "numpy>=1.26",
     "onnxruntime>=1.18",
     "stakeout-shared[groq,mlx]",

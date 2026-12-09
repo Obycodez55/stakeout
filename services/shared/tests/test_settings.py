@@ -112,3 +112,15 @@ def test_capture_switch_defaults_come_from_the_environment(
     settings = get_settings()
     assert settings.capture.server.youtube.enabled is False
     assert settings.capture.server.twitch.enabled is True
+
+
+@pytest.mark.usefixtures("flat_env")
+def test_the_youtube_api_key_is_optional_and_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert get_settings().chat.youtube_api_key is None
+    monkeypatch.setenv("YOUTUBE_API_KEY", "")
+    assert get_settings().chat.youtube_api_key is None
+    monkeypatch.setenv("YOUTUBE_API_KEY", "yt-key-789")
+    key = get_settings().chat.youtube_api_key
+    assert key is not None
+    assert key.get_secret_value() == "yt-key-789"
+    assert "yt-key-789" not in repr(get_settings())
