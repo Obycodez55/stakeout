@@ -15,6 +15,7 @@ from stakeout_shared.db import OUTCOME_ERROR, OUTCOME_FALLBACK, OUTCOME_OK, Mode
 from stakeout_shared.models.base import (
     Adapter,
     ChatAdapter,
+    Generation,
     Message,
     ProviderError,
     SpeechAdapter,
@@ -131,10 +132,12 @@ class Models:
         prompt_version: str | None = None,
         stream_id: uuid.UUID | None = None,
         max_tokens: int = 4096,
-    ) -> str:
-        result = await self._call(role, prompt, system, None, prompt_version, stream_id, max_tokens)
+    ) -> Generation:
+        result, call_id = await self._call(
+            role, prompt, system, None, prompt_version, stream_id, max_tokens
+        )
         assert isinstance(result, str)
-        return result
+        return Generation(result, call_id)
 
     async def generate_structured[M: BaseModel](
         self,
@@ -147,7 +150,7 @@ class Models:
         stream_id: uuid.UUID | None = None,
         max_tokens: int = 4096,
     ) -> M:
-        result = await self._call(
+        result, _ = await self._call(
             role, prompt, system, schema, prompt_version, stream_id, max_tokens
         )
         assert isinstance(result, schema)
@@ -202,12 +205,11 @@ class Models:
         prompt_version: str | None,
         stream_id: uuid.UUID | None,
         max_tokens: int,
-    ) -> str | BaseModel:
+    ) -> tuple[str | BaseModel, uuid.UUID | None]:
         async def attempt(ref: ModelRef, spent: list[Usage]) -> str | BaseModel:
             return await self._attempt(ref, prompt, system, schema, max_tokens, spent)
 
-        result, _ = await self._run(role, prompt_version, stream_id, attempt)
-        return result
+        return await self._run(role, prompt_version, stream_id, attempt)
 
     async def _run[T](
         self,

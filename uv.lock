@@ -17,6 +17,7 @@ members = [
     "stakeout-perception",
     "stakeout-shared",
     "stakeout-testing",
+    "stakeout-understanding",
 ]
 
 [[package]]
@@ -3096,6 +3097,7 @@ dev = [
     { name = "stakeout-perception" },
     { name = "stakeout-shared", extra = ["anthropic", "groq", "mlx", "ollama"] },
     { name = "stakeout-testing" },
+    { name = "stakeout-understanding" },
 ]
 
 [package.metadata]
@@ -3116,6 +3118,7 @@ dev = [
     { name = "stakeout-perception", editable = "services/workers/perception" },
     { name = "stakeout-shared", extras = ["anthropic", "ollama", "groq", "mlx"], editable = "services/shared" },
     { name = "stakeout-testing", editable = "packages/testing" },
+    { name = "stakeout-understanding", editable = "services/workers/understanding" },
 ]
 
 [[package]]
@@ -3251,6 +3254,21 @@ requires-dist = [
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "stakeout-shared", editable = "services/shared" },
     { name = "testcontainers", extras = ["minio", "postgres", "redis"], specifier = ">=4.9" },
+]
+
+[[package]]
+name = "stakeout-understanding"
+version = "0.0.0"
+source = { editable = "services/workers/understanding" }
+dependencies = [
+    { name = "stakeout-shared", extra = ["anthropic", "groq", "ollama"] },
+    { name = "structlog" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "stakeout-shared", extras = ["anthropic", "groq", "ollama"], editable = "services/shared" },
+    { name = "structlog", specifier = ">=24.4" },
 ]
 
 [[package]]

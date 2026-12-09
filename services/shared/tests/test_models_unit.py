@@ -169,8 +169,8 @@ async def test_the_first_model_answers() -> None:
     models, _ = make_models({"a": ["hello"]})
     sid = uuid.uuid4()
     with structlog.testing.capture_logs() as logs:
-        text = await models.generate("notes", "hi", prompt_version="notes@1", stream_id=sid)
-    assert text == "hello"
+        generation = await models.generate("notes", "hi", prompt_version="notes@1", stream_id=sid)
+    assert generation.text == "hello"
     [call] = calls(logs)
     assert call["outcome"] == "ok"
     assert call["model"] == "a"
@@ -193,7 +193,7 @@ async def test_the_first_model_answers() -> None:
 async def test_a_failure_falls_back_to_the_next_model(failure: Step) -> None:
     models, _ = make_models({"a": [failure], "b": ["from b"]})
     with structlog.testing.capture_logs() as logs:
-        assert await models.generate("notes", "hi") == "from b"
+        assert (await models.generate("notes", "hi")).text == "from b"
     first, second = calls(logs)
     assert (first["model"], first["outcome"], first["log_level"]) == ("a", "fallback", "warning")
     assert first["error"]
@@ -281,7 +281,7 @@ async def test_a_failed_log_write_does_not_fail_the_call() -> None:
     engine = create_async_engine("postgresql+asyncpg://u:p@127.0.0.1:1/none")
     models = Models(chains, models_file, {"fake": ScriptedAdapter({"a": ["fine"]})}, engine)
     with structlog.testing.capture_logs() as logs:
-        assert await models.generate("notes", "hi") == "fine"
+        assert (await models.generate("notes", "hi")).text == "fine"
     assert "model.call_log_failed" in [entry["event"] for entry in logs]
     await engine.dispose()
 

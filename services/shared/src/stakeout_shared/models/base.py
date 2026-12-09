@@ -49,6 +49,12 @@ class Transcription:
 
 
 @dataclass(frozen=True)
+class Generation:
+    text: str
+    model_call_id: uuid.UUID | None
+
+
+@dataclass(frozen=True)
 class Transcript:
     text: str
     has_speech: bool

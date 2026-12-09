@@ -61,6 +61,9 @@ capture-worker:
 perception-worker:
     uv run stakeout-perception
 
+understanding-worker:
+    uv run stakeout-understanding
+
 capture-switch platform state:
     uv run python -m stakeout_shared.capture_switch {{platform}} {{state}}
 

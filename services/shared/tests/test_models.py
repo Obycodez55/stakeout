@@ -54,9 +54,9 @@ async def test_every_attempt_writes_a_model_calls_row(database: AsyncEngine) -> 
     adapter = FlakyFirstModel()
     models = Models(chains, models_file, {"ollama": adapter, "anthropic": adapter}, database)
 
-    text = await models.generate("notes", "hi", prompt_version="notes@1", stream_id=stream_pk)
+    generation = await models.generate("notes", "hi", prompt_version="notes@1", stream_id=stream_pk)
 
-    assert text == "noted"
+    assert generation.text == "noted"
     async with database.connect() as connection:
         rows = (await connection.execute(select(ModelCall).order_by(ModelCall.id))).all()
     fallback, ok = rows
@@ -74,6 +74,7 @@ async def test_every_attempt_writes_a_model_calls_row(database: AsyncEngine) -> 
     assert ok.cost_usd == Decimal("0.000142")
     assert ok.latency_ms >= 0
     assert ok.created_at is not None
+    assert generation.model_call_id == ok.id
     for row in rows:
         assert (row.stream_id, row.role, row.prompt_version) == (stream_pk, "notes", "notes@1")
 

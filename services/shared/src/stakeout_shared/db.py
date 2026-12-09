@@ -39,6 +39,8 @@ ENDED_WORKER_LOST = "worker_lost"
 ENDED_KILL_SWITCH = "kill_switch"
 ENDED_REPLAY_DONE = "replay_done"
 
+SUMMARY_MINUTE = "minute"
+
 OUTCOME_OK = "ok"
 OUTCOME_FALLBACK = "fallback"
 OUTCOME_ERROR = "error"
@@ -149,6 +151,22 @@ class TranscriptChunk(Base):
     text: Mapped[str] = mapped_column(Text)
     has_speech: Mapped[bool] = mapped_column(Boolean)
     language: Mapped[str | None] = mapped_column(Text)
+    model_call_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("model_calls.id"))
+    created_at: Mapped[datetime] = _timestamp(server_default=func.now())
+
+
+class Summary(Base):
+    __tablename__ = "summaries"
+    __table_args__ = (UniqueConstraint("stream_id", "level", "range_start"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True, default=uuid7)
+    stream_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("streams.id"))
+    capture_id: Mapped[str] = mapped_column(ForeignKey("capture_sessions.id"))
+    level: Mapped[str] = mapped_column(Text)
+    range_start: Mapped[float] = mapped_column(Float)
+    range_end: Mapped[float] = mapped_column(Float)
+    text: Mapped[str] = mapped_column(Text)
+    has_speech: Mapped[bool] = mapped_column(Boolean)
     model_call_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("model_calls.id"))
     created_at: Mapped[datetime] = _timestamp(server_default=func.now())
 

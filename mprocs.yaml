@@ -5,3 +5,5 @@ procs:
     shell: uv run stakeout-capture worker
   perception:
     shell: uv run stakeout-perception
+  understanding:
+    shell: uv run stakeout-understanding

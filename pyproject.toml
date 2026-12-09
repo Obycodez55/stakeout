@@ -14,6 +14,7 @@ members = [
     "services/api",
     "services/workers/capture",
     "services/workers/perception",
+    "services/workers/understanding",
 ]
 
 [dependency-groups]
@@ -32,6 +33,7 @@ dev = [
     "httpx>=0.27",
     "stakeout-capture",
     "stakeout-perception",
+    "stakeout-understanding",
 ]
 
 [tool.uv.sources]
@@ -41,6 +43,7 @@ stakeout-contracts = { workspace = true }
 stakeout-api = { workspace = true }
 stakeout-capture = { workspace = true }
 stakeout-perception = { workspace = true }
+stakeout-understanding = { workspace = true }
 
 [tool.ruff]
 line-length = 100
@@ -61,6 +64,7 @@ mypy_path = [
     "services/api/src",
     "services/workers/capture/src",
     "services/workers/perception/src",
+    "services/workers/understanding/src",
 ]
 plugins = ["pydantic.mypy"]
 
@@ -81,20 +85,31 @@ root_packages = [
     "stakeout_api",
     "stakeout_capture",
     "stakeout_perception",
+    "stakeout_understanding",
 ]
 
 [[tool.importlinter.contracts]]
 name = "service packages are independent"
 type = "independence"
 # Each service adds its module name here and to root_packages above.
-modules = ["stakeout_api", "stakeout_capture", "stakeout_perception"]
+modules = [
+    "stakeout_api",
+    "stakeout_capture",
+    "stakeout_perception",
+    "stakeout_understanding",
+]
 
 [[tool.importlinter.contracts]]
 name = "stakeout_shared imports no service package"
 type = "forbidden"
 source_modules = ["stakeout_shared"]
 # Add each service package here as it lands.
-forbidden_modules = ["stakeout_api", "stakeout_capture", "stakeout_perception"]
+forbidden_modules = [
+    "stakeout_api",
+    "stakeout_capture",
+    "stakeout_perception",
+    "stakeout_understanding",
+]
 
 [[tool.importlinter.contracts]]
 name = "runtime code never imports the test helpers"
@@ -105,6 +120,7 @@ source_modules = [
     "stakeout_api",
     "stakeout_capture",
     "stakeout_perception",
+    "stakeout_understanding",
 ]
 forbidden_modules = ["stakeout_testing"]
 
