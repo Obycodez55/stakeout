@@ -15,6 +15,7 @@ from stakeout_understanding.fuser import (
     Quote,
     apply_extension,
     build_prompt,
+    moment_aliases,
     quoted,
     validate_actions,
     window_bounds,
@@ -52,9 +53,7 @@ def create(**fields: Any) -> Action:
 
 
 def validate(*actions: Action) -> tuple[list[NewMoment], list[Extension]]:
-    return validate_actions(
-        actions, chunks=CHUNKS, capture_id=CAPTURE, extendable={str(RECENT.id): RECENT}
-    )
+    return validate_actions(actions, chunks=CHUNKS, capture_id=CAPTURE, extendable={"m1": RECENT})
 
 
 @pytest.mark.parametrize(
@@ -128,6 +127,8 @@ def test_a_create_whose_quotes_all_miss_the_transcript_is_dropped(seq: int, quot
         "event": "fuser.action_dropped",
         "log_level": "info",
         "action": "create",
+        "moment_id": None,
+        "end_seq": 8,
         "reason": "no evidence quote matches the transcript",
     } in logs
 
@@ -147,7 +148,7 @@ def test_an_extend_with_no_matching_quote_still_applies() -> None:
     _, [extension] = validate(
         Action(
             action="extend",
-            moment_id=str(RECENT.id),
+            moment_id="m1",
             end_seq=8,
             evidence=[Quote(seq=8, quote="made up")],
         )
@@ -176,19 +177,22 @@ def test_an_unknown_kind_is_kept_and_logged() -> None:
 
 def test_an_unknown_action_is_dropped_and_logged() -> None:
     with structlog.testing.capture_logs() as logs:
-        assert validate(Action(action="delete", moment_id=str(RECENT.id))) == ([], [])
+        assert validate(Action(action="delete", moment_id="m1")) == ([], [])
     assert {
         "event": "fuser.unknown_action",
         "log_level": "info",
         "action": "delete",
     } in logs
+    assert any(
+        entry["event"] == "fuser.action_dropped" and entry["moment_id"] == "m1" for entry in logs
+    )
 
 
 def test_an_extend_of_a_recent_moment_of_this_stream_applies() -> None:
     creates, [extension] = validate(
         Action(
             action="extend",
-            moment_id=str(RECENT.id),
+            moment_id="m1",
             end_seq=8,
             title="New title",
             evidence=[Quote(seq=8, quote="words 8")],
@@ -206,14 +210,42 @@ def test_an_extend_of_a_recent_moment_of_this_stream_applies() -> None:
     assert extension.confidence == 0.9
 
 
-@pytest.mark.parametrize("moment_id", [str(uuid.uuid4()), "not-an-id", None])
-def test_an_extend_of_a_closed_or_foreign_moment_is_dropped(moment_id: str | None) -> None:
-    assert validate(Action(action="extend", moment_id=moment_id, end_seq=8)) == ([], [])
+@pytest.mark.parametrize("moment_id", ["m9", str(RECENT.id), "not-an-id", None])
+def test_an_extend_of_an_unknown_alias_is_dropped_and_logged(moment_id: str | None) -> None:
+    with structlog.testing.capture_logs() as logs:
+        assert validate(Action(action="extend", moment_id=moment_id, end_seq=8)) == ([], [])
+    assert {
+        "event": "fuser.action_dropped",
+        "log_level": "info",
+        "action": "extend",
+        "moment_id": moment_id,
+        "end_seq": 8,
+        "reason": "moment is unknown or no longer extendable",
+    } in logs
 
 
-def test_an_extend_with_a_seq_outside_the_range_is_dropped() -> None:
-    assert validate(Action(action="extend", moment_id=str(RECENT.id), end_seq=20)) == ([], [])
-    assert validate(Action(action="extend", moment_id=str(RECENT.id))) == ([], [])
+def test_an_extend_with_a_seq_outside_the_range_is_dropped_and_logged() -> None:
+    with structlog.testing.capture_logs() as logs:
+        assert validate(Action(action="extend", moment_id="m1", end_seq=20)) == ([], [])
+    assert {
+        "event": "fuser.action_dropped",
+        "log_level": "info",
+        "action": "extend",
+        "moment_id": "m1",
+        "end_seq": 20,
+        "reason": "seq range is outside the window and lookback",
+    } in logs
+
+
+def test_an_extend_whose_id_carries_trailing_junk_still_finds_its_moment() -> None:
+    junk = "m1','end_seq':5,'evidence':[]}]}Wait, I need to correct that."
+    _, [extension] = validate(Action(action="extend", moment_id=junk))
+    assert extension.moment_id == RECENT.id
+
+
+def test_an_extend_without_an_end_seq_runs_to_the_end_of_the_window() -> None:
+    _, [extension] = validate(Action(action="extend", moment_id="m1"))
+    assert (extension.moment_id, extension.end) == (RECENT.id, 45.0)
 
 
 def test_extending_grows_the_moment_and_never_shrinks_it() -> None:
@@ -265,8 +297,11 @@ def test_the_prompt_orders_stable_context_first_and_marks_the_transcript_untrust
         )
     ]
     assert positions == sorted(positions)
-    assert f"id={live.id} kind=reaction 0:00:30-0:00:40 'Gasp' (extendable)" in prompt
-    assert "0:00:00-0:00:10 'Intro'\n" in prompt
+    assert "- m2 kind=reaction 0:00:30-0:00:40 'Gasp' (extendable)" in prompt
+    assert "- m1 kind=scene 0:00:00-0:00:10 'Intro'\n" in prompt
+    assert str(live.id) not in prompt
+    assert str(old.id) not in prompt
+    assert "extend may end on seq 10 to 14" in prompt
     assert "0:00:00-0:01:00: They opened the show." in prompt
     new = prompt.split('part="new"')[1]
     assert "[seq 12 0:01:00] words 12" in new
@@ -274,6 +309,16 @@ def test_the_prompt_orders_stable_context_first_and_marks_the_transcript_untrust
     assert "seq 14" not in new
     assert prompt.count('<transcript untrusted="true"') == 2
     assert prompt.endswith("</transcript>")
+
+
+def test_the_allowed_end_seqs_start_at_the_window_without_lookback() -> None:
+    prompt = build_prompt(Stream(title=None, url="https://x"), [], None, [], [chunk(0), chunk(1)])
+    assert "extend may end on seq 0 to 1" in prompt
+
+
+def test_moments_get_aliases_in_prompt_order() -> None:
+    moments = [Moment(id=uuid.uuid4()), Moment(id=uuid.uuid4())]
+    assert moment_aliases(moments) == {"m1": moments[0], "m2": moments[1]}
 
 
 def test_the_prompt_without_history() -> None:
@@ -285,5 +330,5 @@ def test_the_prompt_without_history() -> None:
 
 
 def test_the_fuser_prompt_is_versioned() -> None:
-    assert FUSER_PROMPT.ref == "fuser@1"
+    assert FUSER_PROMPT.ref == "fuser@2"
     assert "untrusted" in FUSER_PROMPT.system
