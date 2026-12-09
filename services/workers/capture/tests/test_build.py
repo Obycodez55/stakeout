@@ -56,6 +56,7 @@ def test_frames_have_both_reasons_and_respect_the_gap(built: Path) -> None:
     reasons = {f.reason for f in manifest.frames}
     assert reasons == {"scheduled", "scene_change"}
     gap = manifest.build.min_frame_gap
+    assert gap is not None
     scenes = [f.stream_time for f in manifest.frames if f.reason == "scene_change"]
     assert len(scenes) >= 2
     assert all(b - a >= gap for a, b in itertools.pairwise(scenes))

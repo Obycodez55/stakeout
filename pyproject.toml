@@ -13,6 +13,8 @@ members = [
     "packages/contracts/python",
     "services/api",
     "services/workers/capture",
+    "services/workers/perception",
+    "services/workers/understanding",
 ]
 
 [dependency-groups]
@@ -23,13 +25,15 @@ dev = [
     "import-linter>=2.1",
     "pytest-asyncio>=0.24",
     "ruff>=0.8",
-    "stakeout-shared",
+    "stakeout-shared[anthropic,ollama,groq,mlx]",
     "stakeout-testing",
     "stakeout-contracts",
     "datamodel-code-generator==0.108.0",
     "stakeout-api",
     "httpx>=0.27",
     "stakeout-capture",
+    "stakeout-perception",
+    "stakeout-understanding",
 ]
 
 [tool.uv.sources]
@@ -38,6 +42,8 @@ stakeout-testing = { workspace = true }
 stakeout-contracts = { workspace = true }
 stakeout-api = { workspace = true }
 stakeout-capture = { workspace = true }
+stakeout-perception = { workspace = true }
+stakeout-understanding = { workspace = true }
 
 [tool.ruff]
 line-length = 100
@@ -57,6 +63,8 @@ mypy_path = [
     "packages/contracts/python/src",
     "services/api/src",
     "services/workers/capture/src",
+    "services/workers/perception/src",
+    "services/workers/understanding/src",
 ]
 plugins = ["pydantic.mypy"]
 
@@ -64,7 +72,10 @@ plugins = ["pydantic.mypy"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["services", "packages"]
-markers = ["integration: needs real Postgres, Redis or MinIO (Testcontainers)"]
+markers = [
+    "integration: needs real Postgres, Redis or MinIO (Testcontainers)",
+    "contract: calls a real model provider; skipped when it isn't configured",
+]
 
 [tool.importlinter]
 root_packages = [
@@ -73,29 +84,48 @@ root_packages = [
     "stakeout_contracts",
     "stakeout_api",
     "stakeout_capture",
+    "stakeout_perception",
+    "stakeout_understanding",
 ]
 
 [[tool.importlinter.contracts]]
 name = "service packages are independent"
 type = "independence"
 # Each service adds its module name here and to root_packages above.
-modules = ["stakeout_api", "stakeout_capture"]
+modules = [
+    "stakeout_api",
+    "stakeout_capture",
+    "stakeout_perception",
+    "stakeout_understanding",
+]
 
 [[tool.importlinter.contracts]]
 name = "stakeout_shared imports no service package"
 type = "forbidden"
 source_modules = ["stakeout_shared"]
 # Add each service package here as it lands.
-forbidden_modules = ["stakeout_api", "stakeout_capture"]
+forbidden_modules = [
+    "stakeout_api",
+    "stakeout_capture",
+    "stakeout_perception",
+    "stakeout_understanding",
+]
 
 [[tool.importlinter.contracts]]
 name = "runtime code never imports the test helpers"
 type = "forbidden"
-source_modules = ["stakeout_shared", "stakeout_contracts", "stakeout_api", "stakeout_capture"]
+source_modules = [
+    "stakeout_shared",
+    "stakeout_contracts",
+    "stakeout_api",
+    "stakeout_capture",
+    "stakeout_perception",
+    "stakeout_understanding",
+]
 forbidden_modules = ["stakeout_testing"]
 
 [[tool.mypy.overrides]]
-module = ["aioboto3.*", "aiobotocore.*", "botocore.*", "testcontainers.*", "dotenv.*", "docker.*", "yaml.*"]
+module = ["aioboto3.*", "aiobotocore.*", "botocore.*", "testcontainers.*", "dotenv.*", "docker.*", "yaml.*", "yt_dlp.*", "mlx_whisper.*", "huggingface_hub.*", "onnxruntime.*"]
 ignore_missing_imports = true
 
 [tool.datamodel-codegen]

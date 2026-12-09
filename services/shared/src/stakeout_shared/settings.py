@@ -17,6 +17,8 @@ FLAT_ENV_NAMES: dict[str, tuple[str, str]] = {
     "S3_ACCESS_KEY": ("storage", "access_key"),
     "S3_SECRET_KEY": ("storage", "secret_key"),
     "S3_BUCKET": ("storage", "bucket"),
+    "ANTHROPIC_API_KEY": ("models", "anthropic_api_key"),
+    "GROQ_API_KEY": ("models", "groq_api_key"),
 }
 
 ENV_FILE = ".env"
@@ -58,6 +60,32 @@ class BusSettings(BaseModel):
     lag_log_interval_seconds: float = Field(default=30, gt=0)
 
 
+class ModelsSettings(BaseModel):
+    profile: str = "local"
+    roles: dict[str, str] = Field(default_factory=dict)
+    anthropic_api_key: SecretStr | None = None
+    groq_api_key: SecretStr | None = None
+
+    @field_validator("anthropic_api_key", "groq_api_key")
+    @classmethod
+    def _blank_is_unset(cls, value: SecretStr | None) -> SecretStr | None:
+        return value if value and value.get_secret_value() else None
+
+
+class PlatformCaptureSettings(BaseModel):
+    enabled: bool = True
+
+
+class ServerCaptureSettings(BaseModel):
+    youtube: PlatformCaptureSettings = Field(default_factory=PlatformCaptureSettings)
+    twitch: PlatformCaptureSettings = Field(default_factory=PlatformCaptureSettings)
+    hls: PlatformCaptureSettings = Field(default_factory=PlatformCaptureSettings)
+
+
+class CaptureSettings(BaseModel):
+    server: ServerCaptureSettings = Field(default_factory=ServerCaptureSettings)
+
+
 class _FlatNamesSource(PydanticBaseSettingsSource):
     def get_field_value(self, field: Any, field_name: str) -> tuple[Any, str, bool]:
         raise NotImplementedError
@@ -84,6 +112,8 @@ class Settings(BaseSettings):
     redis: RedisSettings
     storage: StorageSettings
     bus: BusSettings = Field(default_factory=BusSettings)
+    models: ModelsSettings = Field(default_factory=ModelsSettings)
+    capture: CaptureSettings = Field(default_factory=CaptureSettings)
 
     @classmethod
     def settings_customise_sources(

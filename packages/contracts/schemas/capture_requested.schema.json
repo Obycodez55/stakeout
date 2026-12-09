@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Obycodez55/stakeout/packages/contracts/capture_requested.schema.json",
+  "title": "CaptureRequested",
+  "description": "Asks the capture worker to capture a registered live stream on the server. See docs/rfcs/0001-m2-server-capture-speech-timeline.md §2.",
+  "type": "object",
+  "required": [
+    "request_id",
+    "stream_id",
+    "media_url"
+  ],
+  "properties": {
+    "request_id": {
+      "type": "string",
+      "description": "Unique per request; also the bus message id"
+    },
+    "stream_id": {
+      "type": "string",
+      "description": "Canonical stream ID of a registered stream"
+    },
+    "media_url": {
+      "type": "string",
+      "description": "The resolved URL the capture pipeline reads"
+    },
+    "broadcast_started_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When the broadcast started, from platform metadata; absent when unknown"
+    }
+  }
+}

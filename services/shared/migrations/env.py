@@ -11,7 +11,8 @@ target_metadata = Base.metadata
 
 
 def _url() -> str:
-    return async_database_url(get_settings().database.url.get_secret_value())
+    url = context.config.attributes.get("database_url")
+    return async_database_url(url or get_settings().database.url.get_secret_value())
 
 
 def _run_migrations(connection: Connection) -> None:

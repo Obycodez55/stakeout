@@ -3,16 +3,21 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from stakeout_api.errors import install_error_handlers
 from stakeout_api.health import router as health_router
+from stakeout_api.streams import Resolve
+from stakeout_api.streams import router as streams_router
 from stakeout_shared.db import create_engine
+from stakeout_shared.platforms import resolve as resolve_stream
 from stakeout_shared.redis import create_redis
 from stakeout_shared.settings import Settings
 
 
-def create_app(settings: Settings) -> FastAPI:
+def create_app(settings: Settings, resolve: Resolve = resolve_stream) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.settings = settings
+        app.state.resolve = resolve
         app.state.engine = create_engine(settings.database)
         app.state.redis = create_redis(settings.redis)
         try:
@@ -22,5 +27,7 @@ def create_app(settings: Settings) -> FastAPI:
             await app.state.engine.dispose()
 
     app = FastAPI(title="Stakeout", lifespan=lifespan)
+    install_error_handlers(app)
     app.include_router(health_router)
+    app.include_router(streams_router)
     return app

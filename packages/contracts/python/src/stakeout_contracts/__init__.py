@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+from .transcript_chunk_schema import TranscriptChunk
 from .media_segment_schema import Audio, Frame, MediaSegment
+from .capture_requested_schema import CaptureRequested
+from .capture_ended_schema import CaptureEnded
 
 __all__ = [
     "Audio",
+    "CaptureEnded",
+    "CaptureRequested",
     "Frame",
     "MediaSegment",
+    "TranscriptChunk",
 ]

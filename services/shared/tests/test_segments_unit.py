@@ -1,4 +1,5 @@
 import io
+import uuid
 import wave
 
 import pytest
@@ -54,8 +55,21 @@ def test_file_source_rejects_a_stream_id_that_is_not_its_replay(
 
 
 def test_a_source_without_a_key_layout_is_rejected() -> None:
-    with pytest.raises(ValueError, match="server"):
-        key_prefix("yt:abc", "server", "c1")
+    with pytest.raises(ValueError, match="extension"):
+        key_prefix("yt:abc", "extension", "c1")
+
+
+def test_live_keys_live_under_the_stream_uuid_and_capture() -> None:
+    pk = uuid.UUID("0193b0d0-0000-7000-8000-000000000001")
+    prefix = key_prefix("yt:abc", "server", "cap-1", pk)
+    assert prefix == f"live/{pk}/cap-1"
+    assert audio_key(prefix, 3) == f"live/{pk}/cap-1/audio/3.wav"
+    assert frame_key(prefix, 3620.25) == f"live/{pk}/cap-1/frames/3620250.jpg"
+
+
+def test_live_keys_need_the_stream_uuid() -> None:
+    with pytest.raises(ValueError, match="database id"):
+        key_prefix("yt:abc", "server", "cap-1")
 
 
 def test_wav_audio_reads_rate_and_duration_from_the_header() -> None:

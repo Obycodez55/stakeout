@@ -1,0 +1,277 @@
+import base64
+import binascii
+import json
+import uuid
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta
+from typing import Literal
+
+import structlog
+from fastapi import APIRouter, Query, Request, Response
+from pydantic import BaseModel
+from sqlalchemy import func, select, tuple_, update
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from stakeout_api.errors import ApiError
+from stakeout_contracts import CaptureRequested
+from stakeout_shared.bus import CAPTURE_REQUESTED, publish
+from stakeout_shared.capture_switch import capture_enabled
+from stakeout_shared.db import STREAM_LIVE, CaptureSession, Moment, Stream, uuid7
+from stakeout_shared.platforms import (
+    ResolvedStream,
+    StreamNotLiveError,
+    UnsupportedUrlError,
+    deep_link,
+    parse_url,
+)
+from stakeout_shared.settings import Settings
+
+Resolve = Callable[[str], Awaitable[ResolvedStream]]
+CaptureState = Literal["capturing", "stalled", "none"]
+
+STALLED_AFTER = timedelta(seconds=30)
+
+router = APIRouter(prefix="/v1/streams")
+log = structlog.get_logger("stakeout.api.streams")
+
+
+class StreamRequest(BaseModel):
+    url: str
+
+
+class Capture(BaseModel):
+    state: CaptureState
+    capture_id: str | None
+    last_heartbeat_at: datetime | None
+
+
+class StreamOut(BaseModel):
+    id: uuid.UUID
+    stream_id: str
+    platform: str
+    url: str
+    title: str | None
+    status: str
+    broadcast_started_at: datetime | None
+    origin_stream_id: str | None
+    start_offset: float | None
+    created_at: datetime
+    updated_at: datetime
+    capture: Capture
+
+
+def capture_state(
+    session: CaptureSession | None, now: datetime
+) -> tuple[CaptureState, str | None, datetime | None]:
+    if session is None:
+        return "none", None, None
+    last_sign_of_life = session.last_heartbeat_at or session.started_at
+    state: CaptureState = "stalled" if now - last_sign_of_life > STALLED_AFTER else "capturing"
+    return state, session.id, session.last_heartbeat_at
+
+
+async def _stream_out(db: AsyncSession, stream: Stream) -> StreamOut:
+    session = await db.scalar(
+        select(CaptureSession).where(
+            CaptureSession.stream_id == stream.id, CaptureSession.ended_at.is_(None)
+        )
+    )
+    state, capture_id, heartbeat = capture_state(session, datetime.now(UTC))
+    return StreamOut(
+        id=stream.id,
+        stream_id=stream.stream_id,
+        platform=stream.platform,
+        url=stream.url,
+        title=stream.title,
+        status=stream.status,
+        broadcast_started_at=stream.broadcast_started_at,
+        origin_stream_id=stream.origin_stream_id,
+        start_offset=stream.start_offset,
+        created_at=stream.created_at,
+        updated_at=stream.updated_at,
+        capture=Capture(state=state, capture_id=capture_id, last_heartbeat_at=heartbeat),
+    )
+
+
+def _not_live(details: dict[str, str]) -> ApiError:
+    return ApiError(409, "STREAM_NOT_LIVE", "This stream isn't live right now.", details)
+
+
+def _unsupported(url: str) -> ApiError:
+    return ApiError(
+        422,
+        "STREAM_URL_UNSUPPORTED",
+        "That link isn't a YouTube, Twitch or HLS stream Stakeout can watch.",
+        {"url": url},
+    )
+
+
+@router.post("", status_code=201)
+async def register_stream(body: StreamRequest, request: Request, response: Response) -> StreamOut:
+    resolve: Resolve = request.app.state.resolve
+    settings: Settings = request.app.state.settings
+    redis = request.app.state.redis
+    try:
+        platform = parse_url(body.url).platform
+    except UnsupportedUrlError as exc:
+        raise _unsupported(body.url) from exc
+    if not await capture_enabled(redis, settings.capture, platform):
+        raise ApiError(
+            503,
+            "CAPTURE_DISABLED",
+            "Capture is turned off for this platform right now.",
+            {"platform": platform},
+        )
+    try:
+        resolved = await resolve(body.url)
+    except UnsupportedUrlError as exc:
+        raise _unsupported(body.url) from exc
+    except StreamNotLiveError as exc:
+        log.info("streams.not_live", url=body.url, reason=str(exc))
+        raise _not_live({}) from exc
+    if not resolved.live:
+        raise _not_live({"stream_id": resolved.stream_id})
+
+    async with AsyncSession(request.app.state.engine) as db, db.begin():
+        inserted = await db.scalar(
+            insert(Stream)
+            .values(
+                stream_id=resolved.stream_id,
+                platform=resolved.platform,
+                url=resolved.url,
+                title=resolved.title,
+                broadcast_started_at=resolved.broadcast_started_at,
+                status=STREAM_LIVE,
+            )
+            .on_conflict_do_nothing(index_elements=[Stream.stream_id])
+            .returning(Stream.id)
+        )
+        stream = await db.scalar(select(Stream).where(Stream.stream_id == resolved.stream_id))
+        assert stream is not None
+        if inserted is None:
+            response.status_code = 200
+            if stream.status != STREAM_LIVE:
+                await db.execute(
+                    update(Stream)
+                    .where(Stream.id == stream.id)
+                    .values(status=STREAM_LIVE, updated_at=func.now())
+                )
+                await db.refresh(stream)
+        started_at = stream.broadcast_started_at
+        out = await _stream_out(db, stream)
+    if out.capture.state == "none":
+        request_id = str(uuid7())
+        await publish(
+            redis,
+            CAPTURE_REQUESTED,
+            "CaptureRequested",
+            request_id,
+            CaptureRequested(
+                request_id=request_id,
+                stream_id=resolved.stream_id,
+                media_url=resolved.media_url,
+                broadcast_started_at=started_at,
+            ),
+            settings.bus,
+        )
+    return out
+
+
+@router.get("/{id}")
+async def get_stream(id: uuid.UUID, request: Request) -> StreamOut:
+    async with AsyncSession(request.app.state.engine) as db:
+        stream = await db.get(Stream, id)
+        if stream is None:
+            raise ApiError(
+                404, "STREAM_NOT_FOUND", "There's no stream with that id.", {"id": str(id)}
+            )
+        return await _stream_out(db, stream)
+
+
+class Evidence(BaseModel):
+    type: str
+    capture_id: str
+    seq: int
+    stream_time: float
+    quote: str
+
+
+class MomentOut(BaseModel):
+    id: uuid.UUID
+    kind: str
+    title: str
+    detail: str
+    stream_time_start: float
+    stream_time_end: float
+    confidence: float
+    evidence: list[Evidence]
+    deep_link: str | None
+
+
+class Timeline(BaseModel):
+    items: list[MomentOut]
+    next_cursor: str | None
+
+
+def encode_cursor(stream_time_start: float, moment_id: uuid.UUID) -> str:
+    raw = json.dumps([stream_time_start, str(moment_id)]).encode()
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def decode_cursor(cursor: str) -> tuple[float, uuid.UUID]:
+    try:
+        start, moment_id = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
+        return float(start), uuid.UUID(moment_id)
+    except (ValueError, TypeError, binascii.Error) as exc:
+        raise ApiError(
+            422, "REQUEST_INVALID", "The cursor isn't valid.", {"cursor": cursor}
+        ) from exc
+
+
+@router.get("/{id}/timeline")
+async def get_timeline(
+    id: uuid.UUID,
+    request: Request,
+    cursor: str | None = None,
+    limit: int = Query(20, ge=1, le=100),
+) -> Timeline:
+    after = decode_cursor(cursor) if cursor else None
+    async with AsyncSession(request.app.state.engine) as db:
+        stream = await db.get(Stream, id)
+        if stream is None:
+            raise ApiError(
+                404, "STREAM_NOT_FOUND", "There's no stream with that id.", {"id": str(id)}
+            )
+        query = select(Moment).where(Moment.stream_id == id)
+        if after:
+            query = query.where(tuple_(Moment.stream_time_start, Moment.id) > tuple_(*after))
+        moments = list(
+            await db.scalars(query.order_by(Moment.stream_time_start, Moment.id).limit(limit + 1))
+        )
+    page = moments[:limit]
+    return Timeline(
+        items=[
+            MomentOut(
+                id=m.id,
+                kind=m.kind,
+                title=m.title,
+                detail=m.detail,
+                stream_time_start=m.stream_time_start,
+                stream_time_end=m.stream_time_end,
+                confidence=m.confidence,
+                evidence=[Evidence.model_validate(e) for e in m.evidence],
+                deep_link=deep_link(
+                    stream.stream_id,
+                    stream.origin_stream_id,
+                    stream.start_offset,
+                    m.stream_time_start,
+                    anchored=stream.broadcast_started_at is not None,
+                ),
+            )
+            for m in page
+        ],
+        next_cursor=encode_cursor(page[-1].stream_time_start, page[-1].id)
+        if len(moments) > limit
+        else None,
+    )

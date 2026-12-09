@@ -2,13 +2,17 @@ import argparse
 import asyncio
 import sys
 import tempfile
+import uuid
 from pathlib import Path
 
 from stakeout_capture.build import build_replay_set
 from stakeout_capture.ffmpeg import FfmpegMissingError, require_ffmpeg
+from stakeout_capture.live import run_worker
+from stakeout_capture.record import RecordError, record_replay_set
 from stakeout_capture.replay import (
     Pace,
     ReplayMediaError,
+    ReplayRunIdTakenError,
     check_run_id,
     new_run_id,
     play_replay,
@@ -35,10 +39,20 @@ def main(argv: list[str] | None = None) -> int:
     replay.add_argument("name")
     replay.add_argument("--pace", choices=["realtime", "fast"], default="realtime")
     replay.add_argument("--run-id", help="re-run into an existing replay stream")
+    record = sub.add_parser("record", help="export a capture session as a replay set")
+    record.add_argument("stream", type=uuid.UUID, help="the stream's id (streams.id)")
+    record.add_argument("name")
+    record.add_argument("--capture-id", help="the session to record (default: the longest)")
+    record.add_argument("--force", action="store_true", help="replace an existing set")
+    sub.add_parser("worker", help="run the live capture worker")
     args = parser.parse_args(argv)
 
+    if args.command == "worker":
+        return _worker()
     if args.command == "replay":
         return _replay(args.replays_dir / args.name, args.pace, args.run_id)
+    if args.command == "record":
+        return _record(args.stream, args.name, args.replays_dir, args.capture_id, args.force)
     try:
         require_ffmpeg()
         if args.command == "build":
@@ -60,6 +74,18 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+def _worker() -> int:
+    try:
+        settings = get_settings()
+        require_ffmpeg()
+    except (SettingsError, FfmpegMissingError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    configure_logging()
+    asyncio.run(run_worker(settings))
+    return 0
+
+
 def _replay(set_dir: Path, pace: Pace, run_id: str | None) -> int:
     try:
         settings = get_settings()
@@ -72,9 +98,31 @@ def _replay(set_dir: Path, pace: Pace, run_id: str | None) -> int:
     print(replay_stream_id(manifest.name, run_id), flush=True)
     try:
         asyncio.run(play_replay(set_dir, settings, run_id=run_id, pace=pace))
-    except ReplayMediaError as exc:
+    except (ReplayMediaError, ReplayRunIdTakenError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+    return 0
+
+
+def _record(
+    stream: uuid.UUID, name: str, replays_dir: Path, capture_id: str | None, force: bool
+) -> int:
+    try:
+        settings = get_settings()
+    except SettingsError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    configure_logging()
+    try:
+        set_dir = asyncio.run(
+            record_replay_set(
+                settings, stream, name, replays_dir, capture_id=capture_id, force=force
+            )
+        )
+    except RecordError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    print(set_dir)
     return 0
 
 

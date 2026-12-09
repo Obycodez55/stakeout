@@ -9,7 +9,7 @@ Stakeout uses AI models for trigger checks, vision, summaries, Q&A, speech-to-te
 
 ## Decision
 
-Code asks for a **role** (`verifier`, `vision`, `compiler`, `summarizer`, `qa`, `stt`, `embed`), never a specific provider. Config maps each role to a provider and model, with fallbacks. Each provider gets an adapter built on its official SDK. Model choices are made by running the replay evaluation, not by preference.
+Code asks for a **role** (`verifier`, `notes`, `fuser`, `vision`, `compiler`, `summarizer`, `qa`, `stt`, `embed`), never a specific provider. Config maps each role to a provider and model, with fallbacks. Each provider gets an adapter built on its official SDK. Model choices are made by running the replay evaluation, not by preference.
 
 ## Alternatives
 
