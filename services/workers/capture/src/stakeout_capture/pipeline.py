@@ -2,7 +2,6 @@ import asyncio
 import contextlib
 import io
 import os
-import re
 import shutil
 import signal
 import sys
@@ -16,6 +15,7 @@ from typing import NamedTuple
 import structlog
 
 from stakeout_capture.build import (
+    FRAME_TIME,
     JPEG_QSCALE,
     MAX_FRAME_SIDE,
     MIN_FRAME_GAP,
@@ -35,7 +35,6 @@ KEYFRAMES_DIR = "keyframes"
 SCENES_FILE = "scenes.txt"
 SCENE_WAIT_SECONDS = 5.0
 TIME_MATCH_MS = 2
-FRAME_TIME = re.compile(r"pts_time:([0-9.]+)")
 RELAY_READ_BYTES = 1 << 16
 
 _SECONDS = FRAME_INTERVAL_MS // 1000

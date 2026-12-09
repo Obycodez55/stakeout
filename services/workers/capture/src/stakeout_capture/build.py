@@ -31,6 +31,7 @@ JPEG_QSCALE = "5"
 
 _QUIET = ["ffmpeg", "-y", "-v", "error"]
 SCENE_TIME = re.compile(r"lavfi\.scd\.time=([0-9.]+)")
+FRAME_TIME = re.compile(r"pts_time:([0-9.]+)")
 
 
 def decode_pcm(src: Path, dest: Path) -> int:
@@ -69,11 +70,13 @@ def write_chunks(pcm: Path, media_dir: Path, audio: AudioInfo) -> dict[str, str]
     return hashes
 
 
-def detect_scene_times_ms(src: Path) -> list[int]:
+def detect_scenes(src: Path) -> tuple[list[int], int]:
     # scdet's threshold is a 0-100 percentage; ours is a fraction
     graph = f"scale=320:-2,scdet=threshold={SCENE_THRESHOLD * 100:g},metadata=mode=print:file=-"
     out = run(["ffmpeg", "-v", "error", "-i", str(src), "-an", "-vf", graph, "-f", "null", "-"])
-    return [round(float(m) * 1000) for m in SCENE_TIME.findall(out.stdout)]
+    scenes = [round(float(m) * 1000) for m in SCENE_TIME.findall(out.stdout)]
+    frames = [round(float(m) * 1000) for m in FRAME_TIME.findall(out.stdout)]
+    return scenes, max(frames, default=-1) + 1
 
 
 def extract_frame(src: Path, time_ms: int, dest: Path) -> None:
@@ -119,9 +122,10 @@ def build_replay_set(
         hashes = write_chunks(pcm, media_dir, audio)
 
     duration = total_samples / SAMPLE_RATE
+    scenes, video_end_ms = detect_scenes(src)
     picks = select_frames(
-        round(duration * 1000),
-        detect_scene_times_ms(src),
+        min(round(duration * 1000), video_end_ms),
+        scenes,
         interval_ms=round(SCHEDULED_INTERVAL * 1000),
         min_gap_ms=round(MIN_FRAME_GAP * 1000),
     )
