@@ -158,6 +158,7 @@ async def register_stream(body: StreamRequest, request: Request, response: Respo
                     .values(status=STREAM_LIVE, updated_at=func.now())
                 )
                 await db.refresh(stream)
+        started_at = stream.broadcast_started_at
         out = await _stream_out(db, stream)
     if out.capture.state == "none":
         request_id = str(uuid7())
@@ -170,7 +171,7 @@ async def register_stream(body: StreamRequest, request: Request, response: Respo
                 request_id=request_id,
                 stream_id=resolved.stream_id,
                 media_url=resolved.media_url,
-                broadcast_started_at=resolved.broadcast_started_at,
+                broadcast_started_at=started_at,
             ),
             settings.bus,
         )
@@ -265,6 +266,7 @@ async def get_timeline(
                     stream.origin_stream_id,
                     stream.start_offset,
                     m.stream_time_start,
+                    anchored=stream.broadcast_started_at is not None,
                 ),
             )
             for m in page

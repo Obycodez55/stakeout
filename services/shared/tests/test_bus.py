@@ -18,6 +18,7 @@ from stakeout_shared.bus import (
     dlq_stream,
     log_unknown_value,
     publish,
+    read_history,
     stop_on_signals,
 )
 from stakeout_shared.redis import create_redis
@@ -509,9 +510,70 @@ async def test_a_stop_mid_batch_leaves_unfinished_messages_for_the_next_consumer
         )
 
 
+async def test_a_failed_keyed_message_is_retried_before_the_keys_later_messages(
+    redis: Any,
+) -> None:
+    seen: list[tuple[str, int]] = []
+    failed = False
+
+    async def flaky(msg: Ping) -> None:
+        nonlocal failed
+        if msg.stream_id == "a" and msg.n == 1 and not failed:
+            failed = True
+            raise RuntimeError("boom")
+        seen.append((msg.stream_id, msg.n))
+
+    await _publish_pings(redis, ["a", "b"], 4)
+    async with running(redis, flaky, max_in_flight=2):
+        await wait_for(lambda: _count_seen(seen, 8))
+        await wait_for(lambda: _pending_is(redis, 0))
+    assert [n for k, n in seen if k == "a"] == [0, 1, 2, 3]
+    assert [n for k, n in seen if k == "b"] == [0, 1, 2, 3]
+    assert await redis.xlen(dlq_stream(STAGE)) == 0
+
+
+async def test_a_keyed_message_that_keeps_failing_is_dead_lettered_with_its_delivery_count(
+    redis: Any,
+) -> None:
+    calls: list[int] = []
+    delivered: list[int] = []
+
+    async def broken(msg: Ping) -> None:
+        calls.append(msg.n)
+        if msg.n == 0:
+            [(first_id, _)] = await redis.xrange(STREAM, count=1)
+            [entry] = await redis.xpending_range(STREAM, GROUP, first_id, first_id, 1)
+            delivered.append(entry["times_delivered"])
+            raise RuntimeError("boom")
+
+    await _publish_pings(redis, ["a"], 2)
+    async with running(redis, broken, max_in_flight=2):
+        await wait_for(lambda: _dlq_len(redis, 1))
+        await wait_for(lambda: _pending_is(redis, 0))
+    assert calls == [0] * FAST.max_deliveries + [1]
+    assert delivered == [1, 2, 3]
+    [(_, dead)] = await redis.xrange(dlq_stream(STAGE))
+    assert dead[b"deliveries"] == str(FAST.max_deliveries).encode()
+
+
+async def _count_seen(seen: list[tuple[str, int]], n: int) -> bool:
+    return len(seen) >= n
+
+
 async def _count_done(tracker: Tracker, n: int) -> bool:
     return len(tracker.done) >= n
 
 
 async def _pending_is(redis: Any, n: int) -> bool:
     return await pending(redis) == n
+
+
+async def test_history_returns_parsed_messages_across_pages_and_skips_unparseable_ones(
+    redis: Any,
+) -> None:
+    for n in range(1002):
+        await publish(redis, STREAM, "Ping", f"m{n}", {"stream_id": "s", "n": n}, FAST)
+    await redis.xadd(STREAM, {"type": "Ping", "id": "bad", "data": "{not json"})
+    await publish(redis, STREAM, "Ping", "last", {"stream_id": "s", "n": 1002}, FAST)
+    history = await read_history(redis, STREAM, Ping)
+    assert [m.n for m in history] == list(range(1003))

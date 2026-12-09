@@ -26,6 +26,7 @@ BATCH_SIZE = 10
 MAX_BLOCK_MS = 1000
 MAX_ERROR_LENGTH = 1000
 HELD_PER_SLOT = 4
+HISTORY_PAGE = 1000
 
 log = structlog.get_logger("stakeout.bus")
 
@@ -71,6 +72,21 @@ async def publish(
     entry_id = _text(await redis.xadd(stream, fields, minid=min_ms, approximate=True))
     log.info("bus.published", stream=stream, type=type, msg_id=id, entry_id=entry_id)
     return entry_id
+
+
+async def read_history[M: BaseModel](redis: Redis, stream: str, model: type[M]) -> list[M]:
+    messages: list[M] = []
+    start = "-"
+    while True:
+        page: Any = await redis.xrange(stream, min=start, count=HISTORY_PAGE)
+        for entry_id, fields in page:
+            try:
+                messages.append(model.model_validate_json(_field(fields, "data") or ""))
+            except ValidationError:
+                log.warning("bus.history_skipped", stream=stream, entry_id=_text(entry_id))
+        if len(page) < HISTORY_PAGE:
+            return messages
+        start = f"({_text(page[-1][0])}"
 
 
 def _text(value: Any) -> str:
@@ -281,14 +297,18 @@ class _Consumer[M: BaseModel]:
     async def _run_entry(self, key: str, entry: _Entry[M]) -> None:
         entry_id, fields, deliveries, payload = entry
         try:
-            with structlog.contextvars.bound_contextvars(
-                stage=self.stage,
-                stream=self.stream,
-                msg_id=_field(fields, "id") or entry_id,
-                deliveries=deliveries,
-                stream_id=getattr(payload, "stream_id", None),
-            ):
-                await self._handle(entry_id, fields, deliveries, payload)
+            while True:
+                with structlog.contextvars.bound_contextvars(
+                    stage=self.stage,
+                    stream=self.stream,
+                    msg_id=_field(fields, "id") or entry_id,
+                    deliveries=deliveries,
+                    stream_id=getattr(payload, "stream_id", None),
+                ):
+                    retry = await self._handle(entry_id, fields, deliveries, payload)
+                if not retry or not await self._wait_to_retry(entry_id):
+                    break
+                deliveries += 1
         except Exception:
             log.exception("bus.handler_task_failed", entry_id=entry_id)
         finally:
@@ -298,28 +318,39 @@ class _Consumer[M: BaseModel]:
             if not self.stop.is_set():
                 self._dispatch()
 
+    async def _wait_to_retry(self, entry_id: str) -> bool:
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(asyncio.shield(self.stop_wait), self.claim_idle_ms / 1000)
+        if self.stop.is_set():
+            return False
+        # A plain claim, unlike the JUSTID refresh, counts a delivery, so max_deliveries still
+        # dead-letters a message that keeps failing in place.
+        await self.redis.xclaim(self.stream, self.group, self.consumer, 0, [entry_id])
+        return True
+
     async def _handle(
         self, entry_id: str, fields: Mapping[Any, Any], deliveries: int, payload: M
-    ) -> None:
+    ) -> bool:
         started = time.monotonic()
         try:
             await self._run_handler(payload)
         except _Released:
             log.warning("bus.released", entry_id=entry_id)
-            return
+            return False
         except Exception as exc:
             error = f"{type(exc).__name__}: {exc}"
             if deliveries >= self.bus.max_deliveries:
                 await self._dead_letter(entry_id, fields, deliveries, error)
-            else:
-                log.warning("bus.retry", entry_id=entry_id, error=error[:MAX_ERROR_LENGTH])
-            return
+                return False
+            log.warning("bus.retry", entry_id=entry_id, error=error[:MAX_ERROR_LENGTH])
+            return self.key is not None
         await self.redis.xack(self.stream, self.group, entry_id)
         log.info(
             "bus.handled",
             entry_id=entry_id,
             duration_ms=round((time.monotonic() - started) * 1000, 1),
         )
+        return False
 
     async def _run_handler(self, payload: M) -> None:
         task = asyncio.ensure_future(self.handler(payload))

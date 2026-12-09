@@ -168,10 +168,9 @@ def test_an_unknown_kind_is_kept_and_logged() -> None:
         [moment], _ = validate(create(kind="plot-twist"))
     assert moment.kind == "plot-twist"
     assert {
-        "event": "bus.unknown_value",
+        "event": "fuser.unknown_kind",
         "log_level": "info",
-        "field": "kind",
-        "value": "plot-twist",
+        "kind": "plot-twist",
     } in logs
 
 
@@ -179,10 +178,9 @@ def test_an_unknown_action_is_dropped_and_logged() -> None:
     with structlog.testing.capture_logs() as logs:
         assert validate(Action(action="delete", moment_id=str(RECENT.id))) == ([], [])
     assert {
-        "event": "bus.unknown_value",
+        "event": "fuser.unknown_action",
         "log_level": "info",
-        "field": "action",
-        "value": "delete",
+        "action": "delete",
     } in logs
 
 

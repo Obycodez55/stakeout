@@ -157,7 +157,7 @@ class TranscriptChunk(Base):
 
 class Summary(Base):
     __tablename__ = "summaries"
-    __table_args__ = (UniqueConstraint("stream_id", "level", "range_start"),)
+    __table_args__ = (UniqueConstraint("stream_id", "capture_id", "level", "range_start"),)
 
     id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True, default=uuid7)
     stream_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("streams.id"))

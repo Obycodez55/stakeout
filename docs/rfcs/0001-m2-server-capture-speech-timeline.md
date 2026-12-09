@@ -28,7 +28,7 @@ Every stream, replays included, has a `streams` row. Every table about a stream 
 | `id` | UUIDv7 primary key; the identifier in every API path |
 | `stream_id` | canonical id (`yt:<videoId>`, `twitch:<channel>/<broadcastId>`, `hls:<hash>`, `replay:<set>:<run>`), unique |
 | `platform`, `url`, `title` | from the resolver |
-| `broadcast_started_at` | from platform metadata; null when unknown |
+| `broadcast_started_at` | from platform metadata; null when unknown or older than 12 h (24/7 streams); set at registration and never replaced by a later resolve |
 | `origin_stream_id`, `start_offset` | replays recorded from a live stream (§4) |
 | `status` | `live`, `ended`, `error`, `capture_disabled` (an open set in code) |
 | `created_at`, `updated_at` | |
@@ -97,7 +97,7 @@ One capture worker process runs one asyncio task per active stream. Each task ow
 
 ### `stream_time` when joining mid-broadcast
 
-`stream_time_offset` = wall clock when the first audio sample is read − `broadcast_started_at`, worked out once per session. It ignores the delay behind the live edge (typically 5–20 s), so a deep link may land a few seconds early; the e2e run measures it on one real link. Raw HLS with no known start, and replays, use offset 0.
+`stream_time_offset` = wall clock when the first audio sample is read − `broadcast_started_at`, worked out once per session. It ignores the delay behind the live edge (typically 5–20 s), so a deep link may land a few seconds early; the e2e run measures it on one real link. A start older than 12 h is treated as unknown, which keeps 24/7 streams from getting a `stream_time` of years. The bound applies only when the stream is registered: once a stream has a start on record, later resolves (a resume, a restart, a repeated `POST`) never replace it, and the capture worker uses the stored value, so a real 13 h broadcast that restarts keeps a continuous `stream_time`. When the start is unknown (24/7 streams, raw HLS), the offset is the first sample's wall clock minus the `started_at` of the stream's earliest server capture session, so `stream_time` keeps increasing across restarts and sessions of one stream never overlap. Replays use offset 0.
 
 *Alternatives:* HLS `EXT-X-PROGRAM-DATE-TIME` tags (more accurate, but hard to surface from the media pipe and not always present; the upgrade if the measured error matters); offset 0 for everything (deep links wrong for every stream joined late).
 
@@ -108,7 +108,7 @@ The bus can't bring back a capture that died after its request was acked, so the
 - **Pipeline dies:** end the session (`pipeline_error`) and start a new one after a backoff of 2 s, 5 s, 15 s, 30 s. After 5 sessions die within 10 minutes, mark the stream `error`. If the platform reports the broadcast ended, mark it `ended`.
 - **Worker starts:** sessions with no `ended_at` and a heartbeat older than 30 s are ended (`worker_lost`), and new sessions start for streams still `live`.
 
-Every restart is a new session: fresh `capture_id`, `seq` from 0, offset worked out again. The uncaptured stretch is simply missing from `stream_time`; gap marking comes with failover in M6.
+Every restart is a new session: fresh `capture_id`, `seq` from 0, offset worked out again from the same anchor, so sessions of one stream never overlap in `stream_time`. The uncaptured stretch is simply missing from `stream_time`; gap marking comes with failover in M6.
 
 *Alternatives:* keep the session and continue `seq` (breaks `stream_time = offset + seq × 5.0` across the gap); no recovery (every deploy kills every capture).
 
@@ -247,10 +247,10 @@ Prompts are files next to the code that uses them, with a `version` in front mat
 Minutes are `stream_time` buckets `[60k, 60k+60)` within one capture session. An understanding worker (`stakeout_understanding`) consumes `stakeout.perception.transcript` and `stakeout.capture.ended`.
 
 - **Closing a minute:** STT is sequential and in order, so the first chunk of minute k+1 means minute k is complete. The handler reads minute k's chunks from `transcript_chunks`; if no `summaries` row exists for it, it calls the `notes` role and inserts. The check comes before the model call, so a redelivery costs nothing.
-- **The last minute** is flushed on `CaptureEnded`. If the transcript for `last_seq` doesn't exist yet, the handler raises a not-ready error and the bus redelivers it 30 s later (up to 5 tries, then dead-lettered and logged).
+- **The last minute** is flushed on `CaptureEnded`, and also when the chunk whose `seq` equals an ended session's `last_seq` arrives (read from `capture_sessions`), so arrival order doesn't matter; the fuser flushes its partial last window the same way. If the transcript for `last_seq` doesn't exist yet, the handler raises a not-ready error and the bus redelivers it 30 s later (up to 5 tries, then dead-lettered and logged).
 - **Silent minutes** (every chunk `has_speech = false`) get no model call and are stored with `text = ""`, `has_speech = false`.
 
-`summaries`: `id`, `stream_id` (foreign key), `capture_id`, `level` (`minute`; segment and stream levels arrive in M7), `range_start`, `range_end`, `text`, `has_speech`, `model_call_id`, `created_at`; unique on (`stream_id`, `level`, `range_start`).
+`summaries`: `id`, `stream_id` (foreign key), `capture_id`, `level` (`minute`; segment and stream levels arrive in M7), `range_start`, `range_end`, `text`, `has_speech`, `model_call_id`, `created_at`; unique on (`stream_id`, `capture_id`, `level`, `range_start`), so a restart mid-minute writes its own note.
 
 *Alternative:* flush on a wall-clock timeout (no new contract, but a timer per stream that doesn't survive restarts, wrong for fast replays, and the end-of-stream signal M4 needs would still be missing).
 
@@ -300,7 +300,7 @@ No `hype` column: once the hype meter exists, a moment's hype is worked out from
 
 `GET /v1/streams/{id}/timeline?cursor&limit`: ascending by (`stream_time_start`, `id`), opaque cursor, `limit` 1–100 (default 20), `{items, next_cursor}`, `404 STREAM_NOT_FOUND`. Items: `id`, `kind`, `title`, `detail`, `stream_time_start`, `stream_time_end`, `confidence`, `evidence[]`, `deep_link`.
 
-`deep_link` is a pure function in `stakeout_shared`: YouTube `https://www.youtube.com/watch?v=X&t=Ns`; replays use `origin_stream_id` + `start_offset`, or `null` for synthetic and file sets; Twitch and raw HLS are `null` in M2.
+`deep_link` is a pure function in `stakeout_shared`: YouTube `https://www.youtube.com/watch?v=X&t=Ns`; replays use `origin_stream_id` + `start_offset`, or `null` for synthetic and file sets; Twitch and raw HLS are `null` in M2. A stream with no known broadcast start gets the link without `t=`, and a replay whose `start_offset` is null (recorded from such a stream) does too.
 
 *Alternative:* newest first (suits a live view, but M5 uses SSE for that and a catch-up reads oldest to newest).
 

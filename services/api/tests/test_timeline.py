@@ -1,5 +1,6 @@
 import uuid
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -77,7 +78,9 @@ async def add_moment(
 async def test_the_timeline_lists_moments_with_evidence_and_a_deep_link(
     client: AsyncClient, database: AsyncEngine
 ) -> None:
-    pk, run = await add_stream(database, "yt:4t4AQ15yj1M")
+    pk, run = await add_stream(
+        database, "yt:4t4AQ15yj1M", broadcast_started_at=datetime(2026, 12, 8, tzinfo=UTC)
+    )
     evidence = [
         {
             "type": "transcript",
@@ -176,6 +179,22 @@ async def test_replay_moments_link_to_their_origin_with_the_start_offset(
 
     assert item["deep_link"] == "https://www.youtube.com/watch?v=4t4AQ15yj1M&t=630s"
     assert plain["deep_link"] is None
+
+
+async def test_moments_of_streams_without_a_known_start_link_without_a_timestamp(
+    client: AsyncClient, database: AsyncEngine
+) -> None:
+    live, live_run = await add_stream(database, "yt:4t4AQ15yj1M")
+    replay, replay_run = await add_stream(
+        database, "replay:clip:run1", origin_stream_id="yt:4t4AQ15yj1M", start_offset=None
+    )
+    await add_moment(database, live, live_run, 30.0, "x")
+    await add_moment(database, replay, replay_run, 30.0, "x")
+
+    [a] = (await client.get(f"/v1/streams/{live}/timeline")).json()["items"]
+    [b] = (await client.get(f"/v1/streams/{replay}/timeline")).json()["items"]
+
+    assert a["deep_link"] == b["deep_link"] == "https://www.youtube.com/watch?v=4t4AQ15yj1M"
 
 
 @pytest.mark.parametrize("limit", ["0", "101", "abc"])

@@ -3,6 +3,7 @@ import json
 import os
 import uuid
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -42,7 +43,12 @@ async def add_stream(engine: AsyncEngine) -> uuid.UUID:
     async with engine.begin() as conn:
         await conn.execute(
             insert(Stream).values(
-                id=pk, stream_id=STREAM_ID, platform="youtube", url=URL, status="live"
+                id=pk,
+                stream_id=STREAM_ID,
+                platform="youtube",
+                url=URL,
+                status="live",
+                broadcast_started_at=datetime(2026, 12, 1, tzinfo=UTC),
             )
         )
     return pk

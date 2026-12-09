@@ -345,6 +345,20 @@ async def test_a_dead_pipeline_restarts_as_a_new_session(
     assert [(e.capture_id, e.reason) for _, e in await ended(redis)] == [
         (first.id, "pipeline_error")
     ]
+    assert 0 <= first.stream_time_offset < second.stream_time_offset < 30
+
+
+async def test_the_stored_broadcast_start_wins_over_the_one_in_the_request(
+    make_worker: MakeWorker, database: AsyncEngine, redis: Any
+) -> None:
+    await add_stream(database, broadcast_started_at=BROADCAST_START)
+    worker = await make_worker()
+
+    await worker.handle_request(request(broadcast_started_at=None))
+    await eventually(lambda: _count(redis, 1))
+
+    [session] = await sessions(database)
+    assert 3590 < session.stream_time_offset < 3700
 
 
 async def test_a_source_that_sends_nothing_ends_the_session_with_a_reason(
@@ -529,16 +543,19 @@ async def test_a_local_hls_stream_is_captured_until_it_ends(
 
     [session] = await sessions(database)
     assert session.ended_reason == "stream_ended"
-    assert session.stream_time_offset == 0.0
+    offset = session.stream_time_offset
+    assert 0 <= offset < 30
     assert await stream_status(database, pk) == "ended"
     published = [seg for _, seg in await segments(redis)]
     assert len(published) >= 3
     assert [seg.seq for seg in published] == list(range(len(published)))
-    assert [seg.stream_time for seg in published] == [n * 5.0 for n in range(len(published))]
+    assert [seg.stream_time for seg in published] == [
+        offset + n * 5.0 for n in range(len(published))
+    ]
     assert all(seg.audio.duration == 5.0 for seg in published[:-1])
     assert published[0].frames is not None
     assert len(published[0].frames) == 1
-    assert published[0].frames[0].stream_time < 1.0
+    assert offset <= published[0].frames[0].stream_time < offset + 1.0
     async with create_s3_client(settings.storage) as s3:
         listed = await s3.list_objects_v2(Bucket=settings.storage.bucket)
     keys = {obj["Key"] for obj in listed["Contents"]}

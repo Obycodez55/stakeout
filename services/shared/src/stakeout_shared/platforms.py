@@ -5,7 +5,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import SplitResult, parse_qs, urlsplit, urlunsplit
 
@@ -16,6 +16,7 @@ _TWITCH_HOSTS = {"twitch.tv", "www.twitch.tv", "m.twitch.tv"}
 _VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
 _CHANNEL_LIVE = re.compile(r"/(@[\w.-]+|channel/UC[\w-]{22})/live/?")
 _TWITCH_CHANNEL = re.compile(r"/(\w{1,25})/?")
+MAX_BROADCAST_AGE = timedelta(hours=12)
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 
 
@@ -71,14 +72,19 @@ def deep_link(
     origin_stream_id: str | None,
     start_offset: float | None,
     stream_time: float,
+    *,
+    anchored: bool = True,
 ) -> str | None:
     if stream_id.startswith("replay:"):
         if origin_stream_id is None:
             return None
-        stream_id, stream_time = origin_stream_id, stream_time + (start_offset or 0.0)
+        stream_id = origin_stream_id
+        anchored = start_offset is not None
+        stream_time += start_offset or 0.0
     if not stream_id.startswith("yt:"):
         return None
-    return f"{youtube_watch_url(stream_id.removeprefix('yt:'))}&t={int(stream_time)}s"
+    link = youtube_watch_url(stream_id.removeprefix("yt:"))
+    return f"{link}&t={int(stream_time)}s" if anchored else link
 
 
 def _youtube(parts: SplitResult) -> ParsedUrl | None:
@@ -137,8 +143,15 @@ def ytdlp_info(url: str) -> dict[str, Any]:
     return info
 
 
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
 def _timestamp(value: object) -> datetime | None:
-    return datetime.fromtimestamp(value, UTC) if isinstance(value, int | float) else None
+    if not isinstance(value, int | float):
+        return None
+    started = datetime.fromtimestamp(value, UTC)
+    return started if _now() - started <= MAX_BROADCAST_AGE else None
 
 
 async def resolve_youtube(parsed: ParsedUrl, fetch: Fetch) -> ResolvedStream:

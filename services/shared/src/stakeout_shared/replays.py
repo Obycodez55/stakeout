@@ -42,7 +42,7 @@ class FrameEntry(BaseModel):
 
 class Provenance(BaseModel):
     origin: str
-    start_offset: float = 0.0
+    start_offset: float | None = 0.0
     end_offset: float
     origin_stream_id: str | None = None
     ffmpeg_version: str

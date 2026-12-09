@@ -1,6 +1,5 @@
 import asyncio
 import io
-import json
 import shutil
 import tempfile
 import uuid
@@ -8,16 +7,13 @@ import wave
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 from botocore.exceptions import ClientError
-from pydantic import ValidationError
-from redis.asyncio import Redis
 from sqlalchemy import select
 
 from stakeout_capture.pipeline import CHUNK_SECONDS, FRAME_INTERVAL_MS
 from stakeout_contracts import MediaSegment
-from stakeout_shared.bus import CAPTURE_SEGMENT
+from stakeout_shared.bus import CAPTURE_SEGMENT, read_history
 from stakeout_shared.db import CaptureSession, Stream, create_engine
 from stakeout_shared.redis import create_redis
 from stakeout_shared.replays import (
@@ -32,11 +28,9 @@ from stakeout_shared.replays import (
     sha256_file,
     write_manifest,
 )
-from stakeout_shared.segments import segment_message_id
 from stakeout_shared.settings import Settings
 from stakeout_shared.storage import NOT_FOUND_CODES, S3Client, create_s3_client
 
-XRANGE_PAGE = 1000
 DOWNLOAD_CONCURRENCY = 16
 STREAM_TIME_TOLERANCE = 0.001
 
@@ -70,28 +64,11 @@ def choose_session(sessions: Sequence[SessionInfo], capture_id: str | None) -> S
     return max(sessions, key=lambda s: -1 if s.last_seq is None else s.last_seq)
 
 
-def _text(value: Any) -> str:
-    return value.decode() if isinstance(value, bytes) else str(value)
-
-
-def _field(fields: Mapping[Any, Any], name: str) -> str | None:
-    value = fields.get(name.encode(), fields.get(name))
-    return None if value is None else _text(value)
-
-
 def session_segments(
-    entries: Iterable[Mapping[Any, Any]], stream_id: str, capture_id: str
+    segments: Iterable[MediaSegment], stream_id: str, capture_id: str
 ) -> list[MediaSegment]:
-    prefix = segment_message_id(stream_id, capture_id, 0)[:-1]
     by_seq: dict[int, MediaSegment] = {}
-    for fields in entries:
-        msg_id = _field(fields, "id")
-        if msg_id is None or not msg_id.startswith(prefix):
-            continue
-        try:
-            segment = MediaSegment.model_validate(json.loads(_field(fields, "data") or "{}"))
-        except (ValidationError, ValueError):
-            continue
+    for segment in segments:
         if segment.stream_id == stream_id and segment.capture_id == capture_id:
             by_seq.setdefault(segment.seq, segment)
     return [by_seq[seq] for seq in sorted(by_seq)]
@@ -166,13 +143,19 @@ def relative_frames(segments: Sequence[MediaSegment]) -> list[tuple[int, str, st
 
 
 def provenance(
-    url: str, origin_stream_id: str, start_offset: float, duration: float, session: SessionInfo
+    url: str,
+    origin_stream_id: str,
+    first_stream_time: float,
+    duration: float,
+    session: SessionInfo,
+    *,
+    anchored: bool = True,
 ) -> Provenance:
     versions = session.tool_versions or {}
     return Provenance(
         origin=url,
-        start_offset=start_offset,
-        end_offset=start_offset + duration,
+        start_offset=first_stream_time if anchored else None,
+        end_offset=first_stream_time + duration,
         origin_stream_id=origin_stream_id,
         ffmpeg_version=versions.get("ffmpeg", "unknown"),
         yt_dlp_version=versions.get("yt-dlp"),
@@ -189,11 +172,13 @@ def split_s3_uri(uri: str) -> tuple[str, str]:
 
 async def _sessions(
     settings: Settings, stream_pk: uuid.UUID
-) -> tuple[tuple[str, str], list[SessionInfo]]:
+) -> tuple[tuple[str, str, bool], list[SessionInfo]]:
     engine = create_engine(settings.database)
     try:
         async with engine.connect() as conn:
-            query = select(Stream.stream_id, Stream.url).where(Stream.id == stream_pk)
+            query = select(
+                Stream.stream_id, Stream.url, Stream.broadcast_started_at.is_not(None)
+            ).where(Stream.id == stream_pk)
             stream = (await conn.execute(query)).first()
             if stream is None:
                 raise RecordError(f"no stream with id {stream_pk}")
@@ -213,18 +198,7 @@ async def _sessions(
             ]
     finally:
         await engine.dispose()
-    return (stream.stream_id, stream.url), sessions
-
-
-async def _bus_entries(redis: Redis) -> list[Mapping[Any, Any]]:
-    entries: list[Mapping[Any, Any]] = []
-    start = "-"
-    while True:
-        page: Any = await redis.xrange(CAPTURE_SEGMENT, min=start, count=XRANGE_PAGE)
-        entries.extend(fields for _, fields in page)
-        if len(page) < XRANGE_PAGE:
-            return entries
-        start = f"({_text(page[-1][0])}"
+    return (stream.stream_id, stream.url, stream[2]), sessions
 
 
 def _write(dest: Path, data: bytes) -> None:
@@ -302,11 +276,13 @@ async def record_replay_set(
         raise RecordError(
             f"replay set {name!r} already exists at {set_dir}; pass --force to replace it"
         )
-    (stream_id, url), sessions = await _sessions(settings, stream_pk)
+    (stream_id, url, anchored), sessions = await _sessions(settings, stream_pk)
     session = choose_session(sessions, capture_id)
     redis = create_redis(settings.redis)
     try:
-        segments = session_segments(await _bus_entries(redis), stream_id, session.id)
+        segments = session_segments(
+            await read_history(redis, CAPTURE_SEGMENT, MediaSegment), stream_id, session.id
+        )
     finally:
         await redis.aclose()
     check_segments(segments, session)
@@ -324,7 +300,9 @@ async def record_replay_set(
             )
         audio = audio_info(chunks)
         duration = audio.total_samples / audio.sample_rate
-        origin = provenance(url, stream_id, segments[0].stream_time, duration, session)
+        origin = provenance(
+            url, stream_id, segments[0].stream_time, duration, session, anchored=anchored
+        )
         await asyncio.to_thread(_finish_set, staging, set_dir, name, audio, frames, origin)
     finally:
         await asyncio.to_thread(shutil.rmtree, staging, True)

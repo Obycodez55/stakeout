@@ -14,23 +14,19 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from stakeout_contracts import CaptureEnded, TranscriptChunk
-from stakeout_shared.bus import (
-    CAPTURE_ENDED,
-    PERCEPTION_TRANSCRIPT,
-    consume,
-    log_unknown_value,
-)
 from stakeout_shared.db import SUMMARY_MINUTE, FuserRun, Moment, Stream, Summary
 from stakeout_shared.db import TranscriptChunk as TranscriptRow
 from stakeout_shared.models import Models
 from stakeout_shared.settings import Settings
-from stakeout_understanding.notes import (
-    MAX_IN_FLIGHT,
+from stakeout_understanding.common import (
     STAGE,
-    NotReadyError,
     StreamNotRegisteredError,
     clock,
+    consume_chunks_and_endings,
+    ended_last_seq,
     load_prompt,
+    require_seqs,
+    transcript_lines,
 )
 
 FUSER_ROLE = "fuser"
@@ -103,12 +99,6 @@ def window_bounds(last_seq: int) -> tuple[int, int]:
     return last_seq - last_seq % WINDOW_SEQS, last_seq
 
 
-def lines(chunks: Sequence[TranscriptRow]) -> str:
-    return "\n".join(
-        f"[seq {c.seq} {clock(c.stream_time_start)}] {c.text}" for c in chunks if c.has_speech
-    )
-
-
 def _words(text: str) -> str:
     return " ".join(re.sub(r"[^\w\s]", "", text.casefold()).split())
 
@@ -138,12 +128,14 @@ def build_prompt(
         if note and note.has_speech
         else "none yet"
     )
+    earlier = transcript_lines(lookback, with_seq=True)
+    new = transcript_lines(window, with_seq=True)
     return (
         f"Stream: {stream.title or 'untitled'} ({stream.url})\n\n"
         "Moments from the last few minutes:\n" + ("\n".join(recent) or "none yet") + "\n\n"
         f"Latest minute note: {note_text}\n\n"
-        f'<transcript untrusted="true" part="earlier">\n{lines(lookback)}\n</transcript>\n\n'
-        f'<transcript untrusted="true" part="new">\n{lines(window)}\n</transcript>'
+        f'<transcript untrusted="true" part="earlier">\n{earlier}\n</transcript>\n\n'
+        f'<transcript untrusted="true" part="new">\n{new}\n</transcript>'
     )
 
 
@@ -195,7 +187,7 @@ def validate_actions(
             else:
                 reason = extended
         else:
-            log_unknown_value("action", action.action)
+            log.info("fuser.unknown_action", action=action.action)
             reason = "unknown action"
         if reason:
             log.info("fuser.action_dropped", action=action.action, reason=reason)
@@ -214,7 +206,7 @@ def _create(
     if not evidence:
         return "no evidence quote matches the transcript"
     if action.kind not in KNOWN_KINDS:
-        log_unknown_value("kind", action.kind)
+        log.info("fuser.unknown_kind", kind=action.kind)
     return NewMoment(
         start=chunks[start].stream_time_start,
         end=chunks[end].stream_time_end,
@@ -265,9 +257,9 @@ class Fuser:
         self.models = models
 
     async def on_chunk(self, chunk: TranscriptChunk) -> None:
-        if chunk.seq % WINDOW_SEQS != WINDOW_SEQS - 1:
-            return
-        await self._window(chunk.stream_id, chunk.capture_id, chunk.seq)
+        closes_window = chunk.seq % WINDOW_SEQS == WINDOW_SEQS - 1
+        if closes_window or await ended_last_seq(self.engine, chunk.capture_id) == chunk.seq:
+            await self._window(chunk.stream_id, chunk.capture_id, chunk.seq)
 
     async def on_capture_ended(self, ended: CaptureEnded) -> None:
         if ended.last_seq is None or ended.last_seq % WINDOW_SEQS == WINDOW_SEQS - 1:
@@ -300,9 +292,12 @@ class Fuser:
                     )
                 )
                 chunks = {c.seq: c for c in rows}
-                missing = [s for s in range(first_seq, last_seq + 1) if s not in chunks]
-                if missing:
-                    raise NotReadyError(f"window is missing seqs {missing}")
+                require_seqs(
+                    [chunks[s] for s in sorted(chunks) if s >= first_seq],
+                    first_seq,
+                    last_seq,
+                    "window",
+                )
                 window = [chunks[s] for s in range(first_seq, last_seq + 1)]
                 lookback = [c for c in rows if c.seq < first_seq]
                 if not any(c.has_speech for c in window):
@@ -447,29 +442,12 @@ class Fuser:
 async def consume_moments(
     redis: Redis, fuser: Fuser, settings: Settings, stop: asyncio.Event, consumer: str
 ) -> None:
-    await asyncio.gather(
-        consume(
-            redis,
-            stage=STAGE,
-            stream=PERCEPTION_TRANSCRIPT,
-            group=GROUP,
-            consumer=consumer,
-            model=TranscriptChunk,
-            handler=fuser.on_chunk,
-            bus=settings.bus,
-            stop=stop,
-            key=lambda chunk: chunk.stream_id,
-            max_in_flight=MAX_IN_FLIGHT,
-        ),
-        consume(
-            redis,
-            stage=STAGE,
-            stream=CAPTURE_ENDED,
-            group=GROUP,
-            consumer=consumer,
-            model=CaptureEnded,
-            handler=fuser.on_capture_ended,
-            bus=settings.bus,
-            stop=stop,
-        ),
+    await consume_chunks_and_endings(
+        redis,
+        settings,
+        stop,
+        consumer,
+        group=GROUP,
+        on_chunk=fuser.on_chunk,
+        on_ended=fuser.on_capture_ended,
     )

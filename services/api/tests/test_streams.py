@@ -1,4 +1,5 @@
 import json
+import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -29,11 +30,13 @@ pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("database")]
 
 Resolve = Callable[[str], Awaitable[ResolvedStream]]
 
+RELEASED = int(time.time()) - 3600
+RELEASED_AT = datetime.fromtimestamp(RELEASED, UTC)
 LIVE_VIDEO = {
     "id": "4t4AQ15yj1M",
     "live_status": "is_live",
     "title": "lofi radio",
-    "release_timestamp": 1793728839,
+    "release_timestamp": RELEASED,
 }
 
 
@@ -88,7 +91,7 @@ async def test_registering_a_live_stream_creates_it(client: AsyncClient) -> None
     assert body["url"] == "https://www.youtube.com/watch?v=4t4AQ15yj1M"
     assert body["title"] == "lofi radio"
     assert body["status"] == "live"
-    assert body["broadcast_started_at"] == "2026-11-03T18:00:39Z"
+    assert body["broadcast_started_at"] == RELEASED_AT.strftime("%Y-%m-%dT%H:%M:%SZ")
     assert body["capture"] == {"state": "none", "capture_id": None, "last_heartbeat_at": None}
 
 
@@ -227,7 +230,22 @@ async def test_a_new_stream_requests_a_capture(client: AsyncClient, redis: Any) 
     assert uuid.UUID(request.request_id).version == 7
     assert request.stream_id == "yt:4t4AQ15yj1M"
     assert request.media_url == "https://www.youtube.com/watch?v=4t4AQ15yj1M"
-    assert request.broadcast_started_at == datetime(2026, 11, 3, 18, 0, 39, tzinfo=UTC)
+    assert request.broadcast_started_at == RELEASED_AT
+
+
+async def test_a_later_resolve_never_replaces_the_stored_broadcast_start(
+    make_client: Callable[..., Any], redis: Any
+) -> None:
+    url = {"url": "https://youtu.be/4t4AQ15yj1M"}
+    async with make_client() as client:
+        first = (await client.post("/v1/streams", json=url)).json()
+    older = {**LIVE_VIDEO, "release_timestamp": int(time.time()) - 13 * 3600}
+    async with make_client(fetching(older)) as client:
+        again = await client.post("/v1/streams", json=url)
+
+    assert again.json()["broadcast_started_at"] == first["broadcast_started_at"]
+    requests = [request for _, request in await capture_requests(redis)]
+    assert [r.broadcast_started_at for r in requests] == [RELEASED_AT, RELEASED_AT]
 
 
 async def test_a_stream_already_capturing_is_not_requested_again(

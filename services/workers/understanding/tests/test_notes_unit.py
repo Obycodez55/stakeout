@@ -3,11 +3,10 @@ from pathlib import Path
 import pytest
 
 from stakeout_shared.db import TranscriptChunk
+from stakeout_understanding.common import clock, load_prompt
 from stakeout_understanding.notes import (
     NOTES_PROMPT,
     clean_note,
-    clock,
-    load_prompt,
     minute_of,
     transcript_block,
 )

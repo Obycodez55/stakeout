@@ -16,7 +16,7 @@ from stakeout_shared.models.base import (
     wav_seconds,
 )
 from stakeout_shared.models.config import Price, cost_usd, load_models_file, resolve_roles
-from stakeout_shared.models.groq_adapter import GroqAdapter
+from stakeout_shared.models.groq_adapter import LANGUAGE_CODES, GroqAdapter, language_code
 from stakeout_shared.models.layer import is_speech
 
 SPEECH = SpeechSegment(" hello there", no_speech_prob=0.1, avg_logprob=-0.3, compression_ratio=1.2)
@@ -198,3 +198,22 @@ def test_mlx_needs_16_khz_mono_pcm() -> None:
 
 def test_wav_seconds() -> None:
     assert wav_seconds(wav(2.5)) == 2.5
+
+
+@pytest.mark.parametrize(
+    ("reported", "code"),
+    [
+        ("English", "en"),
+        ("german", "de"),
+        ("Cantonese", "yue"),
+        ("en", "en"),
+        ("klingon", "klingon"),
+    ],
+)
+def test_groq_language_names_become_iso_codes(reported: str, code: str) -> None:
+    assert language_code(reported) == code
+
+
+def test_a_missing_groq_language_stays_missing() -> None:
+    assert language_code(None) is None
+    assert all(len(code) in (2, 3) for code in LANGUAGE_CODES.values())

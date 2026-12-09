@@ -4,7 +4,7 @@ from collections.abc import AsyncIterator, Iterable, Sequence
 from typing import Any
 
 import pytest
-from sqlalchemy import insert, select
+from sqlalchemy import func, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from stakeout_contracts import CaptureEnded, TranscriptChunk
@@ -16,12 +16,11 @@ from stakeout_shared.models.base import Completion, Message, ProviderError, Usag
 from stakeout_shared.models.config import load_models_file, resolve_roles
 from stakeout_shared.redis import create_redis
 from stakeout_shared.settings import Settings
+from stakeout_understanding.common import NotReadyError, StreamNotRegisteredError
 from stakeout_understanding.notes import (
     NOTES_PROMPT,
     NOTES_ROLE,
     MinuteNotes,
-    NotReadyError,
-    StreamNotRegisteredError,
     consume_notes,
 )
 
@@ -131,6 +130,15 @@ def ended(last_seq: int | None) -> CaptureEnded:
     return CaptureEnded(
         stream_id=STREAM_ID, capture_id=CAPTURE_ID, last_seq=last_seq, reason="stream_ended"
     )
+
+
+async def end_session(database: AsyncEngine, last_seq: int, capture_id: str = CAPTURE_ID) -> None:
+    async with database.begin() as conn:
+        await conn.execute(
+            update(CaptureSession)
+            .where(CaptureSession.id == capture_id)
+            .values(ended_at=func.now(), ended_reason="stream_ended", last_seq=last_seq)
+        )
 
 
 async def summaries(database: AsyncEngine) -> list[Any]:
@@ -294,6 +302,68 @@ async def test_capture_ended_waits_for_the_last_transcript(
     await notes.on_capture_ended(ended(3))
     [note] = await summaries(database)
     assert note.range_start == 0.0
+
+
+async def test_the_last_chunk_flushes_the_minute_when_the_capture_ended_before_it_arrived(
+    notes: MinuteNotes, database: AsyncEngine, stream_pk: uuid.UUID, chat: FakeChat
+) -> None:
+    await store(database, stream_pk, range(15))
+    await end_session(database, 15)
+    with pytest.raises(NotReadyError, match="last seq 15 has no transcript yet"):
+        await notes.on_capture_ended(ended(15))
+
+    await store(database, stream_pk, [15])
+    await notes.on_chunk(chunk(15))
+    await notes.on_chunk(chunk(15))
+    await notes.on_capture_ended(ended(15))
+
+    assert len(chat.calls) == 1
+    assert [s.range_start for s in await summaries(database)] == [60.0]
+
+
+async def test_a_chunk_before_the_session_ends_does_not_flush_and_the_ending_does(
+    notes: MinuteNotes, database: AsyncEngine, stream_pk: uuid.UUID, chat: FakeChat
+) -> None:
+    await store(database, stream_pk, range(16))
+    await notes.on_chunk(chunk(15))
+    assert chat.calls == []
+
+    await end_session(database, 15)
+    await notes.on_capture_ended(ended(15))
+    await notes.on_chunk(chunk(15))
+
+    assert len(chat.calls) == 1
+
+
+async def test_a_restarted_capture_gets_its_own_note_for_the_same_minute(
+    notes: MinuteNotes, database: AsyncEngine, stream_pk: uuid.UUID, chat: FakeChat
+) -> None:
+    await store(database, stream_pk, range(3))
+    await end_session(database, 2)
+    await notes.on_capture_ended(ended(2))
+    async with database.begin() as conn:
+        await conn.execute(
+            insert(CaptureSession).values(id="cap-2", stream_id=stream_pk, source="server")
+        )
+        await conn.execute(
+            insert(TranscriptRow).values(
+                stream_id=stream_pk,
+                capture_id="cap-2",
+                seq=0,
+                stream_time_start=20.0,
+                stream_time_end=25.0,
+                text="after the restart",
+                has_speech=True,
+            )
+        )
+    await end_session(database, 0, "cap-2")
+    await notes.on_capture_ended(
+        CaptureEnded(stream_id=STREAM_ID, capture_id="cap-2", last_seq=0, reason="stream_ended")
+    )
+
+    first, second = await summaries(database)
+    assert (first.capture_id, second.capture_id) == (CAPTURE_ID, "cap-2")
+    assert len(chat.calls) == 2
 
 
 async def test_a_capture_that_published_nothing_has_nothing_to_flush(

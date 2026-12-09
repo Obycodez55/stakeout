@@ -1,10 +1,11 @@
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from stakeout_shared import platforms
 from stakeout_shared.platforms import (
     ResolvedStream,
     StreamNotLiveError,
@@ -122,7 +123,7 @@ async def test_youtube_channel_url_resolves_to_the_live_video() -> None:
         url="https://www.youtube.com/@LofiGirl/live",
         title="christmas lofi radio 🎄 cozy ambience to relax to 2026-12-08 16:54",
         live=True,
-        broadcast_started_at=datetime(2026, 11, 3, 18, 0, 39, tzinfo=UTC),
+        broadcast_started_at=None,
         media_url="https://www.youtube.com/watch?v=4t4AQ15yj1M",
     )
 
@@ -152,7 +153,22 @@ async def test_youtube_video_that_is_not_live_resolves_as_not_live() -> None:
     assert resolved.broadcast_started_at is None
 
 
-async def test_twitch_channel_resolves_to_its_current_broadcast() -> None:
+async def test_a_start_within_twelve_hours_is_kept_and_an_older_one_is_unknown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    started = datetime(2026, 11, 3, 18, 0, 39, tzinfo=UTC)
+    for hours, expected in ((11, started), (13, None)):
+        monkeypatch.setattr(platforms, "_now", lambda hours=hours: started + timedelta(hours=hours))
+        resolved = await resolve(
+            "https://www.youtube.com/watch?v=4t4AQ15yj1M", fetch=fake_fetch(fixture("youtube_live"))
+        )
+        assert resolved.broadcast_started_at == expected
+
+
+async def test_twitch_channel_resolves_to_its_current_broadcast(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(platforms, "_now", lambda: datetime(2026, 12, 8, 17, 0, tzinfo=UTC))
     resolved = await resolve("https://twitch.tv/LofiGirl", fetch=fake_fetch(fixture("twitch_live")))
     assert resolved == ResolvedStream(
         stream_id="twitch:lofigirl/318602854755",
@@ -206,7 +222,7 @@ async def test_unsupported_url_fails_before_any_lookup() -> None:
         (
             "replay:clip:run1",
             "yt:4t4AQ15yj1M",
-            None,
+            0.0,
             30.0,
             "https://www.youtube.com/watch?v=4t4AQ15yj1M&t=30s",
         ),
@@ -224,3 +240,12 @@ def test_deep_link(
     expected: str | None,
 ) -> None:
     assert deep_link(stream_id, origin, offset, stream_time) == expected
+
+
+def test_a_live_youtube_link_without_a_known_start_has_no_timestamp() -> None:
+    assert deep_link("yt:4t4AQ15yj1M", None, None, 125.0, anchored=False) == (
+        "https://www.youtube.com/watch?v=4t4AQ15yj1M"
+    )
+    assert deep_link("replay:clip:run1", "yt:4t4AQ15yj1M", None, 30.0) == (
+        "https://www.youtube.com/watch?v=4t4AQ15yj1M"
+    )

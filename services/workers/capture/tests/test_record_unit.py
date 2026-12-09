@@ -1,5 +1,4 @@
 from datetime import UTC, datetime
-from typing import Any
 
 import pytest
 
@@ -18,7 +17,6 @@ from stakeout_capture.record import (
     split_s3_uri,
 )
 from stakeout_contracts import Audio, Frame, MediaSegment
-from stakeout_shared.segments import segment_message_id
 
 STREAM = "yt:abc"
 FULL = 80_000
@@ -54,15 +52,6 @@ def segment(
     )
 
 
-def entry(seg: MediaSegment) -> dict[bytes, bytes]:
-    msg_id = segment_message_id(seg.stream_id, seg.capture_id, seg.seq)
-    return {
-        b"type": b"MediaSegment",
-        b"id": msg_id.encode(),
-        b"data": seg.model_dump_json().encode(),
-    }
-
-
 def test_the_longest_session_is_the_default() -> None:
     sessions = [session("a", 10), session("b", 50), session("c", None), session("d", 20)]
     assert choose_session(sessions, None).id == "b"
@@ -83,27 +72,21 @@ def test_a_stream_without_sessions_is_refused() -> None:
 
 
 def test_only_the_sessions_segments_are_kept_in_seq_order() -> None:
-    entries: list[Any] = [
-        entry(segment(1)),
-        entry(segment(0, capture_id="c2")),
-        entry(segment(0)),
-        entry(segment(0, stream_id="yt:other")),
-        {b"type": b"Other", b"id": b"x", b"data": b"{}"},
-        entry(segment(2)),
-        entry(segment(1)),
+    segments = [
+        segment(1),
+        segment(0, capture_id="c2"),
+        segment(0),
+        segment(0, stream_id="yt:other"),
+        segment(2),
+        segment(1),
     ]
-    kept = session_segments(entries, STREAM, "c1")
+    kept = session_segments(segments, STREAM, "c1")
     assert [(s.capture_id, s.seq) for s in kept] == [("c1", 0), ("c1", 1), ("c1", 2)]
 
 
 def test_a_capture_id_sharing_a_prefix_is_not_mixed_in() -> None:
-    entries: list[Any] = [entry(segment(0)), entry(segment(0, capture_id="c10"))]
-    assert [s.capture_id for s in session_segments(entries, STREAM, "c1")] == ["c1"]
-
-
-def test_an_unparseable_entry_with_a_matching_id_is_skipped() -> None:
-    bad = {b"id": segment_message_id(STREAM, "c1", 0).encode(), b"data": b"{not json"}
-    assert session_segments([bad, entry(segment(1))], STREAM, "c1")[0].seq == 1
+    segments = [segment(0), segment(0, capture_id="c10")]
+    assert [s.capture_id for s in session_segments(segments, STREAM, "c1")] == ["c1"]
 
 
 def test_contiguous_segments_pass() -> None:
@@ -186,6 +169,11 @@ def test_provenance_records_origin_offset_and_tool_versions() -> None:
         "2026.12.6",
         "8.6.3",
     )
+
+
+def test_provenance_of_an_origin_without_a_known_start_has_no_start_offset() -> None:
+    p = provenance("https://x/live", STREAM, 1000.0, 1800.0, session(), anchored=False)
+    assert (p.start_offset, p.end_offset) == (None, 2800.0)
 
 
 def test_s3_uris_split_into_bucket_and_key() -> None:

@@ -5,7 +5,7 @@ from collections.abc import AsyncIterator, Callable, Iterable, Sequence
 from typing import Any
 
 import pytest
-from sqlalchemy import insert, select
+from sqlalchemy import func, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from stakeout_contracts import CaptureEnded, TranscriptChunk
@@ -17,6 +17,7 @@ from stakeout_shared.models.base import Completion, Message, ProviderError, Usag
 from stakeout_shared.models.config import load_models_file, resolve_roles
 from stakeout_shared.redis import create_redis
 from stakeout_shared.settings import Settings
+from stakeout_understanding.common import NotReadyError, StreamNotRegisteredError
 from stakeout_understanding.fuser import (
     FUSER_PROMPT,
     FUSER_ROLE,
@@ -25,7 +26,6 @@ from stakeout_understanding.fuser import (
     NewMoment,
     consume_moments,
 )
-from stakeout_understanding.notes import NotReadyError, StreamNotRegisteredError
 
 pytestmark = pytest.mark.integration
 
@@ -135,6 +135,15 @@ def ended(last_seq: int | None) -> CaptureEnded:
     return CaptureEnded(
         stream_id=STREAM_ID, capture_id=CAPTURE_ID, last_seq=last_seq, reason="stream_ended"
     )
+
+
+async def end_session(database: AsyncEngine, last_seq: int, capture_id: str = CAPTURE_ID) -> None:
+    async with database.begin() as conn:
+        await conn.execute(
+            update(CaptureSession)
+            .where(CaptureSession.id == capture_id)
+            .values(ended_at=func.now(), ended_reason="stream_ended", last_seq=last_seq)
+        )
 
 
 def create(seq: int = 1, **fields: Any) -> dict[str, Any]:
@@ -310,6 +319,37 @@ async def test_capture_ended_waits_for_the_last_transcript(
         await fuser.on_capture_ended(ended(3))
     await store(database, stream_pk, [3])
     await fuser.on_capture_ended(ended(3))
+    assert len(chat.calls) == 1
+
+
+async def test_the_last_chunk_flushes_a_partial_window_when_the_capture_ended_first(
+    fuser: Fuser, database: AsyncEngine, stream_pk: uuid.UUID, chat: FakeChat
+) -> None:
+    await store(database, stream_pk, range(3))
+    await end_session(database, 3)
+    with pytest.raises(NotReadyError):
+        await fuser.on_capture_ended(ended(3))
+
+    await store(database, stream_pk, [3])
+    await fuser.on_chunk(chunk(3))
+    await fuser.on_chunk(chunk(3))
+    await fuser.on_capture_ended(ended(3))
+
+    assert len(chat.calls) == 1
+    assert [r.window_last_seq for r in await rows(database, FuserRun)] == [3]
+
+
+async def test_a_last_chunk_before_the_session_ends_waits_for_the_ending(
+    fuser: Fuser, database: AsyncEngine, stream_pk: uuid.UUID, chat: FakeChat
+) -> None:
+    await store(database, stream_pk, range(4))
+    await fuser.on_chunk(chunk(3))
+    assert chat.calls == []
+
+    await end_session(database, 3)
+    await fuser.on_capture_ended(ended(3))
+    await fuser.on_chunk(chunk(3))
+
     assert len(chat.calls) == 1
 
 
