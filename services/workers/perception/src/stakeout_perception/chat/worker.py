@@ -9,6 +9,7 @@ from redis.asyncio import Redis
 from stakeout_contracts import CaptureEnded, CaptureRequested
 from stakeout_perception.chat.manager import ChatManager, SourceFactory, StreamRef
 from stakeout_perception.chat.model import ChatEvent, ChatSource, ChatStatus, Clock, SystemClock
+from stakeout_perception.chat.twitch import TwitchChatSource, channel_of
 from stakeout_perception.chat.youtube import YouTubeChatSource, YouTubeQuota
 from stakeout_shared.bus import CAPTURE_ENDED, CAPTURE_REQUESTED, consume, stop_on_signals
 from stakeout_shared.db import create_engine
@@ -37,6 +38,8 @@ def chat_source_factory(settings: Settings, http: httpx.AsyncClient, clock: Cloc
     quota = YouTubeQuota(clock)
 
     def make(ref: StreamRef) -> ChatSource | None:
+        if ref.platform == "twitch":
+            return TwitchChatSource(channel_of(ref.stream_id), clock)
         if ref.platform != "youtube":
             return None
         key = settings.chat.youtube_api_key

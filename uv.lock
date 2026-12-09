@@ -3171,6 +3171,7 @@ name = "stakeout-perception"
 version = "0.0.0"
 source = { editable = "services/workers/perception" }
 dependencies = [
+    { name = "aiohttp" },
     { name = "httpx" },
     { name = "numpy" },
     { name = "onnxruntime" },
@@ -3180,6 +3181,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "aiohttp", specifier = ">=3.9" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "onnxruntime", specifier = ">=1.18" },
