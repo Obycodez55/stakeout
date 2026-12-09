@@ -234,6 +234,19 @@ class ChatWindow(Base):
     created_at: Mapped[datetime] = _timestamp(server_default=func.now())
 
 
+class HypePoint(Base):
+    __tablename__ = "hype_points"
+    __table_args__ = (UniqueConstraint("stream_id", "window_start"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True, default=uuid7)
+    stream_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("streams.id"))
+    window_start: Mapped[int] = mapped_column(Integer)
+    window_end: Mapped[int] = mapped_column(Integer)
+    score: Mapped[int] = mapped_column(Integer)
+    components: Mapped[dict[str, dict[str, float]]] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = _timestamp(server_default=func.now())
+
+
 def async_database_url(url: str) -> str:
     return url.replace("postgresql://", "postgresql+asyncpg://", 1)
 

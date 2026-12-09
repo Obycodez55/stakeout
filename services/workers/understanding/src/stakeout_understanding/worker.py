@@ -9,6 +9,7 @@ from stakeout_shared.models import Models
 from stakeout_shared.redis import create_redis
 from stakeout_shared.settings import Settings
 from stakeout_understanding.fuser import FUSER_PROMPT, FUSER_ROLE, Fuser, consume_moments
+from stakeout_understanding.hype import HypeMeter, consume_hype
 from stakeout_understanding.notes import NOTES_PROMPT, NOTES_ROLE, MinuteNotes, consume_notes
 
 log = structlog.get_logger("stakeout.understanding")
@@ -26,6 +27,7 @@ async def run_worker(settings: Settings) -> None:
             await asyncio.gather(
                 consume_notes(redis, MinuteNotes(engine, models), settings, stop, consumer),
                 consume_moments(redis, Fuser(engine, models), settings, stop, consumer),
+                consume_hype(redis, HypeMeter(engine, settings.hype), settings, stop, consumer),
             )
     finally:
         await models.aclose()
