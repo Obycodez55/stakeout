@@ -153,7 +153,7 @@ Speech intensity is pace only: Whisper rarely writes exclamation marks, so they'
 ### When and where
 
 - A hype handler in the understanding worker consumes `ChatWindow`, `AudioEnergy` and `TranscriptChunk`, and reads moments from the database (no moment event is added).
-- The point for window w is computed once, when the handler first sees any input with `stream_time ≥ w_end + 30 s`: chat is ready at +15 s, energy almost at once, moments at ~+30 s p90. The clock is `stream_time`, so fast replays work unchanged. A signal not in the database by then counts as missing and logs `hype.signal_late`; with a lagging local STT the point stays on time, just without speech and moments. Open windows are flushed on `CaptureEnded`.
+- The point for window w is computed once, when the handler first sees any input with `stream_time ≥ w_end + 30 s`: chat is ready at +15 s, energy almost at once, moments at ~+30 s p90. The clock is `stream_time`. At fast pace chat keeps up with playback but energy, STT and the fuser fall behind, so a fast replay scores hype from chat alone; that is why real-set evals run at realtime pace (§5). A signal not in the database by then counts as missing and logs `hype.signal_late`; with a lagging local STT the point stays on time, just without speech and moments. Open windows are flushed on `CaptureEnded`.
 - Points land ~40 s after their window ends: fine for a graph. Whether "Should I tune in?" needs faster is M4's question.
 
 ### `hype_points`
@@ -202,7 +202,7 @@ Times are `HH:MM:SS` from the set's `stream_time` 0. Readers refuse a newer `for
 ### Runner
 
 - A new package, `services/evals` (`stakeout_evals`), in the import-linter independence contract. `stakeout-evals run <set> [--run-id]`, `just eval <set>`.
-- It runs playback as a subprocess (`stakeout-capture replay <set> --pace fast --run-id <id>`), so the boundary with capture is a process, not an import.
+- It runs playback as a subprocess (`stakeout-capture replay <set> --pace <pace> --run-id <id>`), so the boundary with capture is a process, not an import. `--pace` defaults to `realtime`, so hype is scored on the same late-signal behaviour users see live; a real set takes as long as its recording. CI's synthetic run uses `fast`, where hype comes from chat alone.
 - The workers must already be running (`just dev`); the runner checks `/health` and the consumer groups, and refuses with a clear message otherwise.
 - It polls until the final fuser run and the last hype point for the set's duration exist, timing out at 3× the set's duration plus 2 minutes as a failed run.
 - Moments and hype come through the API (`/timeline`, `/hype`), so it scores what users get; cost and latency come from `model_calls` and row timestamps, read-only.
