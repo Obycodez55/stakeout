@@ -19,7 +19,7 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -155,6 +155,20 @@ class TranscriptChunk(Base):
     created_at: Mapped[datetime] = _timestamp(server_default=func.now())
 
 
+class AudioEnergy(Base):
+    __tablename__ = "audio_energy"
+    __table_args__ = (UniqueConstraint("stream_id", "capture_id", "seq"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True, default=uuid7)
+    stream_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("streams.id"))
+    capture_id: Mapped[str] = mapped_column(ForeignKey("capture_sessions.id"))
+    seq: Mapped[int] = mapped_column(Integer)
+    stream_time_start: Mapped[float] = mapped_column(Float)
+    rms_db: Mapped[list[float]] = mapped_column(ARRAY(Float))
+    peak_db: Mapped[float] = mapped_column(Float)
+    created_at: Mapped[datetime] = _timestamp(server_default=func.now())
+
+
 class Summary(Base):
     __tablename__ = "summaries"
     __table_args__ = (UniqueConstraint("stream_id", "capture_id", "level", "range_start"),)
@@ -199,6 +213,38 @@ class Moment(Base):
     fuser_run_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("fuser_runs.id"))
     created_at: Mapped[datetime] = _timestamp(server_default=func.now())
     updated_at: Mapped[datetime] = _timestamp(server_default=func.now(), onupdate=func.now())
+
+
+class ChatWindow(Base):
+    __tablename__ = "chat_windows"
+    __table_args__ = (UniqueConstraint("stream_id", "window_start"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True, default=uuid7)
+    stream_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("streams.id"))
+    window_start: Mapped[int] = mapped_column(Integer)
+    window_end: Mapped[int] = mapped_column(Integer)
+    chat_available: Mapped[bool] = mapped_column(Boolean)
+    message_count: Mapped[int] = mapped_column(Integer)
+    unique_authors: Mapped[int] = mapped_column(Integer)
+    emote_count: Mapped[int] = mapped_column(Integer)
+    top_emotes: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    top_tokens: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    sample: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    source: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = _timestamp(server_default=func.now())
+
+
+class HypePoint(Base):
+    __tablename__ = "hype_points"
+    __table_args__ = (UniqueConstraint("stream_id", "window_start"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True, default=uuid7)
+    stream_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("streams.id"))
+    window_start: Mapped[int] = mapped_column(Integer)
+    window_end: Mapped[int] = mapped_column(Integer)
+    score: Mapped[int] = mapped_column(Integer)
+    components: Mapped[dict[str, dict[str, float]]] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = _timestamp(server_default=func.now())
 
 
 def async_database_url(url: str) -> str:

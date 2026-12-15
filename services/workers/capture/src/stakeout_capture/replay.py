@@ -7,11 +7,15 @@ from pathlib import Path
 from typing import Literal
 
 import structlog
+from redis.asyncio import Redis
 from sqlalchemy import func, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from stakeout_capture.chat import ReplayWindow, ReplayWindows, read_chat
 from stakeout_capture.ended import publish_capture_ended
+from stakeout_contracts import ChatReplayMessage, ChatReplayWindow
+from stakeout_shared.bus import CHAT_REPLAY, publish
 from stakeout_shared.db import (
     ENDED_REPLAY_DONE,
     SOURCE_FILE,
@@ -135,6 +139,41 @@ async def _finish(engine: AsyncEngine, stream_pk: uuid.UUID, run_id: str) -> Non
         )
 
 
+async def _publish_chat_windows(
+    redis: Redis, settings: Settings, stream_id: str, windows: list[ReplayWindow]
+) -> None:
+    for window in windows:
+        await publish(
+            redis,
+            CHAT_REPLAY,
+            "ChatReplayWindow",
+            f"{stream_id}:chat:{window.window_start}",
+            ChatReplayWindow(
+                stream_id=stream_id,
+                window_start=window.window_start,
+                window_end=window.window_end,
+                chat_available=window.chat_available,
+                messages=[
+                    ChatReplayMessage(
+                        stream_time=m.stream_time,
+                        author_hash=m.author_hash,
+                        text=m.text,
+                        emotes=m.emotes,
+                    )
+                    for m in window.messages
+                ],
+            ),
+            settings.bus,
+        )
+
+
+def _load_chat(set_dir: Path, manifest: ReplayManifest) -> ReplayWindows:
+    lines = read_chat(set_dir) if manifest.chat is not None else None
+    if manifest.chat is not None and lines is None:
+        log.warning("replay.chat_missing", set=manifest.name)
+    return ReplayWindows(lines, manifest.duration)
+
+
 def frames_in(frames: Sequence[FrameEntry], start: float, duration: float) -> list[FrameEntry]:
     return [f for f in frames if start <= f.stream_time < start + duration]
 
@@ -159,6 +198,7 @@ async def play_replay(
     run_id = check_run_id(run_id or new_run_id())
     stream_id = replay_stream_id(manifest.name, run_id)
     audio = manifest.audio
+    chat = _load_chat(set_dir, manifest)
     engine = create_engine(settings.database)
     redis = create_redis(settings.redis)
     try:
@@ -186,7 +226,9 @@ async def play_replay(
                     audio=(set_dir / audio_file(seq)).read_bytes(),
                     frames=frames,
                 )
+                await _publish_chat_windows(redis, settings, stream_id, chat.ready(stream_time))
                 await _heartbeat(engine, run_id, seq)
+            await _publish_chat_windows(redis, settings, stream_id, chat.ready(manifest.duration))
         await _finish(engine, stream_pk, run_id)
         await publish_capture_ended(
             redis,

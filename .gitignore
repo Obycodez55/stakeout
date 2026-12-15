@@ -23,13 +23,17 @@ build/
 
 # Media and recordings (large files stay out of git)
 replays/**/media/
-replays/_synthetic/
+replays/_synthetic/*
+!replays/_synthetic/labels.json
 *.wav
 !services/workers/perception/tests/speech.wav
 *.mp3
 *.mp4
 *.m4a
 *.opus
+
+# Eval results
+evals/results/
 
 # OS / editors
 .DS_Store

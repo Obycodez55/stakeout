@@ -1,0 +1,22 @@
+{
+  "format_version": 1,
+  "exhaustive": true,
+  "moments": [
+    {
+      "id": "first-cut",
+      "at": "00:00:19",
+      "description": "The picture cuts from colour bars to the test pattern",
+      "keywords": ["scene"]
+    },
+    {
+      "id": "second-cut",
+      "at": "00:00:45",
+      "description": "The picture cuts from the test pattern to the HD bars",
+      "keywords": ["scene"]
+    }
+  ],
+  "hype_peaks": [
+    {"at": "00:00:30", "tolerance_s": 15, "size": "big"}
+  ],
+  "quiet": []
+}

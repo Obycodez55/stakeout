@@ -1,0 +1,206 @@
+import math
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from statistics import median
+
+from stakeout_evals.labels import HypePeakLabel, Labels, MomentLabel
+
+PEAK_MIN_SCORE = 70
+PEAK_MIN_GAP_S = 60.0
+
+
+@dataclass(frozen=True)
+class MomentView:
+    id: str
+    start: float
+    title: str
+    detail: str
+    quotes: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class HypePoint:
+    window_start: float
+    window_end: float
+    score: int
+
+
+@dataclass(frozen=True)
+class Peak:
+    at: float
+    score: int
+
+
+@dataclass(frozen=True)
+class TimingError:
+    count: int
+    median_s: float | None
+    p90_s: float | None
+    bias_s: float | None = None
+
+
+@dataclass(frozen=True)
+class Hit:
+    label_id: str
+    moment_id: str
+    title: str
+    at: float
+    start: float
+    error_s: float
+
+
+@dataclass(frozen=True)
+class Duplicate:
+    label_id: str
+    moment_ids: list[str]
+
+
+@dataclass(frozen=True)
+class Unmatched:
+    id: str
+    start: float
+    title: str
+
+
+@dataclass(frozen=True)
+class MomentScore:
+    label_count: int
+    moment_count: int
+    exhaustive: bool
+    hits: list[Hit]
+    misses: list[str]
+    recall: float | None
+    precision: float | None
+    timing_error: TimingError
+    duplicates: list[Duplicate]
+    unmatched: list[Unmatched]
+
+
+@dataclass(frozen=True)
+class PeakHit:
+    label_at: float
+    peak_at: float
+    error_s: float
+
+
+@dataclass(frozen=True)
+class HypeScore:
+    peaks: list[Peak]
+    recall: float | None
+    precision: float | None
+    timing_error: TimingError
+    hits: list[PeakHit] = field(default_factory=list)
+    missed: list[float] = field(default_factory=list)
+    unmatched_peaks: list[float] = field(default_factory=list)
+    peaks_in_quiet: list[Peak] = field(default_factory=list)
+
+
+def percentile(values: Sequence[float], q: float) -> float | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    rank = (len(ordered) - 1) * q / 100
+    low, high = math.floor(rank), math.ceil(rank)
+    return ordered[low] + (ordered[high] - ordered[low]) * (rank - low)
+
+
+def timing_error(errors: Sequence[float]) -> TimingError:
+    absolute = [abs(e) for e in errors]
+    return TimingError(
+        count=len(absolute),
+        median_s=median(absolute) if absolute else None,
+        p90_s=percentile(absolute, 90),
+        bias_s=median(errors) if errors else None,
+    )
+
+
+def _matches(label: MomentLabel, moment: MomentView) -> bool:
+    if abs(moment.start - label.at) > label.tolerance_s:
+        return False
+    if not label.keywords:
+        return True
+    haystack = " ".join([moment.title, moment.detail, *moment.quotes]).lower()
+    return any(keyword.lower() in haystack for keyword in label.keywords)
+
+
+def score_moments(labels: Labels, moments: Sequence[MomentView]) -> MomentScore:
+    hits: list[Hit] = []
+    misses: list[str] = []
+    duplicates: list[Duplicate] = []
+    matched: set[str] = set()
+    for label in labels.moments:
+        candidates = sorted(
+            (m for m in moments if _matches(label, m)),
+            key=lambda m: (abs(m.start - label.at), m.start),
+        )
+        if not candidates:
+            misses.append(label.id)
+            continue
+        best = candidates[0]
+        hits.append(Hit(label.id, best.id, best.title, label.at, best.start, best.start - label.at))
+        matched.update(m.id for m in candidates)
+        if len(candidates) > 1:
+            duplicates.append(Duplicate(label.id, [m.id for m in candidates]))
+    unmatched = [Unmatched(m.id, m.start, m.title) for m in moments if m.id not in matched]
+    return MomentScore(
+        label_count=len(labels.moments),
+        moment_count=len(moments),
+        exhaustive=labels.exhaustive,
+        hits=hits,
+        misses=misses,
+        recall=len(hits) / len(labels.moments) if labels.moments else None,
+        precision=(len(matched) / len(moments) if moments else None) if labels.exhaustive else None,
+        timing_error=timing_error([h.error_s for h in hits]),
+        duplicates=duplicates,
+        unmatched=sorted(unmatched, key=lambda u: u.start),
+    )
+
+
+def find_peaks(points: Sequence[HypePoint]) -> list[Peak]:
+    ordered = sorted(points, key=lambda p: p.window_start)
+    candidates = [
+        Peak(p.window_start, p.score)
+        for i, p in enumerate(ordered)
+        if p.score >= PEAK_MIN_SCORE
+        and (i == 0 or p.score > ordered[i - 1].score)
+        and (i == len(ordered) - 1 or p.score >= ordered[i + 1].score)
+    ]
+    kept: list[Peak] = []
+    for peak in sorted(candidates, key=lambda p: (-p.score, p.at)):
+        if all(abs(peak.at - other.at) >= PEAK_MIN_GAP_S for other in kept):
+            kept.append(peak)
+    return sorted(kept, key=lambda p: p.at)
+
+
+def _nearest(label: HypePeakLabel, peaks: Sequence[Peak]) -> Peak | None:
+    near = [p for p in peaks if abs(p.at - label.at) <= label.tolerance_s]
+    return min(near, key=lambda p: abs(p.at - label.at), default=None)
+
+
+def score_hype(labels: Labels, points: Sequence[HypePoint]) -> HypeScore:
+    peaks = find_peaks(points)
+    hits: list[PeakHit] = []
+    missed: list[float] = []
+    for label in labels.hype_peaks:
+        peak = _nearest(label, peaks)
+        if peak is None:
+            missed.append(label.at)
+        else:
+            hits.append(PeakHit(label.at, peak.at, peak.at - label.at))
+    matched_peaks = {
+        p.at
+        for p in peaks
+        if any(abs(p.at - label.at) <= label.tolerance_s for label in labels.hype_peaks)
+    }
+    return HypeScore(
+        peaks=peaks,
+        recall=len(hits) / len(labels.hype_peaks) if labels.hype_peaks else None,
+        precision=len(matched_peaks) / len(peaks) if peaks and labels.hype_peaks else None,
+        timing_error=timing_error([h.error_s for h in hits]),
+        hits=hits,
+        missed=missed,
+        unmatched_peaks=[p.at for p in peaks if p.at not in matched_peaks]
+        if labels.hype_peaks
+        else [],
+        peaks_in_quiet=[p for p in peaks if any(q.start <= p.at <= q.end for q in labels.quiet)],
+    )

@@ -154,7 +154,7 @@ Segment media: audio is cut into exact 5.0 s chunks by sample count (80,000 samp
 - Anyone can rebuild a set from its provenance; a sha256 mismatch on rebuild is a warning, not a failure, since labels are keyed by relative `stream_time`. Playback warns on changed media and refuses only when a file is missing.
 - Deep links for a replay use `origin_stream_id`, the set's `start_offset` and `stream_time` when present. `just replay-record <stream-uuid> <set-name>` turns one live capture session (the longest unless `--capture-id` names one) into a replay set, from bus history and stored media, so it must run within bus retention; the set's `stream_time` starts at 0 and `start_offset` is the session's first live `stream_time`.
 - `just replay-synth` generates a deterministic synthetic set (fixed ffmpeg `lavfi` tone and test patterns, with scene cuts) into a git-ignored path, for tests and CI. Tests assert on structure, never on media hashes.
-- Chat logs and labeled expectations join the set format with the chat sources and the eval harness.
+- A set may carry its chat log (`media/chat.jsonl`, git-ignored, with an optional manifest `chat` field) and committed hand labels (`labels.json`); playback publishes the chat a whole 10 s window at a time ([RFC 0002](rfcs/0002-m3-chat-hype.md)).
 
 ### 5.3 Arbitration (several sources, one stream)
 
@@ -166,9 +166,10 @@ Segment media: audio is cut into exact 5.0 s chunks by sample count (80,000 samp
 
 ### 5.4 Chat (separate from capture)
 
-- **YouTube:** official Live Chat API (`liveChatMessages.streamList`, server streaming).
-- **Twitch:** official chat over IRC/EventSub.
-- Always runs server-side, in both capture modes. Produces per-window stats (messages per second, top emotes, keyword bursts) and a sample of messages.
+- **YouTube:** official Live Chat API (`liveChatMessages.streamList`, server streaming), falling back to polling `liveChatMessages.list` when streaming keeps failing.
+- **Twitch:** official chat over anonymous IRC (read-only, no token).
+- Always runs server-side, in both capture modes: a chat process in the perception package, one task per stream, started by the stream's capture sessions whatever their source.
+- Produces per-window stats (message rate, top emotes and tokens, a sample of messages with no author names) for 10 s `stream_time` windows in `chat_windows`. Bursts are worked out by the hype meter against the stream's baseline. Details in [RFC 0002](rfcs/0002-m3-chat-hype.md).
 
 ---
 
@@ -214,8 +215,10 @@ A 0–100 score per ~10-second window, combining (with weights tuned on replays)
 - chat rate relative to the stream's own baseline,
 - emote and keyword bursts,
 - audio energy relative to baseline,
-- speech intensity (exclamations, pace),
+- speech intensity (pace),
 - moment density.
+
+Each signal is a robust z-score against the stream's previous 20 minutes; an unavailable signal is dropped rather than counted as zero, and the weighted sum is mapped onto 0–100 ([RFC 0002](rfcs/0002-m3-chat-hype.md) §4). Scene changes aren't a hype signal.
 
 A sharp rise above baseline triggers "Should I tune in?" (with cooldowns).
 
@@ -268,7 +271,8 @@ Title, one-line context, a quote or on-screen text as evidence, stream time, a d
 | `segments` | Segment metadata (audio and frames live in object storage) |
 | `transcript_chunks` | Text, `stream_time`, speech flag, embedding (pgvector) |
 | `frame_notes` | Vision output per frame |
-| `chat_windows` | Chat stats per window |
+| `chat_windows` | Chat stats per 10 s window |
+| `audio_energy` | Loudness per second of each segment |
 | `moments` | The timeline (§7.1), with embedding |
 | `summaries` | Layered memory: level (minute/segment/stream), range, text |
 | `fuser_runs` | One row per fused transcript window, so a redelivered window is never fused twice |
@@ -355,6 +359,7 @@ The capture and ingest services only talk through the contracts in `packages/con
 │   └── extension/          # WXT browser extension
 ├── services/
 │   ├── api/                # FastAPI: REST, SSE, extension WebSocket ingest
+│   ├── evals/              # eval runner: plays replay sets, scores them against labels
 │   └── workers/
 │       ├── capture/        # server capture, arbitration
 │       ├── perception/     # STT, vision, chat, audio energy

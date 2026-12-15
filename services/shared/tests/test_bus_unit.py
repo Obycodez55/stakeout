@@ -33,12 +33,13 @@ def test_envelope_accepts_a_dict() -> None:
 def test_dlq_entry_keeps_the_original_fields_and_adds_failure_details() -> None:
     original = {"type": "X", "id": "m1", "data": "{}"}
     failed_at = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
-    entry = build_dlq_entry(original, "boom", "transcribe", 3, failed_at)
+    entry = build_dlq_entry(original, "boom", "transcribe", 3, failed_at, "stakeout.x.y")
     assert {k: entry[k] for k in original} == original
     assert entry["error"] == "boom"
     assert entry["stage"] == "transcribe"
     assert entry["deliveries"] == "3"
     assert entry["failed_at"] == "2026-01-02T03:04:05+00:00"
+    assert entry["source_stream"] == "stakeout.x.y"
     assert original == {"type": "X", "id": "m1", "data": "{}"}
 
 

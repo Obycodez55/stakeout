@@ -211,3 +211,63 @@ async def test_an_existing_set_needs_force(
 async def test_an_unknown_stream_fails(settings: Settings, tmp_path: Path) -> None:
     with pytest.raises(RecordError, match="no stream"):
         await record_replay_set(settings, uuid7(), "x", tmp_path)
+
+
+async def put_raw_chat(
+    settings: Settings, stream_pk: uuid.UUID, minute: int, times: list[float]
+) -> None:
+    body = "".join(
+        json.dumps(
+            {
+                "id": f"m{t}",
+                "stream_time": t,
+                "sent_at": "2026-12-01T00:00:00+00:00",
+                "author_hash": "a1",
+                "text": f"hi {t}",
+                "emotes": [],
+            }
+        )
+        + "\n"
+        for t in times
+    )
+    async with create_s3_client(settings.storage) as s3:
+        await s3.put_object(
+            Bucket=settings.storage.bucket,
+            Key=f"live/{stream_pk}/chat/{minute}.jsonl",
+            Body=body.encode(),
+        )
+
+
+async def test_recording_copies_the_chat_in_the_span_with_stream_time_from_zero(
+    database: AsyncEngine, settings: Settings, bucket: str, redis: Any, tmp_path: Path
+) -> None:
+    pk = await add_stream(database)
+    await capture(database, settings, redis, pk, 9, last_samples=12_345)
+    first_minute = int(OFFSET // 60)
+    await put_raw_chat(settings, pk, first_minute, [OFFSET - 5, OFFSET + 2, OFFSET + 10])
+    await put_raw_chat(settings, pk, first_minute + 1, [OFFSET + 34.1, OFFSET + 60.0])
+    await put_raw_chat(settings, pk, first_minute + 7, [OFFSET + 400])
+
+    set_dir = await record_replay_set(settings, pk, "chatty", tmp_path)
+
+    chat_file = set_dir / "media" / "chat.jsonl"
+    lines = [json.loads(raw) for raw in chat_file.read_text().splitlines()]
+    assert [m["stream_time"] for m in lines] == pytest.approx([2.0, 10.0, 34.1])
+    assert {m["text"] for m in lines} == {f"hi {OFFSET + d}" for d in (2, 10, 34.1)}
+    manifest = read_manifest(set_dir)
+    assert manifest.chat is not None
+    assert (manifest.chat.platform, manifest.chat.message_count) == ("youtube", 3)
+    assert manifest.chat.sha256 == hashlib.sha256(chat_file.read_bytes()).hexdigest()
+    assert verify_media(set_dir, manifest).missing == []
+
+
+async def test_a_stream_without_raw_chat_records_a_set_without_chat(
+    database: AsyncEngine, settings: Settings, bucket: str, redis: Any, tmp_path: Path
+) -> None:
+    pk = await add_stream(database)
+    await capture(database, settings, redis, pk, 3)
+
+    set_dir = await record_replay_set(settings, pk, "quiet", tmp_path)
+
+    assert read_manifest(set_dir).chat is None
+    assert not (set_dir / "media" / "chat.jsonl").exists()

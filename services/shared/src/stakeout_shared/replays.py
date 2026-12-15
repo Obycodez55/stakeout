@@ -7,6 +7,7 @@ from pydantic import BaseModel
 
 FORMAT_VERSION = 1
 MANIFEST_NAME = "manifest.json"
+CHAT_FILE = "media/chat.jsonl"
 
 
 class UnsupportedFormatVersionError(ValueError):
@@ -56,6 +57,12 @@ class BuildParameters(BaseModel):
     scheduled_interval: float
 
 
+class ChatInfo(BaseModel):
+    platform: str
+    message_count: int
+    sha256: str
+
+
 class ReplayManifest(BaseModel):
     format_version: int = FORMAT_VERSION
     name: str
@@ -65,6 +72,7 @@ class ReplayManifest(BaseModel):
     sha256: dict[str, str]
     provenance: Provenance
     build: BuildParameters
+    chat: ChatInfo | None = None
 
 
 def audio_file(seq: int) -> str:

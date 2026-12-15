@@ -11,6 +11,7 @@ from pathlib import Path
 from botocore.exceptions import ClientError
 from sqlalchemy import select
 
+from stakeout_capture.chat import ChatLine, parse_raw_lines, shift_chat, write_chat
 from stakeout_capture.pipeline import CHUNK_SECONDS, FRAME_INTERVAL_MS
 from stakeout_contracts import MediaSegment
 from stakeout_shared.bus import CAPTURE_SEGMENT, read_history
@@ -28,10 +29,12 @@ from stakeout_shared.replays import (
     sha256_file,
     write_manifest,
 )
+from stakeout_shared.segments import raw_chat_key
 from stakeout_shared.settings import Settings
 from stakeout_shared.storage import NOT_FOUND_CODES, S3Client, create_s3_client
 
 DOWNLOAD_CONCURRENCY = 16
+CHAT_MINUTE_SECONDS = 60
 STREAM_TIME_TOLERANCE = 0.001
 
 
@@ -45,6 +48,14 @@ class SessionInfo:
     last_seq: int | None
     ended: bool
     tool_versions: Mapping[str, str] | None
+
+
+@dataclass(frozen=True)
+class StreamInfo:
+    stream_id: str
+    url: str
+    anchored: bool
+    platform: str
 
 
 @dataclass(frozen=True)
@@ -172,16 +183,20 @@ def split_s3_uri(uri: str) -> tuple[str, str]:
 
 async def _sessions(
     settings: Settings, stream_pk: uuid.UUID
-) -> tuple[tuple[str, str, bool], list[SessionInfo]]:
+) -> tuple[StreamInfo, list[SessionInfo]]:
     engine = create_engine(settings.database)
     try:
         async with engine.connect() as conn:
             query = select(
-                Stream.stream_id, Stream.url, Stream.broadcast_started_at.is_not(None)
+                Stream.stream_id,
+                Stream.url,
+                Stream.broadcast_started_at.is_not(None),
+                Stream.platform,
             ).where(Stream.id == stream_pk)
-            stream = (await conn.execute(query)).first()
-            if stream is None:
+            row = (await conn.execute(query)).first()
+            if row is None:
                 raise RecordError(f"no stream with id {stream_pk}")
+            stream = StreamInfo(row[0], row[1], row[2], row[3])
             rows = await conn.execute(
                 select(CaptureSession)
                 .where(CaptureSession.stream_id == stream_pk)
@@ -198,7 +213,7 @@ async def _sessions(
             ]
     finally:
         await engine.dispose()
-    return (stream.stream_id, stream.url, stream[2]), sessions
+    return stream, sessions
 
 
 def _write(dest: Path, data: bytes) -> None:
@@ -228,6 +243,40 @@ async def _download_chunk(
     return read_wav(await _download(s3, segment.audio.uri, dest, limit))
 
 
+async def _download_chat_minute(
+    s3: S3Client, bucket: str, stream_pk: uuid.UUID, minute: int, limit: asyncio.Semaphore
+) -> list[ChatLine] | None:
+    async with limit:
+        try:
+            response = await s3.get_object(Bucket=bucket, Key=raw_chat_key(stream_pk, minute))
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] in NOT_FOUND_CODES | {"NoSuchKey"}:
+                return None
+            raise
+        async with response["Body"] as body:
+            text = (await body.read()).decode()
+    return parse_raw_lines(text)
+
+
+async def _download_chat(
+    s3: S3Client,
+    bucket: str,
+    stream_pk: uuid.UUID,
+    start: float,
+    duration: float,
+    limit: asyncio.Semaphore,
+) -> list[ChatLine] | None:
+    first = int(start // CHAT_MINUTE_SECONDS)
+    last = int((start + duration) // CHAT_MINUTE_SECONDS)
+    minutes = await asyncio.gather(
+        *(_download_chat_minute(s3, bucket, stream_pk, m, limit) for m in range(first, last + 1))
+    )
+    found = [lines for lines in minutes if lines is not None]
+    if not found:
+        return None
+    return shift_chat((line for lines in found for line in lines), start, duration)
+
+
 def _staging_dir(replays_dir: Path, name: str) -> Path:
     replays_dir.mkdir(parents=True, exist_ok=True)
     return Path(tempfile.mkdtemp(dir=replays_dir, prefix=f".{name}-"))
@@ -240,7 +289,9 @@ def _finish_set(
     audio: AudioInfo,
     frames: Sequence[tuple[int, str, str]],
     origin: Provenance,
+    chat: tuple[str, Sequence[ChatLine]] | None = None,
 ) -> None:
+    chat_info = write_chat(staging, *chat) if chat is not None else None
     files = [audio_file(seq) for seq in range(audio.chunk_count)]
     files += [frame_file(ms) for ms, _, _ in frames]
     write_manifest(
@@ -256,6 +307,7 @@ def _finish_set(
             sha256={rel: sha256_file(staging / rel) for rel in files},
             provenance=origin,
             build=BuildParameters(scheduled_interval=FRAME_INTERVAL_MS / 1000),
+            chat=chat_info,
         ),
     )
     shutil.rmtree(set_dir, ignore_errors=True)
@@ -276,12 +328,12 @@ async def record_replay_set(
         raise RecordError(
             f"replay set {name!r} already exists at {set_dir}; pass --force to replace it"
         )
-    (stream_id, url, anchored), sessions = await _sessions(settings, stream_pk)
+    stream, sessions = await _sessions(settings, stream_pk)
     session = choose_session(sessions, capture_id)
     redis = create_redis(settings.redis)
     try:
         segments = session_segments(
-            await read_history(redis, CAPTURE_SEGMENT, MediaSegment), stream_id, session.id
+            await read_history(redis, CAPTURE_SEGMENT, MediaSegment), stream.stream_id, session.id
         )
     finally:
         await redis.aclose()
@@ -298,12 +350,21 @@ async def record_replay_set(
             await asyncio.gather(
                 *(_download(s3, uri, staging / frame_file(ms), limit) for ms, _, uri in frames)
             )
-        audio = audio_info(chunks)
-        duration = audio.total_samples / audio.sample_rate
+            audio = audio_info(chunks)
+            duration = audio.total_samples / audio.sample_rate
+            chat_lines = await _download_chat(
+                s3, settings.storage.bucket, stream_pk, segments[0].stream_time, duration, limit
+            )
         origin = provenance(
-            url, stream_id, segments[0].stream_time, duration, session, anchored=anchored
+            stream.url,
+            stream.stream_id,
+            segments[0].stream_time,
+            duration,
+            session,
+            anchored=stream.anchored,
         )
-        await asyncio.to_thread(_finish_set, staging, set_dir, name, audio, frames, origin)
+        chat = None if chat_lines is None else (stream.platform, chat_lines)
+        await asyncio.to_thread(_finish_set, staging, set_dir, name, audio, frames, origin, chat)
     finally:
         await asyncio.to_thread(shutil.rmtree, staging, True)
     return set_dir

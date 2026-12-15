@@ -21,6 +21,7 @@ from stakeout_shared.bus import (
     read_history,
     stop_on_signals,
 )
+from stakeout_shared.dlq import apply_redrive, plan_redrive, read_entries
 from stakeout_shared.redis import create_redis
 from stakeout_shared.settings import BusSettings, Settings
 
@@ -177,6 +178,28 @@ async def test_failing_handler_is_retried_then_dead_lettered(redis: Any) -> None
     assert dead[b"id"] == b"m1"
 
 
+async def test_a_dead_lettered_message_is_handled_once_after_a_redrive(redis: Any) -> None:
+    fixed = False
+    handled: list[str] = []
+
+    async def handler(msg: Ping) -> None:
+        if not fixed:
+            raise RuntimeError("boom")
+        handled.append(f"{msg.stream_id}:{msg.n}")
+
+    await publish(redis, STREAM, "Ping", "m1", {"stream_id": "s", "n": 1}, FAST)
+    async with running(redis, handler):
+        await wait_for(lambda: _dlq_len(redis, 1))
+        fixed = True
+        for _ in range(2):
+            plan = plan_redrive(await read_entries(redis, STAGE), entry_ids=[], select_all=True)
+            await apply_redrive(redis, STAGE, plan, FAST)
+        await wait_for(lambda: _done(handled))
+        await asyncio.sleep(0.5)
+    assert handled == ["s:1"]
+    assert await redis.xlen(dlq_stream(STAGE)) == 0
+
+
 async def _dlq_len(redis: Any, count: int) -> bool:
     return int(await redis.xlen(dlq_stream(STAGE))) >= count
 
@@ -193,7 +216,17 @@ async def test_invalid_payload_goes_to_dlq_without_retries(redis: Any) -> None:
     assert calls == []
     assert await pending(redis) == 0
     [(_, dead)] = await redis.xrange(dlq_stream(STAGE))
-    assert set(dead) == {b"type", b"id", b"data", b"error", b"stage", b"deliveries", b"failed_at"}
+    assert set(dead) == {
+        b"type",
+        b"id",
+        b"data",
+        b"error",
+        b"stage",
+        b"deliveries",
+        b"failed_at",
+        b"source_stream",
+    }
+    assert dead[b"source_stream"] == STREAM.encode()
     assert dead[b"type"] == b"Ping"
     assert dead[b"id"] == b"bad"
     assert dead[b"data"] == b'{"stream_id": "s", "n": "not-a-number"}'

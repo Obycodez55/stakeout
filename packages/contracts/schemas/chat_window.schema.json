@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Obycodez55/stakeout/packages/contracts/chat_window.schema.json",
+  "title": "ChatWindow",
+  "description": "Stats of one 10 s window of live chat on the stream_time grid. See docs/rfcs/0002-m3-chat-hype.md §1.",
+  "type": "object",
+  "required": [
+    "stream_id",
+    "window_start",
+    "window_end",
+    "chat_available",
+    "message_count",
+    "unique_authors",
+    "emote_count",
+    "top_emotes",
+    "top_tokens",
+    "sample",
+    "source"
+  ],
+  "properties": {
+    "stream_id": {
+      "type": "string",
+      "description": "Canonical stream ID"
+    },
+    "window_start": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Seconds from the start of the stream where the window starts; a multiple of 10"
+    },
+    "window_end": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Seconds from the start of the stream where the window ends"
+    },
+    "chat_available": {
+      "type": "boolean",
+      "description": "False when chat was disconnected, out of quota, disabled or lost to a restart during the window; the counts then mean nothing"
+    },
+    "message_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "unique_authors": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "emote_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "top_emotes": {
+      "type": "array",
+      "description": "Up to 10 most used emotes, most used first",
+      "items": {
+        "type": "object",
+        "required": ["emote", "count"],
+        "properties": {
+          "emote": {"type": "string"},
+          "count": {"type": "integer", "minimum": 1}
+        }
+      }
+    },
+    "top_tokens": {
+      "type": "array",
+      "description": "Up to 20 most used tokens: lowercased, stopwords removed, repeated letters collapsed",
+      "items": {
+        "type": "object",
+        "required": ["token", "count"],
+        "properties": {
+          "token": {"type": "string"},
+          "count": {"type": "integer", "minimum": 1}
+        }
+      }
+    },
+    "sample": {
+      "type": "array",
+      "description": "Up to 10 messages from the window, without author names",
+      "items": {
+        "type": "object",
+        "required": ["stream_time", "text"],
+        "properties": {
+          "stream_time": {"type": "number", "minimum": 0},
+          "text": {"type": "string"}
+        }
+      }
+    },
+    "source": {
+      "type": "string",
+      "description": "Known values: youtube, twitch, replay; other values are valid.",
+      "examples": ["youtube", "twitch", "replay"]
+    }
+  }
+}

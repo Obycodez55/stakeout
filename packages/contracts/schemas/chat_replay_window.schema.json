@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Obycodez55/stakeout/packages/contracts/chat_replay_window.schema.json",
+  "title": "ChatReplayWindow",
+  "description": "The recorded chat of one 10 s window of a replay, published once playback passes the window's end. See docs/rfcs/0002-m3-chat-hype.md §1.",
+  "type": "object",
+  "required": ["stream_id", "window_start", "window_end", "messages"],
+  "$defs": {
+    "ChatReplayMessage": {
+      "type": "object",
+      "required": ["stream_time", "author_hash", "text"],
+      "properties": {
+        "stream_time": {"type": "number", "minimum": 0},
+        "author_hash": {"type": "string"},
+        "text": {"type": "string"},
+        "emotes": {
+          "type": "array",
+          "items": {"type": "string"}
+        }
+      }
+    }
+  },
+  "properties": {
+    "stream_id": {
+      "type": "string",
+      "description": "Canonical stream ID of the replay run"
+    },
+    "window_start": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Seconds from the start of the replay where the window starts; a multiple of 10"
+    },
+    "window_end": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Seconds from the start of the replay where the window ends"
+    },
+    "chat_available": {
+      "type": "boolean",
+      "default": true,
+      "description": "False when the replay set has no recorded chat; messages is then empty and means nothing"
+    },
+    "messages": {
+      "type": "array",
+      "description": "The recorded messages with window_start <= stream_time < window_end",
+      "items": {"$ref": "#/$defs/ChatReplayMessage"}
+    }
+  }
+}

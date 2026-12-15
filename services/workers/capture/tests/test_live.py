@@ -1,6 +1,7 @@
 import asyncio
 import functools
 import http.server
+import itertools
 import subprocess
 import threading
 import urllib.request
@@ -17,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from structlog.testing import capture_logs
 
 from stakeout_capture.live import CaptureWorker, broadcast_live, make_pipeline
-from stakeout_capture.pipeline import CHUNK_BYTES
+from stakeout_capture.pipeline import CHUNK_BYTES, CapturedFrame
 from stakeout_contracts import CaptureEnded, CaptureRequested, MediaSegment
 from stakeout_shared.bus import CAPTURE_ENDED, CAPTURE_SEGMENT
 from stakeout_shared.capture_switch import set_switch
@@ -61,8 +62,8 @@ class FakePipeline:
             self.first_sample_at = datetime.now(UTC)
         return b"\0" * CHUNK_BYTES
 
-    async def take_frames(self, start_ms: int, end_ms: int) -> list[tuple[int, bytes]]:
-        return [(start_ms, b"jpeg")] if start_ms % 20_000 == 0 else []
+    async def take_frames(self, start_ms: int, end_ms: int) -> list[CapturedFrame]:
+        return [CapturedFrame(start_ms, "scheduled", b"jpeg")] if start_ms % 20_000 == 0 else []
 
     def exit_codes(self) -> list[int | None]:
         return [0, 0]
@@ -71,21 +72,32 @@ class FakePipeline:
         self.stopped.set()
 
 
+class SceneCutPipeline(FakePipeline):
+    async def take_frames(self, start_ms: int, end_ms: int) -> list[CapturedFrame]:
+        return [CapturedFrame(start_ms + 1_500, "scene_change", b"jpeg")]
+
+
 class SilentPipeline(FakePipeline):
     async def read_chunk(self, stall_seconds: float) -> bytes:
         raise TimeoutError
 
 
 class Pipelines:
+    kind: type[FakePipeline] = FakePipeline
+
     def __init__(self, *plans: int | None) -> None:
         self.plans = list(plans)
         self.made: list[FakePipeline] = []
 
     def __call__(self, stream: Any) -> FakePipeline:
         plan = self.plans.pop(0) if len(self.plans) > 1 else self.plans[0]
-        pipeline = FakePipeline(plan)
+        pipeline = self.kind(plan)
         self.made.append(pipeline)
         return pipeline
+
+
+class ScenePipelines(Pipelines):
+    kind = SceneCutPipeline
 
 
 async def eventually(check: Callable[[], Awaitable[bool]], within: float = 10.0) -> None:
@@ -233,6 +245,21 @@ async def test_a_request_starts_a_capture_that_publishes_live_segments(
     assert published[4][1].frames is not None
     assert [f.stream_time for f in published[4][1].frames] == [offset + 20.0]
     assert all(seg.frames is None for _, seg in published[1:4])
+
+
+async def test_scene_frames_are_published_on_the_segment_that_contains_them(
+    make_worker: MakeWorker, database: AsyncEngine, redis: Any
+) -> None:
+    await add_stream(database, broadcast_started_at=BROADCAST_START)
+    worker = await make_worker(ScenePipelines(2))
+    await worker.handle_request(request(broadcast_started_at=BROADCAST_START))
+    await eventually(lambda: _count(redis, 2))
+
+    published = [seg for _, seg in await segments(redis)][:2]
+    for seg in published:
+        assert seg.frames is not None
+        [frame] = seg.frames
+        assert (frame.reason, frame.stream_time) == ("scene_change", seg.stream_time + 1.5)
 
 
 async def _count(redis: Any, n: int) -> bool:
@@ -485,19 +512,22 @@ async def test_heartbeats_record_progress(
 
 
 @pytest.fixture
-def local_hls(streamlink: None, tmp_path: Path) -> Iterator[Callable[[float], str]]:
+def local_hls(streamlink: None, tmp_path: Path) -> Iterator[Callable[..., str]]:
     handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(tmp_path))
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     encoders: list[subprocess.Popen[bytes]] = []
 
-    def start(seconds: float) -> str:
+    def start(seconds: float, cuts: bool = False) -> str:
+        video = "testsrc=size=320x180:rate=10"
+        if cuts:
+            video += ",geq=lum='if(lt(mod(T,8),4),40,215)':cb=128:cr=128"
         encoders.append(
             subprocess.Popen(
                 [
                     "ffmpeg", "-hide_banner", "-loglevel", "error", "-re",
                     "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
-                    "-f", "lavfi", "-i", "testsrc=size=320x180:rate=10",
+                    "-f", "lavfi", "-i", video,
                     "-t", str(seconds), "-c:v", "libx264", "-g", "10", "-c:a", "aac",
                     "-f", "hls", "-hls_time", "1", "-hls_list_size", "0",
                     "-hls_playlist_type", "event", str(tmp_path / "live.m3u8"),
@@ -529,7 +559,7 @@ async def test_a_local_hls_stream_is_captured_until_it_ends(
     settings: Settings,
     database: AsyncEngine,
     redis: Any,
-    local_hls: Callable[[float], str],
+    local_hls: Callable[..., str],
 ) -> None:
     url = local_hls(18)
     await eventually(lambda: _playlist_ready(url))
@@ -566,11 +596,39 @@ async def test_a_local_hls_stream_is_captured_until_it_ends(
     ]
 
 
+async def test_a_local_hls_stream_with_cuts_publishes_scene_change_frames(
+    settings: Settings,
+    database: AsyncEngine,
+    redis: Any,
+    local_hls: Callable[..., str],
+) -> None:
+    url = local_hls(22, cuts=True)
+    await eventually(lambda: _playlist_ready(url))
+    await add_stream(database, stream_id="hls:0123456789abcdef", platform="hls", url=url)
+    async with create_s3_client(settings.storage) as s3:
+        worker = CaptureWorker(
+            settings, database, redis, s3, pipelines=make_pipeline, check_live=broadcast_live
+        )
+        await worker.handle_request(request(stream_id="hls:0123456789abcdef", media_url=url))
+        await eventually(lambda: _no_captures(worker), within=60)
+
+    published = [seg for _, seg in await segments(redis)]
+    frames = [(seg, f) for seg in published for f in seg.frames or []]
+    scenes = [(seg, f) for seg, f in frames if f.reason == "scene_change"]
+    assert len(scenes) >= 3
+    for seg, frame in scenes:
+        assert seg.stream_time <= frame.stream_time < seg.stream_time + 5.0
+    times = [f.stream_time for _, f in scenes]
+    assert all(2.0 <= b - a <= 6.0 for a, b in itertools.pairwise(times))
+    scheduled = [f.stream_time for _, f in frames if f.reason == "scheduled"]
+    assert all(abs(s - t) >= 2.0 for s in scheduled for t in times)
+
+
 async def test_the_kill_switch_stops_a_real_pipeline(
     settings: Settings,
     database: AsyncEngine,
     redis: Any,
-    local_hls: Callable[[float], str],
+    local_hls: Callable[..., str],
 ) -> None:
     url = local_hls(120)
     await eventually(lambda: _playlist_ready(url))

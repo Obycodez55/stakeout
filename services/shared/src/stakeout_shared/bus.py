@@ -21,6 +21,9 @@ CAPTURE_SEGMENT = "stakeout.capture.segment"
 CAPTURE_REQUESTED = "stakeout.capture.requested"
 CAPTURE_ENDED = "stakeout.capture.ended"
 PERCEPTION_TRANSCRIPT = "stakeout.perception.transcript"
+PERCEPTION_ENERGY = "stakeout.perception.energy"
+PERCEPTION_CHAT = "stakeout.perception.chat"
+CHAT_REPLAY = "stakeout.chat.replay"
 
 BATCH_SIZE = 10
 MAX_BLOCK_MS = 1000
@@ -43,7 +46,12 @@ def encode_envelope(type: str, id: str, payload: BaseModel | Mapping[str, Any]) 
 
 
 def build_dlq_entry(
-    fields: Mapping[Any, Any], error: str, stage: str, deliveries: int, failed_at: datetime
+    fields: Mapping[Any, Any],
+    error: str,
+    stage: str,
+    deliveries: int,
+    failed_at: datetime,
+    source_stream: str,
 ) -> dict[Any, Any]:
     return {
         **fields,
@@ -51,11 +59,23 @@ def build_dlq_entry(
         "stage": stage,
         "deliveries": str(deliveries),
         "failed_at": failed_at.isoformat(),
+        "source_stream": source_stream,
     }
 
 
 def log_unknown_value(field: str, value: object) -> None:
     log.info("bus.unknown_value", field=field, value=value)
+
+
+def trim_threshold_ms(bus: BusSettings) -> int:
+    return int((time.time() - bus.retention_hours * 3600) * 1000)
+
+
+async def publish_envelope(
+    redis: Redis, stream: str, envelope: Mapping[str, str], bus: BusSettings
+) -> str:
+    fields: Any = dict(envelope)
+    return _text(await redis.xadd(stream, fields, minid=trim_threshold_ms(bus), approximate=True))
 
 
 async def publish(
@@ -66,10 +86,7 @@ async def publish(
     payload: BaseModel | Mapping[str, Any],
     bus: BusSettings,
 ) -> str:
-    retention_hours = bus.retention_hours
-    min_ms = int((time.time() - retention_hours * 3600) * 1000)
-    fields: Any = encode_envelope(type, id, payload)
-    entry_id = _text(await redis.xadd(stream, fields, minid=min_ms, approximate=True))
+    entry_id = await publish_envelope(redis, stream, encode_envelope(type, id, payload), bus)
     log.info("bus.published", stream=stream, type=type, msg_id=id, entry_id=entry_id)
     return entry_id
 
@@ -371,7 +388,9 @@ class _Consumer[M: BaseModel]:
     async def _dead_letter(
         self, entry_id: str, fields: Mapping[Any, Any], deliveries: int, error: str
     ) -> None:
-        entry = build_dlq_entry(fields, error, self.stage, deliveries, datetime.now(UTC))
+        entry = build_dlq_entry(
+            fields, error, self.stage, deliveries, datetime.now(UTC), self.stream
+        )
         async with self.redis.pipeline(transaction=True) as pipe:
             pipe.xadd(dlq_stream(self.stage), entry)
             pipe.xack(self.stream, self.group, entry_id)
