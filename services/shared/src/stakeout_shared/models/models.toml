@@ -2,11 +2,13 @@
 notes = ["ollama:qwen3-vl:4b-instruct"]
 fuser = ["ollama:qwen3-vl:4b-instruct"]
 stt = ["mlx:whisper-large-v3-turbo"]
+compiler = ["ollama:qwen3-vl:4b-instruct"]
 
 [profiles.cloud]
 notes = ["anthropic:claude-haiku-5-5", "groq:openai/gpt-oss-20b"]
 fuser = ["anthropic:claude-haiku-5-5", "groq:openai/gpt-oss-20b"]
 stt = ["groq:whisper-large-v3-turbo", "mlx:whisper-large-v3-turbo"]
+compiler = ["anthropic:claude-sonnet-5-5", "groq:openai/gpt-oss-120b"]
 
 [roles.notes]
 timeout_seconds = 15
@@ -17,11 +19,23 @@ timeout_seconds = 30
 [roles.stt]
 timeout_seconds = 10
 
+[roles.compiler]
+timeout_seconds = 30
+
 # Anthropic list prices for prompts up to 100K tokens; longer prompts bill at $0.50 / $2.50.
 [prices."anthropic:claude-haiku-5-5"]
 input_per_mtok = "0.10"
 output_per_mtok = "0.50"
 cached_input_per_mtok = "0.01"
+
+[prices."anthropic:claude-sonnet-5-5"]
+input_per_mtok = "2.00"
+output_per_mtok = "10.00"
+cached_input_per_mtok = "0.10"
+
+[prices."groq:openai/gpt-oss-120b"]
+input_per_mtok = "0.15"
+output_per_mtok = "0.60"
 
 # Groq lists no cached-input price, so a call that reports cached tokens logs a null cost.
 [prices."groq:openai/gpt-oss-20b"]

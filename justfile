@@ -90,3 +90,6 @@ dlq *args:
 
 bus-tail stream:
     uv run python -m stakeout_shared.bus {{stream}}
+
+eval-compiler *args:
+    uv run stakeout-evals compiler {{args}}

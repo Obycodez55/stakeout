@@ -153,22 +153,12 @@ class _FlatNamesSource(PydanticBaseSettingsSource):
         return nested
 
 
-class Settings(BaseSettings):
+class _EnvSettings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=ENV_FILE,
         env_nested_delimiter="__",
         extra="ignore",
     )
-
-    database: DatabaseSettings
-    redis: RedisSettings
-    storage: StorageSettings
-    bus: BusSettings = Field(default_factory=BusSettings)
-    models: ModelsSettings = Field(default_factory=ModelsSettings)
-    capture: CaptureSettings = Field(default_factory=CaptureSettings)
-    chat: ChatSettings = Field(default_factory=ChatSettings)
-    hype: HypeSettings = Field(default_factory=HypeSettings)
-    auth: AuthSettings = Field(default_factory=AuthSettings)
 
     @classmethod
     def settings_customise_sources(
@@ -186,6 +176,22 @@ class Settings(BaseSettings):
             dotenv_settings,
             file_secret_settings,
         )
+
+
+class Settings(_EnvSettings):
+    database: DatabaseSettings
+    redis: RedisSettings
+    storage: StorageSettings
+    bus: BusSettings = Field(default_factory=BusSettings)
+    models: ModelsSettings = Field(default_factory=ModelsSettings)
+    capture: CaptureSettings = Field(default_factory=CaptureSettings)
+    chat: ChatSettings = Field(default_factory=ChatSettings)
+    hype: HypeSettings = Field(default_factory=HypeSettings)
+    auth: AuthSettings = Field(default_factory=AuthSettings)
+
+
+class ModelsOnlySettings(_EnvSettings):
+    models: ModelsSettings = Field(default_factory=ModelsSettings)
 
 
 class SettingsError(Exception):
@@ -207,8 +213,16 @@ def _variable_name(loc: tuple[int | str, ...]) -> str:
 
 
 def get_settings() -> Settings:
+    return _load(Settings)
+
+
+def get_models_settings() -> ModelsSettings:
+    return _load(ModelsOnlySettings).models
+
+
+def _load[S: BaseSettings](cls: type[S]) -> S:
     try:
-        return Settings()
+        return cls()
     except ValidationError as exc:
         errors = exc.errors(include_url=False, include_input=False)
         raise SettingsError(

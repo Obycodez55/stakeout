@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 from stakeout_shared.logging import configure_logging
-from stakeout_shared.settings import Settings, SettingsError, get_settings
+from stakeout_shared.settings import Settings, SettingsError, get_models_settings, get_settings
 
 FLAT_ENV = {
     "DATABASE_URL": "postgresql://u:db-pass-123@localhost:5432/stakeout",
@@ -124,3 +124,15 @@ def test_the_youtube_api_key_is_optional_and_secret(monkeypatch: pytest.MonkeyPa
     assert key is not None
     assert key.get_secret_value() == "yt-key-789"
     assert "yt-key-789" not in repr(get_settings())
+
+
+def test_models_settings_load_without_the_infrastructure_settings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name in ("DATABASE_URL", "REDIS_URL", "DATABASE__URL", "REDIS__URL"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("MODELS__PROFILE", "cloud")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
+    loaded = get_models_settings()
+    assert loaded.profile == "cloud"
+    assert loaded.anthropic_api_key is not None
