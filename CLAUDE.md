@@ -51,7 +51,7 @@ An ADR records one decision that had real alternatives ([ADR-0003](docs/adr/0003
 
 - **Unit:** pure logic (hype scoring, trigger prefilters, dedupe, arbitration rules). Co-located `tests/` per package.
 - **Integration:** real Postgres, Redis and MinIO (Testcontainers), not mocks.
-- **Replay evals:** recorded streams with labeled expectations; a short set per PR, the full set nightly.
+- **Replay evals:** recorded streams with labeled expectations, run on demand (locally or by a hand-started workflow), never automatically. Every PR runs only the $0 synthetic check with stub models.
 - **Contract:** model providers and platform APIs (YouTube, Twitch) against the real services, nightly, not per commit.
 
 Details: [docs/CONVENTIONS.md](docs/CONVENTIONS.md).

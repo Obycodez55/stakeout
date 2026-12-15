@@ -97,8 +97,8 @@ Rules every part of the codebase follows without re-deciding them each time. The
 |---|---|---|
 | Unit | Pure logic: hype scoring, prefilters, dedupe, arbitration, URL → `stream_id` | Every PR |
 | Integration | Services against real Postgres, Redis, MinIO (Testcontainers) | Every PR |
-| Replay (short) | A small labeled replay set through the whole pipeline, local models allowed | Every PR |
-| Replay (full) | The full labeled set with production model config; reports accuracy, latency, cost | Nightly and before releases |
+| Replay (synthetic) | The synthetic set through the whole pipeline with stub models: checks the pipeline and scoring, not accuracy | Every PR |
+| Replay (real) | Labeled real sets with real models; reports accuracy, latency, cost against thresholds | On demand: `just eval` locally, or the hand-started Trigger evals workflow |
 | Contract | Model providers and platform APIs (YouTube, Twitch) against the real services | Nightly |
 | End to end | API and web app against a running stack | Before a feature is called done |
 
@@ -112,8 +112,9 @@ Rules every part of the codebase follows without re-deciding them each time. The
 
 - Path filters run only the jobs a change affects (Python, TypeScript, contracts, docs-only). A contracts change runs both languages' jobs.
 - One workflow, `ci.yml`, on every PR and every push to `main`. Its final job, **`ci`**, is the required check: it depends on the others and fails if any of them failed, so jobs can be split or renamed without touching branch protection.
-- Jobs: secret scan (gitleaks, full history) · lint + type-check (both languages) · unit + integration tests · contract drift check · migration drift check *(when it lands)* · short replay suite · Docker build *(when it lands)*.
-- `nightly.yml`: full replay suite, contract tests, dependency audit.
+- Jobs: secret scan (gitleaks, full history) · lint + type-check (both languages) · unit + integration tests · contract drift check · migration drift check *(when it lands)* · synthetic replay check · Docker build *(when it lands)*.
+- `nightly.yml`: contract tests, dependency audit.
+- `trigger-evals.yml`: real replay evals, started by hand (`workflow_dispatch`), with media from the private R2 bucket ([RFC 0003](rfcs/0003-m4-triggers-alerts.md) §9).
 - **Every job sets `timeout-minutes`.** Concurrency groups cancel superseded runs on the same PR.
 - The `ci` gate fails if any job failed or was cancelled; a job skipped by its path filter counts as passing. Path filters use `dorny/paths-filter`; the secret scan always runs.
 - Third-party actions are pinned to a full commit SHA with the version in a comment. Runners are pinned (`ubuntu-24.04`, never `-latest`); ffmpeg comes from that image's apt repository and the job prints `ffmpeg -version`. Gitleaks runs as its pinned binary.

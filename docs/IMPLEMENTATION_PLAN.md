@@ -76,7 +76,9 @@ Design and slices: [RFC 0002](rfcs/0002-m3-chat-hype.md). Twitch chat follows Yo
 | 4.5 | Automatic and hype alerts | Key-moment alerts for users with no triggers; "Should I tune in?" on hype spikes, with cooldowns | Replays produce a handful of well-timed automatic alerts, not a flood |
 | 4.6 | Telegram bot | Link account, follow a stream by link, receive alerts, 👍/👎 feedback stored in `feedback` | Full flow works from Telegram on a live stream |
 | 4.7 | Web push ∥ | VAPID keys, subscription storage, delivery worker | A browser receives an alert push |
-| 4.8 | Trigger evals in CI | Precision/recall/latency for triggers in the eval runner; short replay suite on every PR, full suite nightly | CI fails when trigger accuracy drops below the set threshold |
+| 4.8 | Trigger evals | Precision/recall/latency for triggers in the eval runner; synthetic check on every PR; real sets on demand, locally or by a hand-started workflow | An eval run fails when trigger accuracy drops below the set threshold |
+
+Design and slices: [RFC 0003](rfcs/0003-m4-triggers-alerts.md). Telegram creates accounts in M4 (web sign-up is M5); Twitch alerts link to the live channel, with VOD links in M7; real evals run on demand rather than per PR or nightly; the M4 phases become thirteen sub-issues, with the cascade, alerts and evals each split in two.
 
 ---
 
