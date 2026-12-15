@@ -99,8 +99,16 @@ class HypeSettings(BaseModel):
     clip_low: float = -3.0
     clip_high: float = 6.0
     epsilon: float = Field(default=0.1, gt=0)
+    count_epsilon: float = Field(default=1.0, gt=0)
     sigmoid_center: float = 1.5
     sigmoid_scale: float = Field(default=0.75, gt=0)
+
+    @field_validator("window_seconds")
+    @classmethod
+    def _multiple_of_chat_window(cls, value: int) -> int:
+        if value % 10:
+            raise ValueError("window_seconds must be a multiple of the 10 s chat window")
+        return value
 
 
 class PlatformCaptureSettings(BaseModel):

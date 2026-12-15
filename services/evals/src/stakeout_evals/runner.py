@@ -112,6 +112,7 @@ async def _collect(
         status="failed" if failure else "complete",
         failure=failure,
         profile=config.profile,
+        pace=config.pace,
     )
     if pk is None:
         return collected

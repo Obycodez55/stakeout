@@ -202,3 +202,17 @@ def test_score_windows_skips_windows_with_no_signal() -> None:
     points = score_windows(signals, 0, list(range(0, 200, 10)), HYPE)
     assert 50 not in points
     assert len(points) == 19
+
+
+def test_one_moment_on_a_quiet_stream_does_not_read_as_a_peak() -> None:
+    quiet = [WindowSignals(chat_rate=2.0, audio_energy=-40.0, moment_density=0.0)] * 20
+    current = WindowSignals(chat_rate=2.0, audio_energy=-40.0, moment_density=1.0)
+    point = score_window(current, quiet, HYPE)
+    assert point is not None
+    assert point.components["moment_density"]["z"] == pytest.approx(1.0 / HYPE.count_epsilon)
+    assert point.score < 70
+
+
+def test_the_hype_window_must_be_a_multiple_of_the_chat_window() -> None:
+    with pytest.raises(ValueError, match="multiple"):
+        HypeSettings(window_seconds=15)

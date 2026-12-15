@@ -161,6 +161,7 @@ async def _delete_prefix(s3: S3Client, bucket: str, prefix: str) -> None:
 async def delete_run(engine: AsyncEngine, s3: S3Client, bucket: str, run: RunInfo) -> None:
     if run.running:
         raise RuntimeError(f"{run.stream_id} is still running; let it finish first")
+    await _delete_prefix(s3, bucket, run.prefix)
     async with engine.begin() as conn:
         await conn.execute(
             update(ModelCall).where(ModelCall.stream_id == run.stream_pk).values(stream_id=None)
@@ -168,7 +169,6 @@ async def delete_run(engine: AsyncEngine, s3: S3Client, bucket: str, run: RunInf
         for table in RUN_TABLES:
             await conn.execute(delete(table).where(table.stream_id == run.stream_pk))
         await conn.execute(delete(Stream).where(Stream.id == run.stream_pk))
-    await _delete_prefix(s3, bucket, run.prefix)
     log.info("replay.cleaned", stream_id=run.stream_id)
 
 

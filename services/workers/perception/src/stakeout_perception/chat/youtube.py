@@ -156,6 +156,7 @@ class YouTubeChatSource:
 
     async def events(self) -> AsyncIterator[ChatEvent]:
         chat_id: str | None = None
+        down = False
         while True:
             if self.quota.exhausted:
                 yield ChatStatus(False, "quota_exhausted")
@@ -165,6 +166,9 @@ class YouTubeChatSource:
                 if chat_id is None:
                     chat_id = await self._chat_id()
                 async for batch in self._batches(chat_id):
+                    if down:
+                        down = False
+                        yield ChatStatus(True)
                     for raw in batch:
                         message = _parse_message(raw)
                         if message is not None and message.id not in self.seen:
@@ -180,6 +184,9 @@ class YouTubeChatSource:
                 return
             except (_TransientError, httpx.HTTPError) as exc:
                 self._record_failure(exc)
+                if not down:
+                    down = True
+                    yield ChatStatus(False, "disconnected")
                 delay = BACKOFF_SECONDS[min(self.consecutive_failures, len(BACKOFF_SECONDS)) - 1]
                 await self.clock.sleep(delay)
 
@@ -236,7 +243,7 @@ class YouTubeChatSource:
     async def _stream(self, chat_id: str) -> AsyncIterator[list[dict[str, Any]]]:
         self.quota.charge("streamList", CHAT_UNITS, video_id=self.video_id)
         started = self.clock.now()
-        delivered = 0
+        pages = 0
         async with self.http.stream(
             "GET", f"{self.base_url}/liveChat/messages/stream", params=self._params(chat_id)
         ) as response:
@@ -248,13 +255,12 @@ class YouTubeChatSource:
                 for page in objects:
                     self.page_token = page.get("nextPageToken", self.page_token)
                     items = page.get("items", [])
-                    delivered += len(items)
-                    if items:
-                        self.consecutive_failures = 0
+                    pages += 1
+                    self.consecutive_failures = 0
                     if any(i.get("snippet", {}).get("type") == CHAT_ENDED_EVENT for i in items):
                         raise _EndedError("chatEnded")
                     yield items
-        if delivered == 0 and (self.clock.now() - started).total_seconds() < MIN_STREAM_SECONDS:
+        if pages == 0 and (self.clock.now() - started).total_seconds() < MIN_STREAM_SECONDS:
             raise _TransientError("connection closed with nothing delivered")
 
     async def _poll(self, chat_id: str) -> AsyncIterator[list[dict[str, Any]]]:

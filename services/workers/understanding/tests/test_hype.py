@@ -176,6 +176,15 @@ def energy_after(clock: float) -> AudioEnergy:
     )
 
 
+async def close_session(database: AsyncEngine, last_seq: int) -> None:
+    async with database.begin() as conn:
+        await conn.execute(
+            update(CaptureSession)
+            .where(CaptureSession.id == CAPTURE_ID)
+            .values(ended_at=func.now(), last_seq=last_seq)
+        )
+
+
 def ended(last_seq: int | None) -> CaptureEnded:
     return CaptureEnded(
         stream_id=STREAM_ID, capture_id=CAPTURE_ID, last_seq=last_seq, reason="stream_ended"
@@ -276,12 +285,24 @@ async def test_capture_ended_flushes_the_windows_still_waiting(
     await meter.on_energy(energy_after(250.0))
     assert max(await starts(database)) == 210
 
+    await close_session(database, 47)
     await meter.on_capture_ended(ended(47))
     assert max(await starts(database)) == 230
     assert await starts(database) == list(range(0, 240, 10))
 
     await meter.on_capture_ended(ended(47))
     assert len(await points(database)) == 24
+
+
+async def test_capture_ended_keeps_the_hold_while_another_session_is_open(
+    database: AsyncEngine, stream_pk: uuid.UUID, meter: HypeMeter
+) -> None:
+    await seed(database, stream_pk, range(0, 24))
+    await meter.on_energy(energy_after(250.0))
+    assert max(await starts(database)) == 210
+
+    await meter.on_capture_ended(ended(47))
+    assert max(await starts(database)) == 210
 
 
 async def test_capture_ended_waits_for_the_last_transcript_chunk(

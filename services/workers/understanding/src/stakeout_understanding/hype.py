@@ -15,8 +15,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from stakeout_contracts import AudioEnergy, CaptureEnded, ChatWindow, TranscriptChunk
 from stakeout_shared.bus import PERCEPTION_CHAT, PERCEPTION_ENERGY, consume
 from stakeout_shared.db import AudioEnergy as EnergyRow
+from stakeout_shared.db import CaptureSession, FuserRun, HypePoint, Moment
 from stakeout_shared.db import ChatWindow as ChatRow
-from stakeout_shared.db import FuserRun, HypePoint, Moment
 from stakeout_shared.db import TranscriptChunk as TranscriptRow
 from stakeout_shared.settings import HypeSettings, Settings
 from stakeout_understanding.common import (
@@ -94,8 +94,8 @@ def window_z(
     min_samples = max(1, hype.warmup_windows // 2)
     out: dict[str, tuple[float, float]] = {}
 
-    def z_of(x: float, history: Sequence[float]) -> float:
-        return robust_z(x, history, epsilon=hype.epsilon, low=hype.clip_low, high=hype.clip_high)
+    def z_of(x: float, history: Sequence[float], epsilon: float = hype.epsilon) -> float:
+        return robust_z(x, history, epsilon=epsilon, low=hype.clip_low, high=hype.clip_high)
 
     for name in ("chat_rate", "audio_energy", "moment_density", "speech_pace"):
         x: float | None = getattr(current, name)
@@ -103,7 +103,8 @@ def window_z(
             continue
         history = [v for b in baseline if (v := getattr(b, name)) is not None]
         if len(history) >= min_samples:
-            out[name] = (x, z_of(x, history))
+            epsilon = hype.count_epsilon if name == "moment_density" else hype.epsilon
+            out[name] = (x, z_of(x, history, epsilon))
 
     if current.chat_counts is not None:
         windows = [b.chat_counts for b in baseline if b.chat_counts is not None]
@@ -113,7 +114,10 @@ def window_z(
             else:
                 token = _top_token(current.chat_counts)
                 count = current.chat_counts[token]
-                out["chat_burst"] = (float(count), z_of(count, [w.get(token, 0) for w in windows]))
+                out["chat_burst"] = (
+                    float(count),
+                    z_of(count, [w.get(token, 0) for w in windows], hype.count_epsilon),
+                )
     return out
 
 
@@ -208,6 +212,8 @@ class HypeMeter:
         if extent is None:
             return
         first, last_data, present = extent
+        if clock is None and await self._has_open_session(db, pk):
+            clock = float(last_data)
         last_ripe = last_data if clock is None else min(ripe_through(clock, self.hype), last_data)
         if last is None:
             if not warmed_up(first, last_ripe, self.hype):
@@ -248,6 +254,14 @@ class HypeMeter:
                 )
             )
         log.info("hype.points", count=len(points), first=min(points), last=max(points))
+
+    async def _has_open_session(self, db: AsyncSession, pk: uuid.UUID) -> bool:
+        open_id = await db.scalar(
+            select(CaptureSession.id).where(
+                CaptureSession.stream_id == pk, CaptureSession.ended_at.is_(None)
+            )
+        )
+        return open_id is not None
 
     async def _extent(
         self, db: AsyncSession, pk: uuid.UUID

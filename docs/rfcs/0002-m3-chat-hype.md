@@ -26,6 +26,7 @@ A separate process in the perception package, `stakeout-perception chat`, with i
 - **Start:** it consumes `stakeout.capture.requested` and `stakeout.capture.ended` on its own consumer group. A stream's chat starts when it has an open capture session of any source; one task per stream however many sessions or requests arrive.
 - **Stop:** when the stream has had no open session for 60 s, so a capture restart doesn't drop chat.
 - **Recovery:** on startup it opens chat for every stream with a capture session whose `ended_at` is null.
+- **Instances:** exactly one chat process runs at a time. Two would each recover every open stream, overwrite each other's raw minute files and each spend the daily YouTube quota, which is held in memory. Running more than one needs a lease per stream first.
 - **Kill switch:** doesn't apply. Chat reads official APIs; the switch exists for server capture's terms-of-service risk.
 
 *Alternative:* a second task per stream in the capture worker. Start, stop and recovery for free, but DESIGN §5.4 says chat runs in both capture modes, so M6 extension sessions (no server capture) would need it moved, and a chat bug would share a process with every capture pipeline.
@@ -34,7 +35,7 @@ A separate process in the perception package, `stakeout-perception chat`, with i
 
 - **Chat id:** `videos.list` → `liveStreamingDetails.activeLiveChatId` (1 quota unit). Auth is an API key, `YOUTUBE_API_KEY`; only public chat is read.
 - **Main path:** `liveChatMessages.streamList` (server streaming, 5 units per call), one connection per stream, reconnecting with the last page token whenever it closes. Every call is logged (`chat.youtube.call`, with units). Measured on the first live run: YouTube closes the connection about every 10 s, so `streamList` costs about 1,800 units per stream-hour, the same as polling. Errors retry after 2, 5, 15, 30 s, reset by a good batch.
-- **Polling fallback:** when `streamList` fails 3 times within 2 minutes (an error, or a connection that closes in under 30 s having delivered nothing), the stream switches to `liveChatMessages.list` every `max(pollingIntervalMillis, 10 s)`, about 1,800 units per stream-hour, and stays on it until its capture ends. Switching back and forth would double-count quota for no gain.
+- **Polling fallback:** when `streamList` fails 3 times within 2 minutes (an error, or a connection that closes in under 30 s before delivering a page, empty or not), the stream switches to `liveChatMessages.list` every `max(pollingIntervalMillis, 10 s)`, about 1,800 units per stream-hour, and stays on it until its capture ends. Switching back and forth would double-count quota for no gain. A failure marks the stream's chat unavailable (`disconnected`) until the next page arrives, so an outage reads as `chat_available = false`, not as a lull.
 - **Quota:** the default is 10,000 units a day, reset at midnight Pacific Time. On `quotaExceeded` every YouTube chat stops until the reset, logs `chat.quota_exhausted`, and its windows are `chat_available = false`. Capture and everything else keep running. At ~1,800 units per stream-hour the default quota covers about 5.5 stream-hours a day; that is accepted for M3, and a quota increase is requested before the beta.
 - **Dedupe:** by YouTube message id on both paths, so an overlap at the switch never counts a message twice.
 - Chat disabled or members-only: `chat_available = false` for the stream's life, and `chat.unavailable` logged with the reason.
@@ -144,7 +145,7 @@ Speech intensity is pace only: Whisper rarely writes exclamation marks, so they'
 
 ### Score
 
-1. Each signal becomes a robust z-score, `(x − median) / (1.4826 × MAD + ε)`, over the stream's previous 20 minutes (120 windows), clipped to [−3, +6]. Median and MAD keep a stream that's loud throughout from reading as hype, and one spike from moving the baseline.
+1. Each signal becomes a robust z-score, `(x − median) / (1.4826 × MAD + ε)`, over the stream's previous 20 minutes (120 windows), clipped to [−3, +6]. Median and MAD keep a stream that's loud throughout from reading as hype, and one spike from moving the baseline. ε is 0.1 for continuous signals and 1 for count signals (chat burst, moment density), whose MAD is often 0: with 0.1, one new word or one moment on a quiet stream would read as z = 10 and clip to +6 on its own.
 2. An unavailable signal (`chat_available = false`, no chat on HLS, a gap in capture) is dropped and the remaining weights are rescaled to sum to 1. It never counts as zero. With no signal available, no point is written.
 3. `S` = weighted sum; `hype = round(100 × sigmoid((S − 1.5) / 0.75))`. An ordinary window (S ≈ 0) scores ~12, S = 1.5 scores 50, S ≥ 3.5 scores 90+. A real lull can still go below.
 4. No points until the stream has 3 minutes (18 windows) of baseline; then the first 3 minutes are backfilled.
@@ -153,7 +154,7 @@ Speech intensity is pace only: Whisper rarely writes exclamation marks, so they'
 ### When and where
 
 - A hype handler in the understanding worker consumes `ChatWindow`, `AudioEnergy` and `TranscriptChunk`, and reads moments from the database (no moment event is added).
-- The point for window w is computed once, when the handler first sees any input with `stream_time ≥ w_end + 30 s`: chat is ready at +15 s, energy almost at once, moments at ~+30 s p90. The clock is `stream_time`. At fast pace chat keeps up with playback but energy, STT and the fuser fall behind, so a fast replay scores hype from chat alone; that is why real-set evals run at realtime pace (§5). A signal not in the database by then counts as missing and logs `hype.signal_late`; with a lagging local STT the point stays on time, just without speech and moments. Open windows are flushed on `CaptureEnded`.
+- The point for window w is computed once, when the handler first sees any input with `stream_time ≥ w_end + 30 s`: chat is ready at +15 s, energy almost at once, moments at ~+30 s p90. The clock is `stream_time`. At fast pace chat keeps up with playback but energy, STT and the fuser fall behind, so a fast replay scores hype from chat alone; that is why real-set evals run at realtime pace (§5). A signal not in the database by then counts as missing and logs `hype.signal_late`; with a lagging local STT the point stays on time, just without speech and moments. Open windows are flushed on `CaptureEnded`, unless the stream has another open capture session, which keeps the normal 30 s hold.
 - Points land ~40 s after their window ends: fine for a graph. Whether "Should I tune in?" needs faster is M4's question.
 
 ### `hype_points`

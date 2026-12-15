@@ -36,6 +36,7 @@ class TimingError:
     count: int
     median_s: float | None
     p90_s: float | None
+    bias_s: float | None = None
 
 
 @dataclass(frozen=True)
@@ -109,6 +110,7 @@ def timing_error(errors: Sequence[float]) -> TimingError:
         count=len(absolute),
         median_s=median(absolute) if absolute else None,
         p90_s=percentile(absolute, 90),
+        bias_s=median(errors) if errors else None,
     )
 
 

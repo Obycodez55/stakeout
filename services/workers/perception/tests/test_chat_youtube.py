@@ -183,10 +183,20 @@ async def test_failures_spread_over_more_than_two_minutes_do_not_switch(
 async def test_a_connection_that_closes_at_once_with_nothing_is_a_failure(
     youtube: FakeYouTube, clock: FakeClock
 ) -> None:
-    youtube.streams = [[page()]] * FALLBACK_FAILURES
+    youtube.streams = [[]] * FALLBACK_FAILURES
     youtube.lists = [[page(item("m1"))]]
     assert ids(await collect(source(youtube, clock))) == ["m1"]
     assert len(youtube.calls("/stream")) == FALLBACK_FAILURES
+
+
+async def test_a_failed_connection_marks_chat_unavailable_until_pages_resume(
+    youtube: FakeYouTube, clock: FakeClock
+) -> None:
+    youtube.streams = [[], [page(item("m1"))]]
+    events = await collect(source(youtube, clock))
+    assert events[0] == ChatStatus(False, "disconnected")
+    assert events[1] == ChatStatus(True)
+    assert ids(events) == ["m1"]
 
 
 async def test_a_long_connection_with_nothing_is_not_a_failure(

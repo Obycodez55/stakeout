@@ -60,6 +60,7 @@ class Collected(BaseModel):
     status: Literal["complete", "failed"]
     failure: str | None = None
     profile: str
+    pace: str | None = None
     moments: list[MomentRecord] = Field(default_factory=list)
     hype: HypeCollected = Field(default_factory=lambda: HypeCollected(available=False))
     model_calls: list[ModelUsage] = Field(default_factory=list)
@@ -166,6 +167,7 @@ def _moment_lines(moments: dict[str, Any]) -> list[str]:
     lines = [
         f"moments: recall {hit_count}/{moments['label_count']} ({_ratio(moments['recall'])})"
         f", timing error median {_seconds(timing['median_s'])} p90 {_seconds(timing['p90_s'])}"
+        f", bias {_seconds(timing.get('bias_s'))}"
         f", duplicates {len(moments['duplicates'])}" + _precision(moments)
     ]
     for hit in moments["hits"]:
@@ -190,6 +192,7 @@ def _hype_lines(hype: dict[str, Any]) -> list[str]:
         f"hype: {hype['point_count']} points, {len(hype['peaks'])} peaks"
         f", peak recall {_ratio(hype['recall'])}, precision {_ratio(hype['precision'])}"
         f", timing error median {_seconds(timing['median_s'])} p90 {_seconds(timing['p90_s'])}"
+        f", bias {_seconds(timing.get('bias_s'))}"
         f", {len(hype['peaks_in_quiet'])} in quiet ranges"
     ]
     lines += [f"  missed peak at {_clock(at)}" for at in hype["missed"]]
@@ -211,7 +214,8 @@ def format_summary(report: dict[str, Any]) -> str:
     models = ", ".join(
         f"{m['provider']}:{m['model']} {m['role']} x{m['calls']}" for m in cost["models"]
     )
-    lines += [f"profile {collected['profile']}; models: {models or 'none called'}"]
+    pace = collected.get("pace") or "unknown"
+    lines += [f"profile {collected['profile']}, pace {pace}; models: {models or 'none called'}"]
     lines += _moment_lines(scores["moments"])
     lines += _hype_lines(scores["hype"])
     roles = ", ".join(
