@@ -7,6 +7,13 @@ from pathlib import Path
 import httpx
 
 from stakeout_evals.collect import NotReadyError
+from stakeout_evals.compiler_eval import (
+    PASS_THRESHOLD,
+    format_compiler_summary,
+    load_samples,
+    run_samples,
+    write_compiler_report,
+)
 from stakeout_evals.labels import read_labels
 from stakeout_evals.report import (
     Collected,
@@ -23,11 +30,19 @@ from stakeout_evals.runner import (
     new_run_id,
     run_eval,
 )
+from stakeout_shared.compiler import COMPILER_ROLE, compile_trigger
 from stakeout_shared.db import create_engine
 from stakeout_shared.logging import configure_logging
+from stakeout_shared.models import Models
 from stakeout_shared.redis import create_redis
 from stakeout_shared.replays import read_manifest
-from stakeout_shared.settings import Settings, SettingsError, get_settings
+from stakeout_shared.settings import (
+    ModelsSettings,
+    Settings,
+    SettingsError,
+    get_models_settings,
+    get_settings,
+)
 
 DEFAULT_API_URL = "http://127.0.0.1:8000"
 HTTP_TIMEOUT_SECONDS = 30.0
@@ -67,6 +82,21 @@ async def _run(
     return 0 if collected.status == "complete" else 1
 
 
+async def _compile_samples(
+    settings: ModelsSettings, samples_path: Path, min_pass: int, results_dir: Path
+) -> int:
+    samples = load_samples(samples_path)
+    models = Models.from_settings(settings, None, [COMPILER_ROLE])
+    try:
+        result = await run_samples(samples, lambda text: compile_trigger(models, text))
+    finally:
+        await models.aclose()
+    path = write_compiler_report(results_dir, result, profile=settings.profile)
+    print(format_compiler_summary(result, min_pass))
+    print(f"\nreport: {path}")
+    return 0 if result.passed >= min_pass else 1
+
+
 def _score(run_id: str, replays_dir: Path, results_dir: Path) -> int:
     path = find_report(results_dir, run_id)
     collected = Collected.model_validate(read_report(path)["collected"])
@@ -90,12 +120,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     run.add_argument("--pace", choices=["realtime", "fast"], default="realtime")
     score = sub.add_parser("score", help="score an existing run again without replaying")
     score.add_argument("run_id")
+    compiler = sub.add_parser("compiler", help="compile the sample triggers and check the results")
+    compiler.add_argument("--samples", type=Path, default=Path("evals/compiler/samples.json"))
+    compiler.add_argument("--min-pass", type=int, default=PASS_THRESHOLD)
     args = parser.parse_args(argv)
     try:
         if args.command == "score":
             return _score(args.run_id, args.replays_dir, args.results_dir)
-        settings = get_settings()
         configure_logging()
+        if args.command == "compiler":
+            return asyncio.run(
+                _compile_samples(
+                    get_models_settings(), args.samples, args.min_pass, args.results_dir
+                )
+            )
+        settings = get_settings()
         return asyncio.run(
             _run(
                 settings,

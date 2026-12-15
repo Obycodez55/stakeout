@@ -107,6 +107,14 @@ def test_the_committed_models_file_resolves_both_profiles() -> None:
         ModelRef("groq", "whisper-large-v3-turbo"),
         ModelRef("mlx", "whisper-large-v3-turbo"),
     )
+    roles = ["compiler"]
+    assert resolve_roles(models_file, "local", {}, roles)["compiler"].models == (
+        ModelRef("ollama", "qwen3-vl:4b-instruct"),
+    )
+    assert resolve_roles(models_file, "cloud", {}, roles)["compiler"].models == (
+        ModelRef("anthropic", "claude-sonnet-5-5"),
+        ModelRef("groq", "openai/gpt-oss-120b"),
+    )
     for chain in [*local.values(), *cloud.values()]:
         for ref in chain.models:
             assert models_file.price(ref) is not None

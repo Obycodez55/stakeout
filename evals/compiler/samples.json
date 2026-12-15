@@ -1,0 +1,272 @@
+[
+  {
+    "id": "price",
+    "text": "tell me when they announce the price",
+    "expect": {
+      "status": "ok",
+      "kind": "one_shot",
+      "keyword_sets": [
+        [
+          "price",
+          "cost",
+          "costs",
+          "dollars"
+        ]
+      ]
+    }
+  },
+  {
+    "id": "release-date",
+    "text": "let me know when they say the release date",
+    "expect": {
+      "status": "ok",
+      "kind": "one_shot",
+      "keyword_sets": [
+        [
+          "release date",
+          "launch date",
+          "releases",
+          "coming out"
+        ]
+      ]
+    }
+  },
+  {
+    "id": "guest",
+    "text": "ping me when a guest joins the stream",
+    "expect": {
+      "status": "ok",
+      "kind": "one_shot",
+      "keyword_sets": [
+        [
+          "guest",
+          "joining",
+          "joins",
+          "welcome"
+        ]
+      ]
+    }
+  },
+  {
+    "id": "giveaway",
+    "text": "alert me every time they do a giveaway",
+    "expect": {
+      "status": "ok",
+      "kind": "repeating",
+      "keyword_sets": [
+        [
+          "giveaway",
+          "give away",
+          "giving away",
+          "winner"
+        ]
+      ]
+    }
+  },
+  {
+    "id": "sponsor",
+    "text": "notify me whenever a sponsor is mentioned",
+    "expect": {
+      "status": "ok",
+      "kind": "repeating",
+      "keyword_sets": [
+        [
+          "sponsor",
+          "sponsored",
+          "promo code",
+          "brought to you"
+        ]
+      ]
+    }
+  },
+  {
+    "id": "subscribe",
+    "text": "tell me each time they ask people to subscribe",
+    "expect": {
+      "status": "ok",
+      "kind": "repeating",
+      "keyword_sets": [
+        [
+          "subscribe",
+          "subscribed",
+          "hit the bell",
+          "follow"
+        ]
+      ]
+    }
+  },
+  {
+    "id": "boss",
+    "text": "when they beat the final boss",
+    "expect": {
+      "status": "ok",
+      "kind": "one_shot",
+      "keyword_sets": [
+        [
+          "boss",
+          "beat",
+          "defeated",
+          "killed"
+        ]
+      ]
+    }
+  },
+  {
+    "id": "winner",
+    "text": "tell me who wins the match, once",
+    "expect": {
+      "status": "ok",
+      "kind": "one_shot",
+      "keyword_sets": [
+        [
+          "win",
+          "wins",
+          "won",
+          "winner"
+        ]
+      ]
+    }
+  },
+  {
+    "id": "trade",
+    "text": "every time they talk about a trade",
+    "expect": {
+      "status": "ok",
+      "kind": "repeating",
+      "keyword_sets": [
+        [
+          "trade",
+          "traded",
+          "trading",
+          "swap"
+        ]
+      ]
+    }
+  },
+  {
+    "id": "name-mention",
+    "text": "tell me when they mention Dr. Okafor",
+    "expect": {
+      "status": "ok",
+      "kind": "one_shot",
+      "keyword_sets": [
+        [
+          "okafor"
+        ]
+      ]
+    }
+  },
+  {
+    "id": "cancel",
+    "text": "let me know if they cancel the show",
+    "expect": {
+      "status": "ok",
+      "kind": "one_shot",
+      "keyword_sets": [
+        [
+          "cancel",
+          "canceled",
+          "cancelled",
+          "called off"
+        ]
+      ]
+    }
+  },
+  {
+    "id": "apology",
+    "text": "when the streamer apologizes",
+    "expect": {
+      "status": "ok",
+      "kind": "one_shot",
+      "keyword_sets": [
+        [
+          "sorry",
+          "apologize",
+          "apologise",
+          "apology"
+        ]
+      ]
+    }
+  },
+  {
+    "id": "emotional",
+    "text": "tell me when they get emotional",
+    "expect": {
+      "status": "ok",
+      "kind": "one_shot",
+      "keyword_sets": [
+        [
+          "cry",
+          "crying",
+          "tears",
+          "emotional",
+          "choked up",
+          "moved"
+        ]
+      ]
+    }
+  },
+  {
+    "id": "funny",
+    "text": "alert me whenever something hilarious happens",
+    "expect": {
+      "status": "ok",
+      "kind": "repeating",
+      "keyword_sets": [
+        [
+          "funny",
+          "hilarious",
+          "laughing",
+          "lol",
+          "joke"
+        ]
+      ]
+    }
+  },
+  {
+    "id": "wild",
+    "text": "tell me when it gets wild",
+    "expect": {
+      "status": "ok",
+      "kind": "repeating",
+      "min_hype": true
+    }
+  },
+  {
+    "id": "hype",
+    "text": "notify me when the hype is huge",
+    "expect": {
+      "status": "ok",
+      "kind": "repeating",
+      "min_hype": true
+    }
+  },
+  {
+    "id": "slide",
+    "text": "tell me when they show the slide with the roadmap",
+    "expect": {
+      "status": "unsupported"
+    }
+  },
+  {
+    "id": "chat",
+    "text": "alert me when chat goes crazy about the new skin",
+    "expect": {
+      "status": "unsupported"
+    }
+  },
+  {
+    "id": "lifecycle",
+    "text": "let me know when the stream ends",
+    "expect": {
+      "status": "unsupported"
+    }
+  },
+  {
+    "id": "viewers",
+    "text": "notify me when they reach 10,000 viewers",
+    "expect": {
+      "status": "unsupported"
+    }
+  }
+]
