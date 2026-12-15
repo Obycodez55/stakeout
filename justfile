@@ -82,6 +82,9 @@ eval-synthetic:
 eval-score run_id:
     uv run stakeout-evals score {{run_id}}
 
+token user *args:
+    uv run python -m stakeout_shared.auth {{user}} {{args}}
+
 dlq *args:
     uv run python -m stakeout_shared.dlq {{args}}
 

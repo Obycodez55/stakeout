@@ -125,6 +125,19 @@ class CaptureSettings(BaseModel):
     server: ServerCaptureSettings = Field(default_factory=ServerCaptureSettings)
 
 
+class AuthSettings(BaseModel):
+    jwt_secret: SecretStr | None = None
+
+    @field_validator("jwt_secret")
+    @classmethod
+    def _secret(cls, value: SecretStr | None) -> SecretStr | None:
+        if not value or not value.get_secret_value():
+            return None
+        if len(value.get_secret_value().encode()) < 32:
+            raise ValueError("must be at least 32 bytes")
+        return value
+
+
 class _FlatNamesSource(PydanticBaseSettingsSource):
     def get_field_value(self, field: Any, field_name: str) -> tuple[Any, str, bool]:
         raise NotImplementedError
@@ -155,6 +168,7 @@ class Settings(BaseSettings):
     capture: CaptureSettings = Field(default_factory=CaptureSettings)
     chat: ChatSettings = Field(default_factory=ChatSettings)
     hype: HypeSettings = Field(default_factory=HypeSettings)
+    auth: AuthSettings = Field(default_factory=AuthSettings)
 
     @classmethod
     def settings_customise_sources(

@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from stakeout_api.errors import install_error_handlers
+from stakeout_api.follows import router as follows_router
 from stakeout_api.health import router as health_router
 from stakeout_api.streams import Resolve
 from stakeout_api.streams import router as streams_router
@@ -30,4 +31,5 @@ def create_app(settings: Settings, resolve: Resolve = resolve_stream) -> FastAPI
     install_error_handlers(app)
     app.include_router(health_router)
     app.include_router(streams_router)
+    app.include_router(follows_router)
     return app
