@@ -31,6 +31,7 @@ def test_other_stream_ids_are_not_replay_runs(stream_id: str) -> None:
 def test_every_table_with_a_stream_column_is_cleaned_before_streams() -> None:
     names = [table.__tablename__ for table in RUN_TABLES]
     assert names == [
+        "follows",
         "hype_points",
         "chat_windows",
         "audio_energy",

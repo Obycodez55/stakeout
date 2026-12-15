@@ -7,12 +7,13 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 import structlog
-from fastapi import APIRouter, Query, Request, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import BaseModel
 from sqlalchemy import func, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from stakeout_api.auth import current_user
 from stakeout_api.errors import ApiError
 from stakeout_contracts import CaptureRequested
 from stakeout_shared.bus import CAPTURE_REQUESTED, publish
@@ -107,15 +108,14 @@ def _unsupported(url: str) -> ApiError:
     )
 
 
-@router.post("", status_code=201)
-async def register_stream(body: StreamRequest, request: Request, response: Response) -> StreamOut:
+async def register(request: Request, url: str) -> tuple[StreamOut, bool]:
     resolve: Resolve = request.app.state.resolve
     settings: Settings = request.app.state.settings
     redis = request.app.state.redis
     try:
-        platform = parse_url(body.url).platform
+        platform = parse_url(url).platform
     except UnsupportedUrlError as exc:
-        raise _unsupported(body.url) from exc
+        raise _unsupported(url) from exc
     if not await capture_enabled(redis, settings.capture, platform):
         raise ApiError(
             503,
@@ -124,11 +124,11 @@ async def register_stream(body: StreamRequest, request: Request, response: Respo
             {"platform": platform},
         )
     try:
-        resolved = await resolve(body.url)
+        resolved = await resolve(url)
     except UnsupportedUrlError as exc:
-        raise _unsupported(body.url) from exc
+        raise _unsupported(url) from exc
     except StreamNotLiveError as exc:
-        log.info("streams.not_live", url=body.url, reason=str(exc))
+        log.info("streams.not_live", url=url, reason=str(exc))
         raise _not_live({}) from exc
     if not resolved.live:
         raise _not_live({"stream_id": resolved.stream_id})
@@ -149,15 +149,13 @@ async def register_stream(body: StreamRequest, request: Request, response: Respo
         )
         stream = await db.scalar(select(Stream).where(Stream.stream_id == resolved.stream_id))
         assert stream is not None
-        if inserted is None:
-            response.status_code = 200
-            if stream.status != STREAM_LIVE:
-                await db.execute(
-                    update(Stream)
-                    .where(Stream.id == stream.id)
-                    .values(status=STREAM_LIVE, updated_at=func.now())
-                )
-                await db.refresh(stream)
+        if inserted is None and stream.status != STREAM_LIVE:
+            await db.execute(
+                update(Stream)
+                .where(Stream.id == stream.id)
+                .values(status=STREAM_LIVE, updated_at=func.now())
+            )
+            await db.refresh(stream)
         started_at = stream.broadcast_started_at
         out = await _stream_out(db, stream)
     if out.capture.state == "none":
@@ -175,6 +173,14 @@ async def register_stream(body: StreamRequest, request: Request, response: Respo
             ),
             settings.bus,
         )
+    return out, inserted is not None
+
+
+@router.post("", status_code=201, dependencies=[Depends(current_user)])
+async def register_stream(body: StreamRequest, request: Request, response: Response) -> StreamOut:
+    out, created = await register(request, body.url)
+    if not created:
+        response.status_code = 200
     return out
 
 

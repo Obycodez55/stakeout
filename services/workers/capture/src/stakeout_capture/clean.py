@@ -13,6 +13,7 @@ from stakeout_shared.db import (
     AudioEnergy,
     CaptureSession,
     ChatWindow,
+    Follow,
     FuserRun,
     HypePoint,
     ModelCall,
@@ -27,6 +28,7 @@ from stakeout_shared.settings import Settings
 from stakeout_shared.storage import S3Client, create_s3_client
 
 RUN_TABLES: tuple[Any, ...] = (
+    Follow,
     HypePoint,
     ChatWindow,
     AudioEnergy,

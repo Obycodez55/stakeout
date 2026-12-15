@@ -6,6 +6,7 @@ from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     DateTime,
     Float,
@@ -84,6 +85,28 @@ class Stream(Base):
     status: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = _timestamp(server_default=func.now())
     updated_at: Mapped[datetime] = _timestamp(server_default=func.now(), onupdate=func.now())
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True, default=uuid7)
+    telegram_user_id: Mapped[int | None] = mapped_column(BigInteger, unique=True)
+    telegram_chat_id: Mapped[int | None] = mapped_column(BigInteger)
+    created_at: Mapped[datetime] = _timestamp(server_default=func.now())
+    updated_at: Mapped[datetime] = _timestamp(server_default=func.now(), onupdate=func.now())
+
+
+class Follow(Base):
+    __tablename__ = "follows"
+    __table_args__ = (UniqueConstraint("user_id", "stream_id"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True, default=uuid7)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    stream_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("streams.id"))
+    auto_alerts: Mapped[bool | None] = mapped_column(Boolean)
+    hype_alerts: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
+    created_at: Mapped[datetime] = _timestamp(server_default=func.now())
 
 
 class CaptureSession(Base):
