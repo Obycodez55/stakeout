@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Obycodez55/stakeout/packages/contracts/hype_point.schema.json",
+  "title": "HypePoint",
+  "description": "A hype score was stored for a window of a stream. See docs/rfcs/0003-m4-triggers-alerts.md §6.",
+  "type": "object",
+  "required": ["stream_id", "window_start", "window_end", "score", "created_at"],
+  "properties": {
+    "stream_id": {
+      "type": "string",
+      "description": "Canonical stream ID"
+    },
+    "window_start": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Start of the window, in seconds of stream time"
+    },
+    "window_end": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "End of the window, in seconds of stream time"
+    },
+    "score": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When the point was stored (UTC)"
+    }
+  }
+}

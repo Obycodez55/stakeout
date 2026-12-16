@@ -40,6 +40,8 @@ TRIGGER_EXPIRED = "expired"
 TRIGGER_DELETED = "deleted"
 
 ALERT_TRIGGER = "trigger"
+ALERT_AUTOMATIC = "automatic"
+ALERT_HYPE = "hype"
 
 SOURCE_FILE = "file"
 SOURCE_SERVER = "server"
@@ -164,8 +166,8 @@ class Alert(Base):
     __tablename__ = "alerts"
     __table_args__ = (
         _one_alert_per(ALERT_TRIGGER, "trigger_id", "capture_id", "seq"),
-        _one_alert_per("automatic", "user_id", "moment_id"),
-        _one_alert_per("hype", "user_id", "stream_id", "hype_window_start"),
+        _one_alert_per(ALERT_AUTOMATIC, "user_id", "moment_id"),
+        _one_alert_per(ALERT_HYPE, "user_id", "stream_id", "hype_window_start"),
         Index(None, "user_id", "id"),
     )
 

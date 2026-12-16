@@ -143,6 +143,12 @@ class TriggersSettings(BaseModel):
     max_per_call: int = Field(default=20, ge=1, le=20)
     fire_confidence: float = Field(default=0.85, ge=0, le=1)
     expiry_grace_s: float = Field(default=60, ge=0)
+    hype_score: int = Field(default=80, ge=0, le=100)
+    hype_quiet_score: int = Field(default=50, ge=0, le=100)
+    hype_quiet_s: int = Field(default=180, gt=0)
+    hype_cooldown_s: float = Field(default=900, ge=0)
+    unprompted_gap_s: float = Field(default=120, ge=0)
+    unprompted_per_hour: int = Field(default=4, ge=0)
 
 
 class TelegramSettings(BaseModel):

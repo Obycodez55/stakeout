@@ -27,7 +27,13 @@ async def run_worker(settings: Settings) -> None:
             await asyncio.gather(
                 consume_notes(redis, MinuteNotes(engine, models), settings, stop, consumer),
                 consume_moments(redis, Fuser(engine, models), settings, stop, consumer),
-                consume_hype(redis, HypeMeter(engine, settings.hype), settings, stop, consumer),
+                consume_hype(
+                    redis,
+                    HypeMeter(engine, settings.hype, redis, settings.bus),
+                    settings,
+                    stop,
+                    consumer,
+                ),
             )
     finally:
         await models.aclose()

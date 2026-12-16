@@ -51,7 +51,7 @@ async def fire(
             )
         )
         if stored is not None:
-            return _message(stream, stored)
+            return alert_message(stream, stored)
         if trigger.status != TRIGGER_ACTIVE:
             return None
         if trigger.kind == "repeating":
@@ -83,7 +83,7 @@ async def fire(
             source_created_at=chunk.created_at,
         )
         alert = await db.scalar(statement.on_conflict_do_nothing().returning(AlertRow))
-    return _message(stream, alert) if alert is not None else None
+    return alert_message(stream, alert) if alert is not None else None
 
 
 # Transcription trails capture, so a stream has only ended for triggers once no chunk has been
@@ -109,7 +109,7 @@ async def expire_ended(engine: AsyncEngine, grace_s: float) -> None:
         )
 
 
-def _message(stream: Stream, alert: AlertRow) -> Alert:
+def alert_message(stream: Stream, alert: AlertRow) -> Alert:
     created_at: datetime = alert.created_at
     return Alert(
         alert_id=str(alert.id),
