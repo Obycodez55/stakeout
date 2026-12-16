@@ -310,12 +310,13 @@ Title, context line, quote, *"at 1:02:13 · 15 s ago"* (wall clock between `sour
 
 ### Delivery, at-most-once
 
-`alert_deliveries`: `id`, `alert_id`, `channel` (`telegram`, `push`), `target` (chat id or subscription id), `status` (`sending`, `sent`, `failed`, `unknown`), `error`, `sent_at`, `created_at`; unique on (`alert_id`, `channel`, `target`).
+`alert_deliveries`: `id`, `alert_id`, `channel` (`telegram`, `push`), `target` (chat id or subscription id), `status` (`sending`, `sent`, `failed`, `unknown`, `skipped`), `error`, `sent_at`, `created_at`; unique on (`alert_id`, `channel`, `target`).
 
 - A row is written `sending` before the API call and `sent` after it.
 - A redelivery that finds `sending` older than 60 s marks it `unknown` and doesn't resend. A rare lost alert beats a duplicate.
 - Telegram's `429 retry_after` is honoured before the call is made, so it never lands between `sending` and `sent`.
 - A blocked bot (`403`) marks `failed` and clears `telegram_chat_id`.
+- An alert whose `source_created_at` is older than `DELIVERY__MAX_ALERT_AGE_S` (600 s) is recorded `skipped` and not sent, so a worker coming back after downtime doesn't send its backlog.
 
 ### Feedback
 

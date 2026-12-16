@@ -146,7 +146,13 @@ async def workers(settings: Settings, database: AsyncEngine) -> AsyncIterator[No
             ),
             asyncio.create_task(run_chat_worker(settings)),
             asyncio.create_task(
-                consume_hype(redis, HypeMeter(database, settings.hype), settings, stop, "t")
+                consume_hype(
+                    redis,
+                    HypeMeter(database, settings.hype, redis, settings.bus),
+                    settings,
+                    stop,
+                    "t",
+                )
             ),
         ]
         try:

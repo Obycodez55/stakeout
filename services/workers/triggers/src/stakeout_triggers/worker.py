@@ -19,6 +19,7 @@ from stakeout_triggers.cascade import (
     Cascade,
     consume_cascade,
 )
+from stakeout_triggers.hype import HypeAlerts, consume_hype_alerts
 
 EXPIRY_INTERVAL_S = 10.0
 
@@ -47,6 +48,13 @@ async def run_worker(settings: Settings) -> None:
                 consume_cascade(
                     redis,
                     Cascade(engine, models, settings.triggers, redis, settings.bus),
+                    settings,
+                    stop,
+                    socket.gethostname(),
+                ),
+                consume_hype_alerts(
+                    redis,
+                    HypeAlerts(engine, settings.triggers, redis, settings.bus),
                     settings,
                     stop,
                     socket.gethostname(),
