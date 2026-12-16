@@ -1,0 +1,117 @@
+name: Trigger evals
+
+on:
+  workflow_dispatch:
+    inputs:
+      sets:
+        description: Replay sets to score, separated by spaces or commas
+        required: true
+        type: string
+      allow_long:
+        description: Allow sets longer than 60 minutes in total
+        required: false
+        default: false
+        type: boolean
+
+# Two runs at once would spend twice; a started run is never cancelled halfway.
+concurrency:
+  group: trigger-evals
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  UV_VERSION: "0.11.32"
+  JUST_VERSION: "1.59.0"
+
+jobs:
+  evals:
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ inputs.allow_long && 350 || 100 }}
+    env:
+      # Throwaway local services, as in .env.example
+      DATABASE_URL: postgresql://stakeout:stakeout@localhost:5432/stakeout
+      REDIS_URL: redis://localhost:6379/0
+      S3_ENDPOINT: http://localhost:9000
+      S3_ACCESS_KEY: stakeout
+      S3_SECRET_KEY: stakeout-dev-secret
+      S3_BUCKET: stakeout-media
+      MODELS__PROFILE: cloud
+      # The profile's local speech-to-text fallback only installs on Apple Silicon
+      MODELS__ROLES__STT: groq:whisper-large-v3-turbo
+      UV_NO_SYNC: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+        with:
+          just-version: ${{ env.JUST_VERSION }}
+      - run: uv sync --frozen
+      - name: Check the sets and the 60-minute limit
+        id: plan
+        env:
+          SETS: ${{ inputs.sets }}
+          ALLOW_LONG: ${{ inputs.allow_long }}
+        run: |
+          args=(plan "--sets=${SETS}")
+          if [ "${ALLOW_LONG}" = "true" ]; then args+=(--allow-long); fi
+          uv run stakeout-evals "${args[@]}" >> "$GITHUB_OUTPUT"
+      - name: Start the infrastructure
+        id: infra
+        run: |
+          just infra-up
+          just db-upgrade
+      - name: Fetch the sets' media
+        env:
+          SETS: ${{ steps.plan.outputs.sets }}
+          REPLAYS__ENDPOINT: ${{ secrets.REPLAYS_ENDPOINT }}
+          REPLAYS__ACCESS_KEY: ${{ secrets.REPLAYS_ACCESS_KEY }}
+          REPLAYS__SECRET_KEY: ${{ secrets.REPLAYS_SECRET_KEY }}
+          REPLAYS__BUCKET: ${{ vars.REPLAYS_BUCKET || 'stakeout-replays' }}
+        run: |
+          for name in $SETS; do just replay-pull "$name"; done
+      - name: Make a token secret for this run
+        run: |
+          secret="$(openssl rand -hex 32)"
+          echo "::add-mask::${secret}"
+          echo "AUTH__JWT_SECRET=${secret}" >> "$GITHUB_ENV"
+      - name: Start the API and workers
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+        run: |
+          : "${ANTHROPIC_API_KEY:?set the ANTHROPIC_API_KEY repository secret}"
+          : "${GROQ_API_KEY:?set the GROQ_API_KEY repository secret}"
+          logs="${RUNNER_TEMP}/logs"
+          mkdir -p "$logs"
+          start() {
+            local name="$1"
+            shift
+            nohup uv run "$@" > "${logs}/${name}.log" 2>&1 &
+          }
+          start api stakeout-api
+          start perception stakeout-perception
+          start chat stakeout-perception chat
+          start understanding stakeout-understanding
+          start triggers stakeout-triggers
+          uv run stakeout-evals wait
+      - name: Score the sets
+        env:
+          SETS: ${{ steps.plan.outputs.sets }}
+        run: |
+          status=0
+          for name in $SETS; do just eval "$name" || status=1; done
+          exit "$status"
+      - name: Put the cost and results in the job summary
+        if: always() && steps.infra.outcome == 'success'
+        env:
+          SETS: ${{ steps.plan.outputs.sets }}
+        run: |
+          read -ra names <<< "$SETS"
+          uv run stakeout-evals summary "${names[@]}" >> "$GITHUB_STEP_SUMMARY"

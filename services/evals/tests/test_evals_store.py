@@ -127,6 +127,24 @@ async def test_model_usage_groups_calls_by_role_and_model(
     assert (stt.calls, stt.unpriced_calls, Decimal(stt.cost_usd)) == (1, 1, Decimal(0))
 
 
+async def test_model_usage_without_a_stream_counts_every_call(
+    database: AsyncEngine, seeded: uuid.UUID
+) -> None:
+    async with database.begin() as conn:
+        await conn.execute(
+            insert(ModelCall).values(
+                role="compiler",
+                provider="anthropic",
+                model="c",
+                latency_ms=1,
+                outcome="ok",
+                cost_usd=Decimal("0.25"),
+            )
+        )
+    everything = {u.role for u in await model_usage(database)}
+    assert {"compiler", "fuser", "stt"} <= everything
+
+
 async def test_latency_runs_from_the_newest_cited_chunk_to_the_moment(
     database: AsyncEngine, seeded: uuid.UUID
 ) -> None:

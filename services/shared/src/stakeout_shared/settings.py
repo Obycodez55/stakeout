@@ -54,6 +54,13 @@ class StorageSettings(BaseModel):
     bucket: str
 
 
+class ReplayStorageSettings(StorageSettings):
+    endpoint: str = Field(min_length=1)
+    access_key: str = Field(min_length=1)
+    secret_key: SecretStr = Field(min_length=1)
+    bucket: str = Field(default="stakeout-replays", min_length=1)
+
+
 class BusSettings(BaseModel):
     retention_hours: int = Field(default=48, gt=0)
     claim_idle_seconds: float = Field(default=30, gt=0)
@@ -250,6 +257,10 @@ class ModelsOnlySettings(_EnvSettings):
     models: ModelsSettings = Field(default_factory=ModelsSettings)
 
 
+class ReplayOnlySettings(_EnvSettings):
+    replays: ReplayStorageSettings = Field(default={}, validate_default=True)
+
+
 class SettingsError(Exception):
     def __init__(self, variables: list[str], problems: list[str]) -> None:
         self.variables = variables
@@ -274,6 +285,10 @@ def get_settings() -> Settings:
 
 def get_models_settings() -> ModelsSettings:
     return _load(ModelsOnlySettings).models
+
+
+def get_replay_storage_settings() -> ReplayStorageSettings:
+    return _load(ReplayOnlySettings).replays
 
 
 def _load[S: BaseSettings](cls: type[S]) -> S:

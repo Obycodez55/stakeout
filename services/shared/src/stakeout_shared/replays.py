@@ -1,17 +1,34 @@
+import asyncio
 import hashlib
 import json
+import re
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
+from botocore.exceptions import ClientError
 from pydantic import BaseModel
+
+from stakeout_shared.storage import NOT_FOUND_CODES, S3Client
 
 FORMAT_VERSION = 1
 MANIFEST_NAME = "manifest.json"
 CHAT_FILE = "media/chat.jsonl"
+TRANSFER_CONCURRENCY = 8
+_SET_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]*")
 
 
 class UnsupportedFormatVersionError(ValueError):
     pass
+
+
+class ReplayTransferError(Exception):
+    pass
+
+
+def check_set_name(name: str) -> str:
+    if not _SET_NAME.fullmatch(name):
+        raise ValueError(f"{name!r} is not a replay set name: use letters, digits, '-' and '_'")
+    return name
 
 
 class AudioInfo(BaseModel):
@@ -125,3 +142,82 @@ def verify_media(set_dir: Path, manifest: ReplayManifest) -> MediaCheck:
         elif sha256_file(path) != expected:
             check.changed.append(rel)
     return check
+
+
+def _media_files(manifest: ReplayManifest) -> dict[str, str]:
+    files = dict(manifest.sha256)
+    if manifest.chat is not None:
+        files[CHAT_FILE] = manifest.chat.sha256
+    for rel in files:
+        parts = PurePosixPath(rel).parts
+        if len(parts) < 2 or parts[0] != "media" or ".." in parts:
+            raise ReplayTransferError(f"the manifest lists {rel!r}, which is outside media/")
+    return files
+
+
+def _matches(path: Path, expected: str) -> bool:
+    return path.is_file() and sha256_file(path) == expected
+
+
+def _listing(problem: str, rels: list[str]) -> str:
+    shown = ", ".join(sorted(rels)[:10])
+    more = f" and {len(rels) - 10} more" if len(rels) > 10 else ""
+    return f"{problem}: {shown}{more}"
+
+
+async def push_media(client: S3Client, bucket: str, set_dir: Path, manifest: ReplayManifest) -> int:
+    files = _media_files(manifest)
+    bad = [rel for rel, expected in files.items() if not _matches(set_dir / rel, expected)]
+    if bad:
+        raise ReplayTransferError(
+            _listing("nothing uploaded; missing or different from the manifest", bad)
+        )
+    slots = asyncio.Semaphore(TRANSFER_CONCURRENCY)
+
+    async def upload(rel: str) -> None:
+        async with slots:
+            data = (set_dir / rel).read_bytes()
+            await client.put_object(Bucket=bucket, Key=f"{set_dir.name}/{rel}", Body=data)
+
+    await asyncio.gather(*(upload(rel) for rel in files))
+    return len(files)
+
+
+async def pull_media(client: S3Client, bucket: str, set_dir: Path, manifest: ReplayManifest) -> int:
+    files = _media_files(manifest)
+    wanted = {
+        rel: expected for rel, expected in files.items() if not _matches(set_dir / rel, expected)
+    }
+    slots = asyncio.Semaphore(TRANSFER_CONCURRENCY)
+    missing: list[str] = []
+    changed: list[str] = []
+
+    async def download(rel: str, expected: str) -> None:
+        async with slots:
+            try:
+                response = await client.get_object(Bucket=bucket, Key=f"{set_dir.name}/{rel}")
+            except ClientError as exc:
+                if exc.response["Error"]["Code"] not in {*NOT_FOUND_CODES, "NoSuchKey"}:
+                    raise
+                missing.append(rel)
+                return
+            async with response["Body"] as body:
+                data = await body.read()
+            if hashlib.sha256(data).hexdigest() != expected:
+                changed.append(rel)
+                return
+            path = set_dir / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            partial = path.with_name(path.name + ".part")
+            partial.write_bytes(data)
+            partial.replace(path)
+
+    await asyncio.gather(*(download(rel, expected) for rel, expected in wanted.items()))
+    problems = []
+    if missing:
+        problems.append(_listing("not in the bucket", missing))
+    if changed:
+        problems.append(_listing("different from the manifest's sha256", changed))
+    if problems:
+        raise ReplayTransferError("; ".join(problems))
+    return len(wanted)
