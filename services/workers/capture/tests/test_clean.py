@@ -8,9 +8,12 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from stakeout_capture.clean import delete_run, list_runs, run_clean
 from stakeout_shared.db import (
+    Alert,
+    AlertDelivery,
     AudioEnergy,
     CaptureSession,
     ChatWindow,
+    Feedback,
     FuserRun,
     HypePoint,
     ModelCall,
@@ -18,6 +21,7 @@ from stakeout_shared.db import (
     Stream,
     Summary,
     TranscriptChunk,
+    User,
 )
 from stakeout_shared.segments import key_prefix
 from stakeout_shared.settings import Settings
@@ -112,8 +116,10 @@ async def seed_run(
             .values(stream_id=pk, capture_id=capture_id, window_last_seq=0, model_call_id=call)
             .returning(FuserRun.id)
         )
-        await conn.execute(
-            insert(Moment).values(
+        moment = await conn.scalar(
+            insert(Moment)
+            .returning(Moment.id)
+            .values(
                 stream_id=pk,
                 stream_time_start=0,
                 stream_time_end=5,
@@ -124,6 +130,32 @@ async def seed_run(
                 confidence=0.5,
                 fuser_run_id=run,
             )
+        )
+        user = await conn.scalar(insert(User).returning(User.id))
+        alert = await conn.scalar(
+            insert(Alert)
+            .values(
+                user_id=user,
+                stream_id=pk,
+                kind="automatic",
+                moment_id=moment,
+                stream_time=0,
+                title="t",
+                decision={},
+                source_created_at=OLD,
+            )
+            .returning(Alert.id)
+        )
+        await conn.execute(
+            insert(AlertDelivery).values(
+                alert_id=alert, channel="telegram", target="1", status="sent"
+            )
+        )
+        await conn.execute(
+            insert(Feedback).values(user_id=user, alert_id=alert, rating=1, channel="telegram")
+        )
+        await conn.execute(
+            insert(Feedback).values(user_id=user, moment_id=moment, rating=1, channel="web")
         )
         await conn.execute(update(Stream).where(Stream.id == pk).values(updated_at=OLD))
     return pk
@@ -166,6 +198,7 @@ async def test_listing_shows_row_counts_and_bytes_for_replay_runs_only(
     assert (run.set_name, run.run_id) == ("_synthetic", "r1")
     assert run.rows["moments"] == 1 and run.rows["transcript_chunks"] == 1
     assert run.rows["model_calls"] == 1
+    assert (run.rows["alert_deliveries"], run.rows["feedback"]) == (1, 2)
     assert (run.objects, run.bytes) == (2, 150)
     assert not run.running
 
@@ -220,11 +253,14 @@ async def test_deleting_a_run_removes_it_and_leaves_live_data_alone(
         Summary,
         TranscriptChunk,
         CaptureSession,
+        Alert,
     ):
         assert await count(database, table, replay_pk) == 0
         assert await count(database, table, other_pk) == 1
         assert await count(database, table, live_pk) == 1
     async with database.connect() as conn:
+        assert await conn.scalar(select(func.count()).select_from(AlertDelivery)) == 2
+        assert await conn.scalar(select(func.count()).select_from(Feedback)) == 4
         assert await conn.scalar(select(Stream.id).where(Stream.id == replay_pk)) is None
         assert await conn.scalar(select(Stream.id).where(Stream.id == live_pk)) == live_pk
         kept = await conn.scalar(select(ModelCall.stream_id).where(ModelCall.id == replay_call))

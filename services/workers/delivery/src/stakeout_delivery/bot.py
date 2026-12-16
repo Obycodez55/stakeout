@@ -322,6 +322,15 @@ def create_router(engine: AsyncEngine, api: Api) -> Router:
         await api.call(query.from_user.id, "DELETE", f"/v1/follows/{stream}")
         await message.edit_text("Unfollowed.")
 
+    @router.callback_query(F.data.startswith("fb:"))
+    async def vote(query: CallbackQuery) -> None:
+        assert query.data is not None
+        _, alert_id, choice = query.data.split(":")
+        rating, mark = (1, "👍") if choice == "up" else (-1, "👎")
+        path = f"/v1/alerts/{alert_id}/feedback"
+        await api.call(query.from_user.id, "POST", path, {"rating": rating})
+        await query.answer(f"Thanks, noted {mark}")
+
     return router
 
 

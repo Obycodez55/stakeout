@@ -9,16 +9,16 @@ import jwt
 import pytest
 from aiogram import Bot, Dispatcher
 from aiogram.client.session.base import BaseSession
-from aiogram.methods import EditMessageText, SendMessage, TelegramMethod
+from aiogram.methods import AnswerCallbackQuery, EditMessageText, SendMessage, TelegramMethod
 from aiogram.types import CallbackQuery, Chat, InlineKeyboardMarkup, Message, Update, User
 from httpx import ASGITransport, AsyncClient, Request
-from sqlalchemy import select
+from sqlalchemy import insert, select
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from stakeout_api.app import create_app
 from stakeout_delivery.bot import create_dispatcher
 from stakeout_shared.compiler import CompiledTrigger
-from stakeout_shared.db import Follow, Trigger
+from stakeout_shared.db import Alert, Feedback, Follow, Stream, Trigger
 from stakeout_shared.db import User as Account
 from stakeout_shared.platforms import resolve
 from stakeout_shared.settings import Settings
@@ -104,7 +104,9 @@ class Chatter:
         return Reply(await self._feed(message=self._message(text)))
 
     async def press(self, reply: "Reply", label: str) -> "Reply":
-        data = reply.buttons[label]
+        return await self.tap(reply.buttons[label])
+
+    async def tap(self, data: str) -> "Reply":
         query = CallbackQuery(
             id=str(next(self.ids)),
             from_user=self.user,
@@ -119,6 +121,7 @@ class Reply:
     def __init__(self, calls: list[TelegramMethod[Any]]) -> None:
         shown = [c for c in calls if isinstance(c, SendMessage | EditMessageText)]
         self.texts = [str(c.text) for c in shown]
+        self.toasts = [c.text for c in calls if isinstance(c, AnswerCallbackQuery)]
         self.text = "\n".join(self.texts)
         self.buttons: dict[str, str] = {}
         for call in shown:
@@ -368,3 +371,36 @@ async def test_every_api_call_carries_a_five_minute_token_for_that_user(
         )
         assert claims["sub"] == str(user)
         assert claims["exp"] - claims["iat"] == 300
+
+
+async def test_the_vote_buttons_store_and_change_feedback(
+    chat: Chatter, database: AsyncEngine
+) -> None:
+    await chat.say("/start")
+    async with database.begin() as conn:
+        user = await conn.scalar(select(Account.id))
+        stream = await conn.scalar(
+            insert(Stream)
+            .values(stream_id="yt:one", platform="youtube", url="x", status="live")
+            .returning(Stream.id)
+        )
+        alert = await conn.scalar(
+            insert(Alert)
+            .values(
+                user_id=user,
+                stream_id=stream,
+                kind="trigger",
+                stream_time=1,
+                title="t",
+                decision={},
+                source_created_at=datetime.now(UTC),
+            )
+            .returning(Alert.id)
+        )
+
+    up = await chat.tap(f"fb:{alert}:up")
+    assert (up.texts, up.toasts) == ([], ["Thanks, noted 👍"])
+    down = await chat.tap(f"fb:{alert}:down")
+    assert down.toasts == ["Thanks, noted 👎"]
+
+    assert await column(database, Feedback.alert_id, Feedback.rating) == [(alert, -1)]

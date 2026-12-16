@@ -4,12 +4,12 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import insert
+from sqlalchemy import insert, select
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from stakeout_api.app import create_app
 from stakeout_shared.auth import mint_token
-from stakeout_shared.db import Alert, Stream, User
+from stakeout_shared.db import Alert, Feedback, Stream, User
 from stakeout_shared.settings import Settings
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("database")]
@@ -119,3 +119,43 @@ async def test_listing_alerts_needs_a_token(client: AsyncClient) -> None:
     response = await client.get("/v1/alerts", headers={"Authorization": ""})
 
     assert response.status_code == 401
+
+
+async def votes(database: AsyncEngine) -> list[tuple[object, ...]]:
+    async with database.connect() as conn:
+        rows = await conn.execute(
+            select(Feedback.user_id, Feedback.alert_id, Feedback.rating, Feedback.channel)
+        )
+        return [tuple(row) for row in rows]
+
+
+async def test_changing_a_vote_updates_the_one_feedback_row(
+    client: AsyncClient, database: AsyncEngine, user: uuid.UUID
+) -> None:
+    stream = await new_stream(database, "yt:one")
+    alert = await new_alert(database, user, stream, "one")
+
+    up = await client.post(f"/v1/alerts/{alert}/feedback", json={"rating": 1})
+    assert (up.status_code, up.json()) == (200, {"alert_id": str(alert), "rating": 1})
+    assert await votes(database) == [(user, alert, 1, "telegram")]
+
+    down = await client.post(f"/v1/alerts/{alert}/feedback", json={"rating": -1})
+    assert down.json()["rating"] == -1
+    assert await votes(database) == [(user, alert, -1, "telegram")]
+
+
+async def test_only_the_alerts_owner_can_vote(client: AsyncClient, database: AsyncEngine) -> None:
+    stream = await new_stream(database, "yt:one")
+    theirs = await new_alert(database, await new_user(database), stream, "theirs")
+
+    for alert in (theirs, uuid.uuid4()):
+        response = await client.post(f"/v1/alerts/{alert}/feedback", json={"rating": 1})
+        assert (response.status_code, response.json()["error"]["code"]) == (404, "ALERT_NOT_FOUND")
+    assert await votes(database) == []
+
+
+@pytest.mark.parametrize("rating", [0, 2, "up"])
+async def test_a_rating_is_one_or_minus_one(client: AsyncClient, rating: object) -> None:
+    response = await client.post(f"/v1/alerts/{uuid.uuid4()}/feedback", json={"rating": rating})
+
+    assert response.status_code == 422
