@@ -1,0 +1,67 @@
+"use client";
+
+import { EventSource } from "eventsource";
+import { useEffect, useEffectEvent } from "react";
+
+import { apiUrl } from "./api-url";
+import { tokens } from "./browser-api";
+import type { MomentEvent } from "./timeline";
+
+export function retryDelay(failures: number, random = Math.random()): number {
+  const wait = Math.min(1000 * 2 ** failures, 30_000);
+  return wait * (0.5 + random / 2);
+}
+
+interface Handlers {
+  onMoment: (moment: MomentEvent) => void;
+  /** Events may have been missed: read the stream's data again over REST. */
+  onReload: () => void;
+}
+
+export function useStreamEvents(streamId: string, { onMoment, onReload }: Handlers) {
+  const moment = useEffectEvent(onMoment);
+  const reload = useEffectEvent(onReload);
+
+  useEffect(() => {
+    let source: EventSource;
+    let timer: ReturnType<typeof setTimeout>;
+    let lastEventId = "";
+    let failures = 0;
+
+    function connect() {
+      source = new EventSource(`${apiUrl()}/v1/streams/${streamId}/events`, {
+        fetch: async (url, init) => {
+          const headers = new Headers(init.headers);
+          headers.set("Authorization", `Bearer ${await tokens.getToken()}`);
+          if (lastEventId) headers.set("Last-Event-ID", lastEventId);
+          return tokens.fetch(new Request(url, { ...init, headers } as RequestInit));
+        },
+      });
+      source.onopen = () => {
+        failures = 0;
+        if (!lastEventId) reload();
+      };
+      const on = (name: string, handle?: (data: string) => void) =>
+        source.addEventListener(name, (event) => {
+          lastEventId = event.lastEventId;
+          handle?.(event.data);
+        });
+      on("moment", (data) => moment(JSON.parse(data)));
+      on("reset", () => reload());
+      // Nothing shows these yet, but resuming from them keeps a quiet timeline resumable.
+      on("hype");
+      on("status");
+      // Its own retry is a fixed wait; a new source lets the wait grow.
+      source.onerror = () => {
+        source.close();
+        timer = setTimeout(connect, retryDelay(failures++));
+      };
+    }
+
+    connect();
+    return () => {
+      clearTimeout(timer);
+      source.close();
+    };
+  }, [streamId]);
+}

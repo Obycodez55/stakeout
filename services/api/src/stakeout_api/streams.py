@@ -21,6 +21,7 @@ from stakeout_shared.capture_switch import capture_enabled
 from stakeout_shared.db import (
     STREAM_LIVE,
     CaptureSession,
+    Feedback,
     Follow,
     HypePoint,
     Moment,
@@ -303,8 +304,13 @@ class MomentOut(BaseModel):
     hype: int | None
 
 
+class TimelineItem(MomentOut):
+    # Not on MomentOut: the live `moment` event is shared by every viewer.
+    my_rating: int | None
+
+
 class Timeline(BaseModel):
-    items: list[MomentOut]
+    items: list[TimelineItem]
     next_cursor: str | None
 
 
@@ -323,10 +329,25 @@ def decode_cursor(cursor: str) -> tuple[float, uuid.UUID]:
         ) from exc
 
 
-@router.get("/{id}/timeline", dependencies=[Depends(current_user)])
+async def _ratings(
+    engine: AsyncEngine, user: uuid.UUID, moments: list[Moment]
+) -> dict[uuid.UUID, int]:
+    async with AsyncSession(engine) as db:
+        rows = await db.execute(
+            select(Feedback.moment_id, Feedback.rating).where(
+                Feedback.user_id == user, Feedback.moment_id.in_([m.id for m in moments])
+            )
+        )
+        return {moment_id: rating for moment_id, rating in rows if moment_id is not None}
+
+
+@router.get("/{id}/timeline")
 async def get_timeline(
     id: uuid.UUID,
     request: Request,
+    user: CurrentUser,
+    order: Literal["asc", "desc"] = "asc",
+    start_at: float | None = Query(None, ge=0),
     cursor: str | None = None,
     limit: int = Query(20, ge=1, le=100),
 ) -> Timeline:
@@ -336,14 +357,23 @@ async def get_timeline(
         if stream is None:
             raise stream_not_found(id)
         query = select(Moment).where(Moment.stream_id == id)
+        keys = (Moment.stream_time_start, Moment.id)
+        newest_first = order == "desc"
+        if start_at is not None:
+            start = Moment.stream_time_start
+            query = query.where(start <= start_at if newest_first else start >= start_at)
         if after:
-            query = query.where(tuple_(Moment.stream_time_start, Moment.id) > tuple_(*after))
-        moments = list(
-            await db.scalars(query.order_by(Moment.stream_time_start, Moment.id).limit(limit + 1))
-        )
+            key, seen = tuple_(*keys), tuple_(*after)
+            query = query.where(key < seen if newest_first else key > seen)
+        ordering = [k.desc() for k in keys] if newest_first else list(keys)
+        moments = list(await db.scalars(query.order_by(*ordering).limit(limit + 1)))
     page = moments[:limit]
+    ratings = await _ratings(request.app.state.engine, user, page)
     return Timeline(
-        items=await moment_items(request.app.state.engine, stream, page),
+        items=[
+            TimelineItem(**item.model_dump(), my_rating=ratings.get(item.id))
+            for item in await moment_items(request.app.state.engine, stream, page)
+        ],
         next_cursor=encode_cursor(page[-1].stream_time_start, page[-1].id)
         if len(moments) > limit
         else None,

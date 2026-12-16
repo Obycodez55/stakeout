@@ -6,7 +6,7 @@ const apiPort = process.env.E2E_API_PORT ?? "8100";
 const web = `http://localhost:${webPort}`;
 const api = `http://localhost:${apiPort}`;
 
-const env = {
+export const env = {
   DATABASE_URL:
     process.env.DATABASE_URL ?? "postgresql://stakeout:stakeout@localhost:5432/stakeout",
   REDIS_URL: process.env.REDIS_URL ?? "redis://localhost:6379/0",
