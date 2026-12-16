@@ -136,7 +136,7 @@ just eval-score <run-id>                     # rescore after editing times, with
 just replay-clean --set my-set --yes
 ```
 
-`eval-score` reuses the run's alerts, so a changed trigger text or a new trigger needs a fresh `just eval`. The run fails below 0.80 precision or 0.70 recall across its triggers, or above 8 s engine latency (p90). The report in `evals/results/<set>/<run-id>.json` holds each trigger's compiled form, to tell a compiler miss from a cascade miss. Use the default realtime pace for numbers you keep: with `--pace fast` there is no moment-to-alert time, latency includes queueing, and triggers can expire before a slow model catches up.
+`eval-score` reuses the run's alerts, so a changed trigger text or a new trigger needs a fresh `just eval`. The run fails below 0.80 precision or 0.70 recall across its triggers, above 8 s engine latency (p90), or when under half of its automatic and hype alerts are within 60 s of a labeled moment or hype peak. Every run needs `AUTH__JWT_SECRET` and the triggers worker, with or without trigger labels. The report in `evals/results/<set>/<run-id>.json` holds each trigger's compiled form, to tell a compiler miss from a cascade miss. Use the default realtime pace for numbers you keep: with `--pace fast` there is no moment-to-alert time, latency includes queueing, and triggers can expire before a slow model catches up.
 
 ### Trigger evals on GitHub
 

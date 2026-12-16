@@ -13,6 +13,7 @@ from typing import Any, NamedTuple
 
 import httpx
 import pytest
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from stakeout_api.app import create_app
@@ -31,6 +32,7 @@ from stakeout_perception.chat.worker import run_chat_worker
 from stakeout_perception.energy import EnergyMeter, consume_energy
 from stakeout_perception.stt import STT_ROLE, Transcriber, consume_segments
 from stakeout_shared.compiler import COMPILER_PROMPT, COMPILER_ROLE, compile_trigger
+from stakeout_shared.db import Follow
 from stakeout_shared.models import Models
 from stakeout_shared.models.base import Completion, Message, SpeechSegment, Transcription, Usage
 from stakeout_shared.models.config import load_models_file, resolve_roles
@@ -272,7 +274,7 @@ async def workers(settings: Settings, database: AsyncEngine, models: Models) -> 
             async with asyncio.timeout(20):
                 while True:
                     try:
-                        await check_groups(redis, required_groups(chat=True, triggers=True))
+                        await check_groups(redis, required_groups(chat=True))
                         break
                     except NotReadyError:
                         await asyncio.sleep(0.1)
@@ -421,7 +423,9 @@ async def test_the_synthetic_triggers_alert_once_each_and_pass_the_thresholds(
         "guest": 0,
     }
     assert {t["id"]: t["compiled"]["keywords"] for t in scores["triggers"]}["guest"] == ["guest"]
-    stages = sorted(a["decision"]["stage"] for a in report["collected"]["alerts"])
+    stages = sorted(
+        a["decision"]["stage"] for a in report["collected"]["alerts"] if a["kind"] == "trigger"
+    )
     assert stages == ["confirmer", "verifier"]
     assert scores["escalation"] == {"verified": 3, "escalated": 1, "rate": 1 / 3}
     assert scores["latency"]["count"] == 2
@@ -446,3 +450,27 @@ async def test_the_synthetic_triggers_alert_once_each_and_pass_the_thresholds(
     assert code == 1
     assert "FAIL  trigger precision 50% is below 80%" in capsys.readouterr().out
     assert read_report(path)["scores"]["triggers"]["precision"] == 0.5
+
+
+async def test_a_set_without_trigger_labels_still_follows_with_every_alert_on(
+    settings: Settings,
+    database: AsyncEngine,
+    workers: None,
+    api: httpx.AsyncClient,
+    synthetic_set: Path,
+    tmp_path: Path,
+) -> None:
+    unlabeled = tmp_path / "_synthetic"
+    shutil.copytree(synthetic_set, unlabeled)
+    labels = json.loads((unlabeled / "labels.json").read_text())
+    del labels["triggers"]
+    (unlabeled / "labels.json").write_text(json.dumps(labels))
+
+    report = await evaluate(settings, database, api, unlabeled)
+
+    assert report["collected"]["status"] == "complete", report["collected"]["failure"]
+    assert report["scores"]["triggers"] is None
+    assert report["scores"]["unprompted"]["cap"] == 4
+    async with database.connect() as conn:
+        follows = (await conn.execute(select(Follow.auto_alerts, Follow.hype_alerts))).all()
+    assert [tuple(row) for row in follows] == [(True, True)]

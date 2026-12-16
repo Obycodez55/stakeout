@@ -235,6 +235,13 @@ def score_hype(labels: Labels, points: Sequence[HypePoint]) -> HypeScore:
     )
 
 
+def near_share(labels: Labels, alerts: Sequence[float], within_s: float) -> float | None:
+    marks = [m.at for m in labels.moments] + [p.at for p in labels.hype_peaks]
+    if not alerts or not marks:
+        return None
+    return sum(any(abs(t - at) <= within_s for at in marks) for t in alerts) / len(alerts)
+
+
 def _match_alerts(
     occurrences: Sequence[Occurrence], alerts: Sequence[float]
 ) -> tuple[list[AlertHit], list[float], list[float]]:

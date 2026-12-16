@@ -11,6 +11,7 @@ from stakeout_evals.labels import Labels
 from stakeout_evals.scoring import (
     HypePoint,
     MomentView,
+    near_share,
     percentile,
     score_hype,
     score_moments,
@@ -23,6 +24,9 @@ MIN_PRECISION = 0.80
 MIN_RECALL = 0.70
 MAX_LATENCY_P90_S = 8.0
 CASCADE_ROLES = ("verifier", "confirmer")
+UNPROMPTED_KINDS = ("automatic", "hype")
+NEAR_S = 60.0
+MIN_NEAR_SHARE = 0.5
 
 
 class MomentRecord(BaseModel):
@@ -84,6 +88,12 @@ class EvaluationCounts(BaseModel):
     escalated: int = 0
 
 
+class FeedbackCount(BaseModel):
+    kind: str
+    up: int
+    down: int
+
+
 class Collected(BaseModel):
     set_name: str
     run_id: str
@@ -101,6 +111,7 @@ class Collected(BaseModel):
     triggers: list[TriggerRecord] = Field(default_factory=list)
     alerts: list[AlertRecord] = Field(default_factory=list)
     evaluations: EvaluationCounts = Field(default_factory=EvaluationCounts)
+    feedback: list[FeedbackCount] = Field(default_factory=list)
 
 
 def _cost(collected: Collected) -> dict[str, Any]:
@@ -218,21 +229,42 @@ def _triggers(collected: Collected, labels: Labels) -> dict[str, Any] | None:
             "rate": counts.escalated / counts.verified if counts.verified else None,
         },
         "cascade_cost_per_stream_hour": _cascade_cost(collected, hours),
-        "unprompted_per_stream_hour": {
-            **{
-                kind: sum(a.kind == kind for a in collected.alerts) / hours
-                for kind in ("automatic", "hype")
-            },
-            "cap": TriggersSettings().unprompted_per_hour,
-        },
         "failures": _failures(score.precision, score.recall, latency["p90_s"]),
     }
 
 
+def _unprompted(collected: Collected, labels: Labels) -> dict[str, Any]:
+    hours = collected.duration_s / 3600
+    alerts = [a for a in collected.alerts if a.kind in UNPROMPTED_KINDS]
+    share = near_share(labels, [a.stream_time for a in alerts], NEAR_S)
+    failures = []
+    if share is not None and share < MIN_NEAR_SHARE:
+        failures.append(
+            f"only {share:.0%} of automatic and hype alerts are within {NEAR_S:.0f} s of a"
+            f" labeled moment or hype peak, below {MIN_NEAR_SHARE:.0%}"
+        )
+    return {
+        "per_stream_hour": {
+            kind: sum(a.kind == kind for a in alerts) / hours for kind in UNPROMPTED_KINDS
+        },
+        "cap": TriggersSettings().unprompted_per_hour,
+        "alerts": len(alerts),
+        "near_label_share": share,
+        "failures": failures,
+    }
+
+
+def threshold_failures(report: dict[str, Any]) -> list[str]:
+    return [
+        failure
+        for section in ("triggers", "unprompted")
+        for failure in (report["scores"].get(section) or {}).get("failures", [])
+    ]
+
+
 def passed(report: dict[str, Any]) -> bool:
-    triggers = report["scores"].get("triggers")
     complete = report["collected"]["status"] == "complete"
-    return bool(complete and not (triggers and triggers["failures"]))
+    return bool(complete and not threshold_failures(report))
 
 
 def build_report(collected: Collected, labels: Labels) -> dict[str, Any]:
@@ -247,6 +279,8 @@ def build_report(collected: Collected, labels: Labels) -> dict[str, Any]:
             "moments": asdict(score_moments(labels, moments)),
             "hype": _hype(collected, labels),
             "triggers": _triggers(collected, labels),
+            "unprompted": _unprompted(collected, labels),
+            "feedback": {f.kind: {"up": f.up, "down": f.down} for f in collected.feedback},
             "cost": _cost(collected),
             "latency": {
                 "count": len(latency),
@@ -341,7 +375,6 @@ def _trigger_lines(triggers: dict[str, Any]) -> list[str]:
     timing = triggers["timing_error"]
     latency = triggers["latency"]
     escalation = triggers["escalation"]
-    unprompted = triggers["unprompted_per_stream_hour"]
     costs = ", ".join(
         f"{role} ${cost}" for role, cost in triggers["cascade_cost_per_stream_hour"].items()
     )
@@ -369,10 +402,24 @@ def _trigger_lines(triggers: dict[str, Any]) -> list[str]:
         f"  escalated to the confirmer {_ratio(escalation['rate'])}"
         f" ({escalation['escalated']} of {escalation['verified']} verifier answers)",
         f"  cascade cost per stream-hour: {costs or 'no calls'}",
-        f"  per stream-hour: {unprompted['automatic']:.1f} automatic and"
-        f" {unprompted['hype']:.1f} hype alerts (cap {unprompted['cap']} together)",
     ]
     return lines + [f"  FAIL  {failure}" for failure in triggers["failures"]]
+
+
+def _unprompted_lines(unprompted: dict[str, Any]) -> list[str]:
+    rate = unprompted["per_stream_hour"]
+    lines = [
+        f"per stream-hour: {rate['automatic']:.1f} automatic and {rate['hype']:.1f} hype alerts"
+        f" (cap {unprompted['cap']} together)",
+        f"  within {NEAR_S:.0f} s of a labeled moment or peak:"
+        f" {_ratio(unprompted['near_label_share'])} of {unprompted['alerts']}",
+    ]
+    return lines + [f"  FAIL  {failure}" for failure in unprompted["failures"]]
+
+
+def _feedback_line(feedback: dict[str, Any]) -> str:
+    votes = ", ".join(f"{kind} {v['up']} up {v['down']} down" for kind, v in feedback.items())
+    return f"feedback stored: {votes or 'none'}"
 
 
 def format_summary(report: dict[str, Any]) -> str:
@@ -395,6 +442,9 @@ def format_summary(report: dict[str, Any]) -> str:
     lines += _hype_lines(scores["hype"])
     if scores.get("triggers"):
         lines += _trigger_lines(scores["triggers"])
+    if "unprompted" in scores:
+        lines += _unprompted_lines(scores["unprompted"])
+        lines.append(_feedback_line(scores["feedback"]))
     roles = ", ".join(
         f"{name} ${role['cost_usd']} x{role['calls']}" for name, role in cost["by_role"].items()
     )

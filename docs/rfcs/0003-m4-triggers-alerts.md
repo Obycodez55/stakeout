@@ -356,7 +356,7 @@ A trigger with no occurrences is a negative case: any alert from it is false. At
 
 ### The run
 
-The runner registers the replay run first (`stakeout-capture replay <set> --register-only --run-id <id>`), creates or reuses an eval user (`stakeout_shared` user function), follows the run's stream and creates and activates each labeled trigger through the API with a minted token, then starts playback with the same run id. Compiled forms go into the report, so a miss can be blamed on the compiler or the cascade. Alerts are read through `GET /v1/alerts?stream_id=` (new, the user's own alerts), so it scores what users get. `replay-clean` deletes a run's `alert_deliveries`, `alerts`, `trigger_evaluations`, `triggers` and `follows` before the M3 list.
+The runner registers the replay run first (`stakeout-capture replay <set> --register-only --run-id <id>`), creates or reuses an eval user (`stakeout_shared` user function), follows the run's stream in the database (a replay's address isn't a platform one, so the API can't follow it) with `auto_alerts` and `hype_alerts` on, creates and activates each labeled trigger through the API with a minted token, then starts playback with the same run id. Compiled forms go into the report, so a miss can be blamed on the compiler or the cascade. Alerts are read through `GET /v1/alerts?stream_id=` (new, the user's own alerts), so it scores what users get. `replay-clean` deletes a run's `alert_deliveries`, `alerts`, `trigger_evaluations`, `triggers` and `follows` before the M3 list.
 
 ### Metrics
 
@@ -368,7 +368,8 @@ Per trigger and overall:
 - **False alerts per stream-hour.**
 - **Engine latency:** `created_at − source_created_at`, p90. End-to-end moment-to-alert is reported in realtime-pace runs only.
 - **Escalation rate** to the confirmer, and **cascade cost per stream-hour** by role from `model_calls`.
-- **Automatic and hype alerts per stream-hour**, against the cap of 4.
+- **Automatic and hype alerts per stream-hour**, against the cap of 4, and the share of them within 60 s of a labeled moment or hype peak. Measured on every set, with or without trigger labels.
+- **Feedback:** 👍 and 👎 by alert kind, over everything stored.
 
 ### Compiler eval
 
@@ -382,6 +383,7 @@ A run fails when any is missed. Starting values, raised as labels grow:
 |---|---|
 | Overall precision | ≥ 0.80 |
 | Overall recall | ≥ 0.70 |
+| Automatic and hype alerts near a labeled moment or peak | ≥ 0.50 |
 | Engine latency p90 | ≤ 8 s |
 | Compiler samples passing | ≥ 18 of 20 |
 

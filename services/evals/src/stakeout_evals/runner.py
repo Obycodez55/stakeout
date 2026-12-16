@@ -15,6 +15,7 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from stakeout_evals.collect import (
+    PRODUCER_GROUPS,
     TRIGGER_GROUPS,
     NotReadyError,
     check_groups,
@@ -34,6 +35,7 @@ from stakeout_evals.store import (
     chunk_to_moment_latency,
     ensure_follow,
     evaluation_counts,
+    feedback_counts,
     final_fuser_run_exists,
     model_usage,
     playback_started_at,
@@ -116,7 +118,7 @@ async def _capture(config: EvalConfig, args: list[str], deadline: float, step: s
     return None
 
 
-async def _set_up_triggers(
+async def _set_up_eval_user(
     config: EvalConfig, stream_id: str, token: str, deadline: float
 ) -> tuple[list[TriggerRecord], str | None]:
     args = replay_args(config.set_dir, config.run_id, config.pace)
@@ -137,7 +139,7 @@ async def _collect(
     pk: uuid.UUID | None,
     failure: str | None,
     triggers: list[TriggerRecord],
-    token: str | None,
+    token: str,
 ) -> Collected:
     duration = config.manifest.duration
     collected = Collected(
@@ -157,44 +159,34 @@ async def _collect(
     collected.hype = await fetch_hype(config.http, str(pk), duration)
     collected.model_calls = await model_usage(config.engine, pk)
     collected.latency_s = await chunk_to_moment_latency(config.engine, pk)
-    if token is not None:
-        collected.alerts = await fetch_alerts(config.http, str(pk), token)
-        collected.evaluations = await evaluation_counts(config.engine, pk)
-        collected.playback_started_at = await playback_started_at(config.engine, config.run_id)
+    collected.alerts = await fetch_alerts(config.http, str(pk), token)
+    collected.evaluations = await evaluation_counts(config.engine, pk)
+    collected.feedback = await feedback_counts(config.engine)
+    collected.playback_started_at = await playback_started_at(config.engine, config.run_id)
     return collected
 
 
-async def _drain_triggers(config: EvalConfig, deadline: float) -> str | None:
-    # a hype point is stored just before it's published
-    await asyncio.sleep(config.poll_seconds)
-    heads = await stream_heads(config.redis, TRIGGER_GROUPS)
-    while not await groups_passed(config.redis, TRIGGER_GROUPS, heads):
+async def _drain(config: EvalConfig, groups: Sequence[tuple[str, str]], deadline: float) -> bool:
+    heads = await stream_heads(config.redis, groups)
+    while not await groups_passed(config.redis, groups, heads):
         if time.monotonic() >= deadline:
-            return "timed out waiting for the triggers worker to catch up"
+            return False
         await asyncio.sleep(config.poll_seconds)
-    return None
+    return True
 
 
 async def run_eval(config: EvalConfig) -> Collected:
     manifest = config.manifest
     await check_health(config.http)
-    labeled = bool(config.labels.triggers)
-    await check_groups(
-        config.redis, required_groups(chat=manifest.chat is not None, triggers=labeled)
-    )
+    await check_groups(config.redis, required_groups(chat=manifest.chat is not None))
     stream_id = replay_stream_id(manifest.name, config.run_id)
     timeout = timeout_seconds(manifest.duration, config.pace)
-    token: str | None = None
-    if labeled:
-        if config.auth_secret is None:
-            raise NotReadyError("this set labels triggers: set AUTH__JWT_SECRET, as for the API")
-        ttl = timedelta(seconds=timeout + TOKEN_SLACK_SECONDS)
-        token = mint_token(config.auth_secret, EVAL_USER_ID, ttl)
+    if config.auth_secret is None:
+        raise NotReadyError("an eval reads its alerts from the API: set AUTH__JWT_SECRET")
+    ttl = timedelta(seconds=timeout + TOKEN_SLACK_SECONDS)
+    token = mint_token(config.auth_secret, EVAL_USER_ID, ttl)
     deadline = time.monotonic() + timeout
-    triggers: list[TriggerRecord] = []
-    failure = None
-    if token is not None:
-        triggers, failure = await _set_up_triggers(config, stream_id, token, deadline)
+    triggers, failure = await _set_up_eval_user(config, stream_id, token, deadline)
     if failure is None:
         args = replay_args(config.set_dir, config.run_id, config.pace)
         failure = await _capture(config, args, deadline, "playing")
@@ -219,8 +211,12 @@ async def run_eval(config: EvalConfig) -> Collected:
             failure = f"timed out after {timeout:.0f} s waiting for {waiting}"
             break
         await asyncio.sleep(config.poll_seconds)
-    if failure is None and token is not None:
-        failure = await _drain_triggers(config, deadline)
+    # the triggers groups' heads are only final once their producers are done
+    if failure is None and not (
+        await _drain(config, PRODUCER_GROUPS, deadline)
+        and await _drain(config, TRIGGER_GROUPS, deadline)
+    ):
+        failure = "timed out waiting for the workers to catch up"
     if failure:
         log.warning("evals.failed", run_id=config.run_id, failure=failure)
     return await _collect(config, stream_id, pk, failure, triggers, token)
