@@ -13,12 +13,20 @@ from sqlalchemy import func, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from stakeout_api.auth import current_user
+from stakeout_api.auth import CurrentUser, current_user
 from stakeout_api.errors import ApiError
 from stakeout_contracts import CaptureRequested
 from stakeout_shared.bus import CAPTURE_REQUESTED, publish
 from stakeout_shared.capture_switch import capture_enabled
-from stakeout_shared.db import STREAM_LIVE, CaptureSession, HypePoint, Moment, Stream, uuid7
+from stakeout_shared.db import (
+    STREAM_LIVE,
+    CaptureSession,
+    Follow,
+    HypePoint,
+    Moment,
+    Stream,
+    uuid7,
+)
 from stakeout_shared.platforms import (
     ResolvedStream,
     StreamNotLiveError,
@@ -32,6 +40,7 @@ Resolve = Callable[[str], Awaitable[ResolvedStream]]
 CaptureState = Literal["capturing", "stalled", "none"]
 
 STALLED_AFTER = timedelta(seconds=30)
+MAX_PREVIEWS_PER_MINUTE = 30
 
 router = APIRouter(prefix="/v1/streams")
 log = structlog.get_logger("stakeout.api.streams")
@@ -174,6 +183,82 @@ async def register(request: Request, url: str) -> tuple[StreamOut, bool]:
             settings.bus,
         )
     return out, inserted is not None
+
+
+class KnownStream(BaseModel):
+    id: uuid.UUID
+    followers: int
+    following: bool
+
+
+class StreamPreview(BaseModel):
+    stream_id: str | None
+    platform: str
+    title: str | None
+    live: bool
+    capture_enabled: bool
+    stream: KnownStream | None
+
+
+async def _count_preview(request: Request, user: uuid.UUID) -> None:
+    key = f"stakeout:previews:{user}"
+    async with request.app.state.redis.pipeline() as pipe:
+        pipe.set(key, 0, ex=60, nx=True)
+        pipe.incr(key)
+        _, previews = await pipe.execute()
+    if previews > MAX_PREVIEWS_PER_MINUTE:
+        raise ApiError(
+            429,
+            "PREVIEW_LIMIT",
+            "That's too many links in a minute. Wait a moment and try again.",
+            {"limit": MAX_PREVIEWS_PER_MINUTE},
+        )
+
+
+async def _known_stream(request: Request, stream_id: str, user: uuid.UUID) -> KnownStream | None:
+    async with AsyncSession(request.app.state.engine) as db:
+        row = (
+            await db.execute(
+                select(
+                    Stream.id,
+                    func.count(Follow.id),
+                    func.count(Follow.id).filter(Follow.user_id == user),
+                )
+                .outerjoin(Follow, Follow.stream_id == Stream.id)
+                .where(Stream.stream_id == stream_id)
+                .group_by(Stream.id)
+            )
+        ).first()
+    if row is None:
+        return None
+    id, followers, own = row
+    return KnownStream(id=id, followers=followers, following=own > 0)
+
+
+@router.post("/preview")
+async def preview_stream(body: StreamRequest, request: Request, user: CurrentUser) -> StreamPreview:
+    resolve: Resolve = request.app.state.resolve
+    settings: Settings = request.app.state.settings
+    try:
+        parsed = parse_url(body.url)
+        await _count_preview(request, user)
+        resolved = await resolve(body.url)
+    except UnsupportedUrlError as exc:
+        raise _unsupported(body.url) from exc
+    except StreamNotLiveError as exc:
+        log.info("streams.not_live", url=body.url, reason=str(exc))
+        resolved = None
+    stream_id = resolved.stream_id if resolved else parsed.stream_id
+    return StreamPreview(
+        stream_id=stream_id,
+        platform=parsed.platform,
+        title=resolved.title if resolved else None,
+        live=resolved.live if resolved else False,
+        capture_enabled=await capture_enabled(
+            request.app.state.redis, settings.capture, parsed.platform
+        ),
+        stream=await _known_stream(request, stream_id, user) if stream_id else None,
+    )
 
 
 @router.post("", status_code=201, dependencies=[Depends(current_user)])
