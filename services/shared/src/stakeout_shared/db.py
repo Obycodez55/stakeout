@@ -31,6 +31,13 @@ STREAM_ENDED = "ended"
 STREAM_ERROR = "error"
 STREAM_CAPTURE_DISABLED = "capture_disabled"
 
+TRIGGER_DRAFT = "draft"
+TRIGGER_ACTIVE = "active"
+TRIGGER_FIRED = "fired"
+TRIGGER_PAUSED = "paused"
+TRIGGER_EXPIRED = "expired"
+TRIGGER_DELETED = "deleted"
+
 SOURCE_FILE = "file"
 SOURCE_SERVER = "server"
 
@@ -107,6 +114,24 @@ class Follow(Base):
     auto_alerts: Mapped[bool | None] = mapped_column(Boolean)
     hype_alerts: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
     created_at: Mapped[datetime] = _timestamp(server_default=func.now())
+
+
+class Trigger(Base):
+    __tablename__ = "triggers"
+    __table_args__ = (Index(None, "user_id", "stream_id"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True, default=uuid7)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    stream_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("streams.id"))
+    text: Mapped[str] = mapped_column(Text)
+    compiled: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    compiler_version: Mapped[str] = mapped_column(Text)
+    kind: Mapped[str] = mapped_column(Text)
+    cooldown_s: Mapped[int] = mapped_column(Integer, server_default="300")
+    status: Mapped[str] = mapped_column(Text)
+    last_fired_stream_time: Mapped[float | None] = mapped_column(Float)
+    created_at: Mapped[datetime] = _timestamp(server_default=func.now())
+    updated_at: Mapped[datetime] = _timestamp(server_default=func.now(), onupdate=func.now())
 
 
 class CaptureSession(Base):

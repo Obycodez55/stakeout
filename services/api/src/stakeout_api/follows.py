@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from stakeout_api.auth import CurrentUser
 from stakeout_api.errors import ApiError
 from stakeout_api.streams import StreamRequest, register
-from stakeout_shared.db import Follow, Stream
+from stakeout_shared.db import TRIGGER_DELETED, Follow, Stream, Trigger
 
 router = APIRouter(prefix="/v1/follows")
 
@@ -134,6 +134,16 @@ async def unfollow(stream_uuid: uuid.UUID, request: Request, user: CurrentUser) 
             .where(Follow.user_id == user, Follow.stream_id == stream_uuid)
             .returning(Follow.id)
         )
+        if deleted is not None:
+            await db.execute(
+                update(Trigger)
+                .where(
+                    Trigger.user_id == user,
+                    Trigger.stream_id == stream_uuid,
+                    Trigger.status != TRIGGER_DELETED,
+                )
+                .values(status=TRIGGER_DELETED)
+            )
     if deleted is None:
         raise _not_found(stream_uuid)
     return Response(status_code=204)

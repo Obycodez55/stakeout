@@ -4,7 +4,7 @@ version = "0.0.0"
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115",
-    "stakeout-shared",
+    "stakeout-shared[anthropic,groq,ollama]",
     "uvicorn>=0.32",
 ]
 

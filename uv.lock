@@ -3183,14 +3183,14 @@ version = "0.0.0"
 source = { editable = "services/api" }
 dependencies = [
     { name = "fastapi" },
-    { name = "stakeout-shared" },
+    { name = "stakeout-shared", extra = ["anthropic", "groq", "ollama"] },
     { name = "uvicorn" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "fastapi", specifier = ">=0.115" },
-    { name = "stakeout-shared", editable = "services/shared" },
+    { name = "stakeout-shared", extras = ["anthropic", "groq", "ollama"], editable = "services/shared" },
     { name = "uvicorn", specifier = ">=0.32" },
 ]
 
