@@ -1,6 +1,7 @@
 import Link from "next/link";
 
 import { auth } from "@/auth";
+import { AddStream } from "@/components/add-stream";
 import { FollowsList } from "@/components/follows-list";
 import { serverApi } from "@/lib/server-api";
 
@@ -10,10 +11,13 @@ export default async function Home() {
   const { data } = await serverApi(userId).GET("/v1/follows");
 
   return (
-    <section className="space-y-4">
-      <h1 className="text-xl font-semibold">Your streams</h1>
-      <FollowsList initial={data} />
-    </section>
+    <div className="space-y-8">
+      <AddStream />
+      <section className="space-y-4">
+        <h1 className="text-xl font-semibold">Your streams</h1>
+        <FollowsList initial={data} />
+      </section>
+    </div>
   );
 }
 

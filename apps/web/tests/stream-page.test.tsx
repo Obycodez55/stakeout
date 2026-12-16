@@ -1,0 +1,113 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+
+import StreamPage from "../app/(app)/streams/[id]/page";
+
+const server = vi.hoisted(() => ({
+  userId: "user-1" as string | null,
+  status: 200,
+  stream: {} as Record<string, unknown>,
+  follows: [] as unknown[],
+}));
+const api = vi.hoisted(() => ({ POST: vi.fn(), DELETE: vi.fn() }));
+
+vi.mock("@/auth", () => ({
+  auth: async () => server.userId && { user: { id: server.userId } },
+}));
+vi.mock("@/lib/server-api", () => ({
+  serverApi: () => ({
+    GET: async (path: string) =>
+      path === "/v1/follows"
+        ? { data: { items: server.follows }, response: { status: 200 } }
+        : {
+            data: server.status === 200 ? server.stream : undefined,
+            response: { status: server.status },
+          },
+  }),
+}));
+vi.mock("@/lib/browser-api", () => ({ api }));
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ refresh: () => {} }),
+  notFound: () => {
+    throw new Error("NOT_FOUND");
+  },
+  redirect: (to: string) => {
+    throw new Error(`REDIRECT ${to}`);
+  },
+}));
+
+const open = async () =>
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      {await StreamPage({
+        params: Promise.resolve({ id: "s1" }),
+        searchParams: Promise.resolve({}),
+      })}
+    </QueryClientProvider>,
+  );
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  server.userId = "user-1";
+  server.status = 200;
+  server.stream = {
+    id: "s1",
+    platform: "twitch",
+    url: "https://twitch.tv/ada",
+    title: "Ada builds a compiler",
+    status: "live",
+  };
+  server.follows = [];
+});
+afterEach(cleanup);
+
+test("the header shows title, platform and status", async () => {
+  await open();
+
+  expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Ada builds a compiler");
+  expect(screen.getByRole("region", { name: "Stream" }).textContent).toMatch(/Twitch.*Live/);
+  expect(screen.getByRole("button", { name: "Follow" })).toBeTruthy();
+});
+
+test("unfollows a followed stream, then follows it again", async () => {
+  server.follows = [{ id: "f1", stream: { id: "s1" } }];
+  api.DELETE.mockResolvedValue({ response: { ok: true, status: 204 } });
+  api.POST.mockResolvedValue({ data: {}, response: { ok: true, status: 201 } });
+  await open();
+
+  fireEvent.click(screen.getByRole("button", { name: "Unfollow" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Follow" }));
+
+  expect(await screen.findByRole("button", { name: "Unfollow" })).toBeTruthy();
+  expect(api.DELETE).toHaveBeenCalledWith("/v1/follows/{stream_uuid}", {
+    params: { path: { stream_uuid: "s1" } },
+  });
+  expect(api.POST).toHaveBeenCalledWith("/v1/follows", {
+    body: { url: "https://twitch.tv/ada" },
+  });
+});
+
+test("a refused follow says why", async () => {
+  api.POST.mockResolvedValue({
+    error: { error: { message: "This stream isn't live right now." } },
+    response: { ok: false, status: 409 },
+  });
+  await open();
+
+  fireEvent.click(screen.getByRole("button", { name: "Follow" }));
+
+  expect((await screen.findByRole("alert")).textContent).toBe("This stream isn't live right now.");
+});
+
+test("a stream that doesn't exist is not found", async () => {
+  server.status = 404;
+
+  await expect(open()).rejects.toThrow("NOT_FOUND");
+});
+
+test("asks a signed-out visitor to sign in", async () => {
+  server.userId = null;
+
+  await expect(open()).rejects.toThrow("REDIRECT /signin");
+});

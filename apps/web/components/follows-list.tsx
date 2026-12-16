@@ -2,7 +2,9 @@
 
 import type { components } from "@stakeout/api-client";
 import { useQuery } from "@tanstack/react-query";
+import Link from "next/link";
 
+import { platformName, Status } from "@/components/stream-status";
 import { api } from "@/lib/browser-api";
 
 type FollowList = components["schemas"]["FollowList"];
@@ -29,37 +31,19 @@ export function FollowsList({ initial }: { initial?: FollowList }) {
   return (
     <ul aria-label="Followed streams" className="space-y-2">
       {liveFirst.map(({ id, stream }) => (
-        <li key={id} className="flex items-center gap-3 rounded-lg border bg-card p-4">
-          <div className="min-w-0 flex-1">
-            <p className="font-medium break-words">{stream.title ?? stream.url}</p>
-            <p className="text-sm text-muted-foreground">
-              {PLATFORMS[stream.platform] ?? stream.platform}
-            </p>
-          </div>
-          <Status status={stream.status} />
+        <li key={id}>
+          <Link
+            href={`/streams/${stream.id}`}
+            className="flex items-center gap-3 rounded-lg border bg-card p-4 hover:bg-accent"
+          >
+            <div className="min-w-0 flex-1">
+              <p className="font-medium break-words">{stream.title ?? stream.url}</p>
+              <p className="text-sm text-muted-foreground">{platformName(stream.platform)}</p>
+            </div>
+            <Status status={stream.status} />
+          </Link>
         </li>
       ))}
     </ul>
-  );
-}
-
-const PLATFORMS: Record<string, string> = { youtube: "YouTube", twitch: "Twitch", hls: "HLS" };
-
-const STOPPED: Record<string, string> = {
-  error: "Capture failed",
-  capture_disabled: "Not capturing",
-};
-
-function Status({ status }: { status: string }) {
-  if (status === "live") {
-    return (
-      <span className="flex shrink-0 items-center gap-1.5 text-sm font-medium text-signal">
-        <span aria-hidden className="size-2 rounded-full bg-signal" />
-        Live
-      </span>
-    );
-  }
-  return (
-    <span className="shrink-0 text-sm text-muted-foreground">{STOPPED[status] ?? "Ended"}</span>
   );
 }
