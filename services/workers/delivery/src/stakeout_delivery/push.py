@@ -64,6 +64,7 @@ def _payload(alert: AlertRow, now: datetime) -> str:
     return json.dumps(
         {
             "alert_id": str(alert.id),
+            "stream_id": str(alert.stream_id),
             "title": alert.title[:MAX_BODY_CHARS],
             "body": body[:MAX_BODY_CHARS],
             "url": alert.deep_link,
@@ -103,26 +104,31 @@ class PushDelivery:
                     select(PushSubscription).where(PushSubscription.user_id == alert.user_id)
                 )
             )
+        if not subscriptions:
+            return
+        wanted = await self.log.wanted(alert)
         results = await asyncio.gather(
-            *(self._send(alert, subscription) for subscription in subscriptions),
+            *(self._send(alert, subscription, wanted) for subscription in subscriptions),
             return_exceptions=True,
         )
         for result in results:
             if isinstance(result, BaseException):
                 raise result
 
-    async def _send(self, alert: AlertRow, subscription: PushSubscription) -> None:
+    async def _send(self, alert: AlertRow, subscription: PushSubscription, wanted: bool) -> None:
         target = str(subscription.id)
         now = self.now()
         stale = (now - alert.source_created_at).total_seconds() > self.max_alert_age_s
+        skip = stale or not wanted
         claim = await self.log.claim(
-            alert.id, target, DELIVERY_SKIPPED if stale else DELIVERY_SENDING
+            alert.id, target, DELIVERY_SKIPPED if skip else DELIVERY_SENDING
         )
         if claim is None:
             await self.log.settle_earlier(alert.id, target)
             return
-        if stale:
-            log.info("delivery.skipped_stale", alert_id=str(alert.id))
+        if skip:
+            event = "delivery.skipped_stale" if stale else "delivery.skipped_off"
+            log.info(event, alert_id=str(alert.id))
             return
         # Only the status or the exception's type is kept: messages can hold the endpoint.
         try:

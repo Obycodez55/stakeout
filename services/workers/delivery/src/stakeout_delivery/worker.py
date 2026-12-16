@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from stakeout_contracts import Alert
 from stakeout_shared.bus import ALERTS, consume
 from stakeout_shared.db import (
+    CHANNEL_PUSH,
     CHANNEL_TELEGRAM,
     DELIVERY_FAILED,
     DELIVERY_SENDING,
@@ -29,6 +30,7 @@ from stakeout_shared.db import (
     DELIVERY_SKIPPED,
     DELIVERY_UNKNOWN,
     AlertDelivery,
+    Follow,
     User,
 )
 from stakeout_shared.db import Alert as AlertRow
@@ -38,6 +40,7 @@ TELEGRAM_GROUP = "delivery-telegram"
 CONCURRENT_CHATS = 8
 # A send this old has no live sender left, and whether Telegram got it can't be known.
 ABANDONED_AFTER = timedelta(seconds=60)
+CHANNEL_SWITCHES = {CHANNEL_TELEGRAM: Follow.telegram, CHANNEL_PUSH: Follow.push}
 
 log = structlog.get_logger("stakeout.delivery.worker")
 
@@ -79,6 +82,16 @@ class DeliveryLog:
     def __init__(self, engine: AsyncEngine, channel: str) -> None:
         self.engine = engine
         self.channel = channel
+
+    async def wanted(self, alert: AlertRow) -> bool:
+        """False when the channel is off for this stream, or it has been unfollowed."""
+        async with self.engine.connect() as conn:
+            switch = await conn.scalar(
+                select(CHANNEL_SWITCHES[self.channel]).where(
+                    Follow.user_id == alert.user_id, Follow.stream_id == alert.stream_id
+                )
+            )
+        return bool(switch)
 
     async def claim(self, alert_id: uuid.UUID, target: str, status: str) -> uuid.UUID | None:
         statement = (
@@ -162,14 +175,16 @@ class TelegramDelivery:
             await asyncio.sleep(self.not_before.get(chat_id, 0) - time.monotonic())
             now = self.now()
             stale = (now - alert.source_created_at).total_seconds() > self.max_alert_age_s
+            skip = stale or not await self.log.wanted(alert)
             claim = await self.log.claim(
-                alert.id, str(chat_id), DELIVERY_SKIPPED if stale else DELIVERY_SENDING
+                alert.id, str(chat_id), DELIVERY_SKIPPED if skip else DELIVERY_SENDING
             )
             if claim is None:
                 await self.log.settle_earlier(alert.id, str(chat_id))
                 return
-            if stale:
-                log.info("delivery.skipped_stale", alert_id=message.alert_id)
+            if skip:
+                event = "delivery.skipped_stale" if stale else "delivery.skipped_off"
+                log.info(event, alert_id=message.alert_id)
                 return
             try:
                 await self.bot.send_message(

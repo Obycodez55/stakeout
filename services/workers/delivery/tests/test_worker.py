@@ -16,7 +16,7 @@ from aiogram.exceptions import (
 )
 from aiogram.methods import SendMessage, TelegramMethod
 from redis.asyncio import Redis
-from sqlalchemy import insert, select, update
+from sqlalchemy import delete, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from stakeout_contracts import Alert
@@ -28,7 +28,7 @@ from stakeout_delivery.worker import (
 )
 from stakeout_shared.bus import ALERTS, publish
 from stakeout_shared.db import Alert as AlertRow
-from stakeout_shared.db import AlertDelivery, Stream, User
+from stakeout_shared.db import AlertDelivery, Follow, Stream, User
 from stakeout_shared.redis import create_redis
 from stakeout_shared.settings import Settings
 from stakeout_testing.support import wait_until
@@ -98,6 +98,7 @@ async def seed(
                 .returning(Stream.id)
             )
         ).scalar_one()
+        await conn.execute(insert(Follow).values(user_id=user, stream_id=stream))
         row = {
             "user_id": user,
             "stream_id": stream,
@@ -195,6 +196,72 @@ async def test_a_stale_alert_is_recorded_as_skipped_and_not_sent(
     await delivery.on_alert(alert)
 
     assert telegram.sent == []
+    assert await statuses(database) == ["skipped"]
+
+
+async def test_a_telegram_channel_that_is_off_is_skipped_for_good(
+    delivery: TelegramDelivery, telegram: FakeTelegram, database: AsyncEngine
+) -> None:
+    alert = await seed(database)
+    async with database.begin() as conn:
+        await conn.execute(update(Follow).values(telegram=False))
+
+    await delivery.on_alert(alert)
+    async with database.begin() as conn:
+        await conn.execute(update(Follow).values(telegram=True))
+    await delivery.on_alert(alert)
+
+    assert telegram.sent == []
+    assert await deliveries(database) == [("telegram", str(CHAT_ID), "skipped")]
+
+
+async def test_turning_off_push_or_another_stream_does_not_stop_telegram(
+    delivery: TelegramDelivery, telegram: FakeTelegram, database: AsyncEngine
+) -> None:
+    alert = await seed(database)
+    async with database.begin() as conn:
+        await conn.execute(update(Follow).values(push=False))
+        user = uuid.UUID(alert.user_id)
+        other = await conn.scalar(
+            insert(Stream)
+            .values(stream_id="yt:other", platform="youtube", url="x", status="live")
+            .returning(Stream.id)
+        )
+        await conn.execute(
+            insert(Follow).values(user_id=user, stream_id=other, push=False, telegram=False)
+        )
+
+    await delivery.on_alert(alert)
+
+    assert await statuses(database) == ["sent"]
+
+
+async def test_an_alert_for_an_unfollowed_stream_is_skipped(
+    delivery: TelegramDelivery, telegram: FakeTelegram, database: AsyncEngine
+) -> None:
+    alert = await seed(database)
+    async with database.begin() as conn:
+        await conn.execute(delete(Follow))
+
+    await delivery.on_alert(alert)
+
+    assert telegram.sent == []
+    assert await statuses(database) == ["skipped"]
+
+
+async def test_a_channel_turned_off_during_a_429_wait_is_honoured(
+    delivery: TelegramDelivery, telegram: FakeTelegram, database: AsyncEngine
+) -> None:
+    alert = await seed(database)
+    telegram.failures = [lambda m: TelegramRetryAfter(m, "Too Many Requests", retry_after=1)]
+
+    sending = asyncio.create_task(delivery.on_alert(alert))
+    await wait_until(lambda: len(telegram.sent) == 1)
+    async with database.begin() as conn:
+        await conn.execute(update(Follow).values(telegram=False))
+    await sending
+
+    assert len(telegram.sent) == 1
     assert await statuses(database) == ["skipped"]
 
 

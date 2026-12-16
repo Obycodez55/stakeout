@@ -129,6 +129,8 @@ class Follow(Base):
     stream_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("streams.id"))
     auto_alerts: Mapped[bool | None] = mapped_column(Boolean)
     hype_alerts: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
+    push: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
+    telegram: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
     created_at: Mapped[datetime] = _timestamp(server_default=func.now())
 
 
