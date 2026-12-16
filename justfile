@@ -73,6 +73,9 @@ understanding-worker:
 triggers-worker:
     uv run stakeout-triggers
 
+bot:
+    uv run stakeout-delivery bot
+
 capture-switch platform state:
     uv run python -m stakeout_shared.capture_switch {{platform}} {{state}}
 

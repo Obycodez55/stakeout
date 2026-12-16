@@ -143,6 +143,16 @@ class TriggersSettings(BaseModel):
     max_per_call: int = Field(default=20, ge=1, le=20)
 
 
+class TelegramSettings(BaseModel):
+    bot_token: SecretStr | None = None
+    api_url: str = "http://localhost:8000"
+
+    @field_validator("bot_token")
+    @classmethod
+    def _blank_is_unset(cls, value: SecretStr | None) -> SecretStr | None:
+        return value if value and value.get_secret_value() else None
+
+
 class _FlatNamesSource(PydanticBaseSettingsSource):
     def get_field_value(self, field: Any, field_name: str) -> tuple[Any, str, bool]:
         raise NotImplementedError
@@ -194,6 +204,7 @@ class Settings(_EnvSettings):
     hype: HypeSettings = Field(default_factory=HypeSettings)
     auth: AuthSettings = Field(default_factory=AuthSettings)
     triggers: TriggersSettings = Field(default_factory=TriggersSettings)
+    telegram: TelegramSettings = Field(default_factory=TelegramSettings)
 
 
 class ModelsOnlySettings(_EnvSettings):
