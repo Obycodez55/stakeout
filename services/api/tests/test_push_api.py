@@ -17,7 +17,7 @@ from stakeout_shared.settings import PushSettings, Settings
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("database")]
 
-ENDPOINT = "https://push.example.com/send/abc123"
+ENDPOINT = "https://fcm.googleapis.com/fcm/send/abc123"
 
 
 def b64(data: bytes) -> str:
@@ -141,10 +141,10 @@ async def test_unsubscribing_removes_only_your_own_and_can_be_repeated(
 @pytest.mark.parametrize(
     "payload",
     [
-        body("http://push.example.com/send"),
+        body("http://fcm.googleapis.com/fcm/send/abc"),
         body("https://"),
         body("not a url"),
-        body("https://push.example.com/" + "x" * 2000),
+        body("https://fcm.googleapis.com/" + "x" * 2000),
         body(p256dh="short"),
         body(p256dh=b64(b"\x02" + b"k" * 64)),
         body(auth=b64(b"a" * 4)),
@@ -185,3 +185,43 @@ async def test_the_dev_page_serves_a_page_and_its_service_worker(settings: Setti
     assert "/dev/push-sw.js" in page.text and "/v1/push/subscriptions" in page.text
     assert worker.headers["content-type"].startswith("text/javascript")
     assert "notificationclick" in worker.text
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "https://localhost/send",
+        "https://127.0.0.1/send",
+        "https://127.1/send",
+        "https://10.0.0.8/send",
+        "https://169.254.169.254/latest",
+        "https://[::1]/send",
+        "https://[::ffff:192.168.1.1]/send",
+        "https://push.example.com/send",
+        "https://fcm.googleapis.com.evil.test/send",
+        "https://evilpush.apple.com/send",
+        "https://fcm.googleapis.com@127.0.0.1/send",
+        "https://127.0.0.1\\@fcm.googleapis.com/send",
+    ],
+)
+async def test_only_a_known_push_service_can_be_subscribed(
+    client: AsyncClient, database: AsyncEngine, endpoint: str
+) -> None:
+    response = await client.post("/v1/push/subscriptions", json=body(endpoint))
+
+    assert (response.status_code, response.json()["error"]["code"]) == (422, "REQUEST_INVALID")
+    assert await subscriptions(database) == []
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "https://updates.push.services.mozilla.com/wpush/v2/abc",
+        "https://web.push.apple.com/abc",
+        "https://wns2-par02p.notify.windows.com/w/?token=abc",
+    ],
+)
+async def test_each_browsers_push_service_is_accepted(client: AsyncClient, endpoint: str) -> None:
+    response = await client.post("/v1/push/subscriptions", json=body(endpoint))
+
+    assert response.status_code == 201

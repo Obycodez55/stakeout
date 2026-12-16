@@ -126,8 +126,9 @@ All authenticated; a user only ever sees their own triggers.
 
 - `POST /v1/streams/{stream_uuid}/triggers {text}` → `201` with the trigger in `draft`, including `compiled`. `409 NOT_FOLLOWING`, `409 TRIGGER_LIMIT`, `422 TRIGGER_UNSUPPORTED` (with `reason`), `502 COMPILER_FAILED`.
 - `GET /v1/streams/{stream_uuid}/triggers`: the user's triggers on that stream, not deleted.
-- `PATCH /v1/triggers/{id} {text?, kind?, cooldown_s?, status?}`: `text` recompiles and returns the trigger to `draft`; `status` moves between `draft` → `active`, `active` ↔ `paused`. Others are `409 INVALID_TRANSITION`.
+- `PATCH /v1/triggers/{id} {text?, kind?, cooldown_s?, status?}`: `text` recompiles and returns the trigger to `draft` (refused for a `fired` or `expired` trigger); `status` moves between `draft` → `active`, `active` ↔ `paused`. Others are `409 INVALID_TRANSITION`.
 - `DELETE /v1/triggers/{id}`.
+- Each compile is a strong-tier call, so creates and text edits together are limited to 20 per user per stream per hour (`429 COMPILE_LIMIT`).
 
 ---
 
@@ -322,14 +323,14 @@ Title, context line, quote, *"at 1:02:13 · 15 s ago"* (wall clock between `sour
 
 ### Feedback
 
-`feedback`: `id`, `user_id`, `alert_id` (nullable), `moment_id` (nullable, for the web app), `rating` (+1 or −1), `channel`, `created_at`, `updated_at`; unique on (`user_id`, `alert_id`) and on (`user_id`, `moment_id`), so a changed vote updates its row. `POST /v1/alerts/{id}/feedback {rating}` serves the bot now and the web app later. In M4 feedback is stored and counted in the eval report; turning it into labeled cases waits until there's enough of it.
+`feedback`: `id`, `user_id`, `alert_id` (nullable), `moment_id` (nullable, for the web app), `rating` (+1 or −1), `channel`, `created_at`, `updated_at`; unique on (`user_id`, `alert_id`) and on (`user_id`, `moment_id`), so a changed vote updates its row. `POST /v1/alerts/{id}/feedback {rating, channel?}` (`telegram`, the default, or `web`) serves the bot now and the web app later. In M4 feedback is stored and counted in the eval report; turning it into labeled cases waits until there's enough of it.
 
 ---
 
 ## 8. Web push
 
 - **Keys:** `PUSH__VAPID_PUBLIC_KEY`, `PUSH__VAPID_PRIVATE_KEY`, `PUSH__VAPID_SUBJECT` (a `mailto:`), from env. `just vapid-keys` prints a new pair for `.env`; `.env.example` gets the shape.
-- **API:** `GET /v1/push/key` (public key, no auth); `POST /v1/push/subscriptions {endpoint, keys: {p256dh, auth}}`, idempotent on `endpoint`; `DELETE /v1/push/subscriptions {endpoint}`.
+- **API:** `GET /v1/push/key` (public key, no auth); `POST /v1/push/subscriptions {endpoint, keys: {p256dh, auth}}`, idempotent on `endpoint`; `DELETE /v1/push/subscriptions {endpoint}`. The server posts to the stored endpoint, so it must belong to Google's, Mozilla's, Apple's or Windows' push service.
 - **`push_subscriptions`:** `id`, `user_id`, `endpoint` (unique), `p256dh`, `auth`, `user_agent`, `failure_count`, `last_sent_at`, `created_at`.
 - **Sending** (pywebpush, `delivery-push` group): every alert goes to every subscription the user has; per-stream channel choice is M5's notification settings. `TTL = 300` s (a 5-minute-old alert isn't worth showing), `Urgency: high`. Payload: `{alert_id, title, body, url}`. `404` or `410` deletes the subscription; so do 5 consecutive failures. Same `alert_deliveries` guard as Telegram.
 - **Testing before the web app:** `/dev/push`, served by the API only when `PUSH__DEV_PAGE=true` (default false): a page and a ~20-line service worker that subscribe with a pasted JWT and open `url` on click. It exists to check a real browser receives a push, and goes when the M5 PWA arrives.

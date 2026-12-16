@@ -20,12 +20,20 @@ router = APIRouter(prefix="/v1/push")
 dev_router = APIRouter(prefix="/dev", include_in_schema=False)
 
 _STATIC = Path(__file__).parent
+# We post to whatever endpoint is stored, so only the browsers' own push services are accepted.
+PUSH_HOSTS = ("fcm.googleapis.com", "updates.push.services.mozilla.com")
+PUSH_HOST_SUFFIXES = (".push.services.mozilla.com", ".push.apple.com", ".notify.windows.com")
 
 
-def _https_url(value: str) -> str:
+def _push_url(value: str) -> str:
+    # backslashes, spaces and userinfo are read differently by different URL parsers
+    plain = value.isascii() and value.isprintable() and not {" ", "\\"} & set(value)
     parts = urlsplit(value)
-    if len(value) > 2000 or parts.scheme != "https" or not parts.hostname:
+    if len(value) > 2000 or not plain or parts.scheme != "https" or "@" in parts.netloc:
         raise ValueError("must be an https URL of at most 2000 characters")
+    host = parts.hostname or ""
+    if host not in PUSH_HOSTS and not host.endswith(PUSH_HOST_SUFFIXES):
+        raise ValueError("must belong to a known browser push service")
     return value
 
 
@@ -46,7 +54,7 @@ def _auth_secret(value: str) -> str:
     return value
 
 
-Endpoint = Annotated[str, AfterValidator(_https_url)]
+Endpoint = Annotated[str, AfterValidator(_push_url)]
 
 
 class SubscriptionKeys(BaseModel):

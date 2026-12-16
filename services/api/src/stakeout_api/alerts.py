@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from stakeout_api.auth import CurrentUser
 from stakeout_api.errors import ApiError
-from stakeout_shared.db import CHANNEL_TELEGRAM, Alert, Feedback
+from stakeout_shared.db import Alert, Feedback
 
 router = APIRouter(prefix="/v1")
 
@@ -69,6 +69,7 @@ async def list_alerts(
 
 class FeedbackIn(BaseModel):
     rating: Literal[1, -1]
+    channel: Literal["telegram", "web"] = "telegram"
 
 
 class FeedbackOut(BaseModel):
@@ -86,10 +87,10 @@ async def give_feedback(
             raise ApiError(404, "ALERT_NOT_FOUND", "That alert is gone.", {"id": str(alert_id)})
         await db.execute(
             insert(Feedback)
-            .values(user_id=user, alert_id=alert_id, rating=body.rating, channel=CHANNEL_TELEGRAM)
+            .values(user_id=user, alert_id=alert_id, rating=body.rating, channel=body.channel)
             .on_conflict_do_update(
                 index_elements=[Feedback.user_id, Feedback.alert_id],
-                set_={"rating": body.rating, "updated_at": func.now()},
+                set_={"rating": body.rating, "channel": body.channel, "updated_at": func.now()},
             )
         )
     return FeedbackOut(alert_id=alert_id, rating=body.rating)
