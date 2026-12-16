@@ -1,23 +1,42 @@
+ts_files := 'apps packages/api-client "*.{json,mjs}"'
+
 default:
     @just --list
 
-lint:
+lint: lint-py lint-ts
+
+lint-py:
     uv run ruff check .
     uv run ruff format --check .
     uv run mypy
     uv run lint-imports
 
+lint-ts:
+    pnpm exec eslint .
+    pnpm exec prettier --check {{ts_files}}
+
 fmt:
     uv run ruff check --fix .
     uv run ruff format .
+    pnpm exec prettier --write {{ts_files}}
 
-typecheck:
+typecheck: typecheck-py typecheck-ts
+
+typecheck-py:
     uv run mypy
 
-test:
+typecheck-ts:
+    pnpm -r --if-present typecheck
+
+test: test-py test-ts
+
+test-py:
     uv run pytest -m "not contract"
 
-test-unit:
+test-ts:
+    pnpm -r --if-present test
+
+test-unit: test-ts
     uv run pytest -m "not integration and not contract"
 
 test-contract:
@@ -26,6 +45,18 @@ test-contract:
 gen-contracts:
     find packages/contracts/python/src/stakeout_contracts -name '*.py' -delete
     uv run datamodel-codegen
+
+# The web app's types for the API, from the app's own OpenAPI schema; no server needed
+gen-api-client:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    schema="$(mktemp)"
+    trap 'rm -f "$schema"' EXIT
+    uv run stakeout-api-openapi > "$schema"
+    pnpm --filter @stakeout/api-client exec openapi-typescript "$schema" -o src/schema.d.ts
+
+build-web:
+    pnpm --filter web build
 
 infra-up:
     docker compose -f infra/docker-compose.yml up -d --wait

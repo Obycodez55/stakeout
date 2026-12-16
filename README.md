@@ -56,9 +56,9 @@ Requirements: Docker, Python 3.12 + [uv](https://docs.astral.sh/uv/), Node 22 + 
 brew install just mprocs ffmpeg gitleaks
 ```
 
-Every command runs through `just`: `just lint`, `just fmt`, `just typecheck`, `just test`, `just test-unit`. Install the Python workspace with `uv sync`. `just dev` will start the whole stack.
+Every command runs through `just`: `just lint`, `just fmt`, `just typecheck`, `just test`, `just test-unit`. Install the Python workspace with `uv sync`, and the TypeScript one with `pnpm install` (Node 24; `corepack enable` provides the pinned pnpm). `just gen-api-client` regenerates the web app's API types after an API change.
 
-Optional: run Ruff and a gitleaks scan on every commit with [pre-commit](https://pre-commit.com/) (`uv tool install pre-commit && pre-commit install`).
+Optional: run Ruff, ESLint, Prettier and a gitleaks scan on every commit with [pre-commit](https://pre-commit.com/) (`uv tool install pre-commit && pre-commit install`).
 
 Copy `.env.example` to `.env`, then start the local infrastructure (Postgres + pgvector, Redis, MinIO) and create the bucket:
 
@@ -67,7 +67,7 @@ cp .env.example .env
 just infra-up
 ```
 
-`just db-upgrade` creates or updates the database tables; run it after pulling changes too. `just dev` starts the infrastructure, then the API and every worker under mprocs; check the API at `http://localhost:8000/health`. `just infra-down` stops the infrastructure.
+`just db-upgrade` creates or updates the database tables; run it after pulling changes too. `just dev` starts the infrastructure, then the API, every worker and the web app under mprocs; check the API at `http://localhost:8000/health` and open the web app at `http://localhost:3000`. `just infra-down` stops the infrastructure.
 
 To create triggers and receive alerts, also set in `.env`:
 

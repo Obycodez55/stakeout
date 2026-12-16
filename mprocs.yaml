@@ -15,3 +15,5 @@ procs:
     shell: uv run stakeout-delivery bot
   delivery:
     shell: uv run stakeout-delivery worker
+  web:
+    shell: pnpm --filter web dev
