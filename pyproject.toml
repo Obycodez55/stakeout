@@ -78,6 +78,7 @@ mypy_path = [
     "services/workers/triggers/tests",
     "services/evals/src",
     "services/workers/delivery/src",
+    "services/workers/delivery/tests",
 ]
 plugins = ["pydantic.mypy"]
 

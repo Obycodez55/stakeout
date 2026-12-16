@@ -173,7 +173,7 @@ async def test_start_creates_the_user_once_and_keeps_the_chat(
     chat: Chatter, database: AsyncEngine, sent: list[Request]
 ) -> None:
     await chat.say("/start")
-    reply = await chat.say("/start some-code")
+    reply = await chat.say("/start")
 
     assert "/follow" in reply.text
     assert await column(database, Account.telegram_user_id, Account.telegram_chat_id) == [

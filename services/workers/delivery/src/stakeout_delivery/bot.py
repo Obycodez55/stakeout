@@ -27,6 +27,7 @@ from stakeout_shared.db import (
     find_telegram_user,
     upsert_telegram_user,
 )
+from stakeout_shared.telegram_link import LinkOutcome, LinkResult, link_telegram
 
 TOKEN_TTL = timedelta(minutes=5)
 FOLLOW_FIRST = "Follow a stream first: /follow <link>"
@@ -38,6 +39,17 @@ HELP = (
     "/settings - automatic and hype alerts\n"
     "/unfollow - stop following a stream"
 )
+
+LINK_REPLIES = {
+    LinkOutcome.CONNECTED: "Connected to your Stakeout account.",
+    LinkOutcome.ALREADY_CONNECTED: "Already connected.",
+    LinkOutcome.TAKEN: (
+        "This Telegram account is connected to another Stakeout account. Disconnect it there first."
+    ),
+    LinkOutcome.EXPIRED: (
+        "That link has expired. Open Settings in Stakeout and press Connect Telegram again."
+    ),
+}
 
 log = structlog.get_logger("stakeout.delivery.bot")
 
@@ -76,6 +88,18 @@ class Api:
                 message = "Something went wrong. Try again in a minute."
             raise Refused(message)
         return response.json() if response.content else None
+
+
+def _count(number: int, noun: str) -> str:
+    return f"{number} {noun}{'' if number == 1 else 's'}"
+
+
+def _link_reply(linked: LinkResult) -> str:
+    if linked.outcome is LinkOutcome.MERGED:
+        # Triggers are what /alert makes, so they are "alerts" to the person reading this.
+        moved = f"{_count(linked.streams, 'stream')} and {_count(linked.triggers, 'alert')}"
+        return f"Connected. {moved} moved to your account."
+    return LINK_REPLIES[linked.outcome]
 
 
 def _keyboard(*rows: list[tuple[str, str]]) -> InlineKeyboardMarkup:
@@ -187,9 +211,14 @@ def create_router(engine: AsyncEngine, api: Api) -> Router:
             await message.answer(str(event.exception))
 
     @router.message(Command("start"))
-    async def start(message: Message) -> None:
+    async def start(message: Message, command: CommandObject) -> None:
         assert message.from_user is not None
-        await upsert_telegram_user(engine, message.from_user.id, message.chat.id)
+        user, chat = message.from_user.id, message.chat.id
+        if command.args:
+            linked = await link_telegram(engine, command.args, user, chat)
+            await message.answer(_link_reply(linked))
+            return
+        await upsert_telegram_user(engine, user, chat)
         await message.answer(HELP)
 
     @router.message(Command("follow"))

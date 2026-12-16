@@ -176,6 +176,12 @@ class TriggersSettings(BaseModel):
 class TelegramSettings(BaseModel):
     bot_token: SecretStr | None = None
     api_url: str = "http://localhost:8000"
+    bot_username: str | None = None
+
+    @field_validator("bot_username")
+    @classmethod
+    def _blank_username_is_unset(cls, value: str | None) -> str | None:
+        return value or None
 
     @field_validator("bot_token")
     @classmethod

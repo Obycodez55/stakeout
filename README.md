@@ -73,6 +73,7 @@ To create triggers and receive alerts, also set in `.env`:
 
 - `AUTH__JWT_SECRET` (at least 32 bytes), for the authenticated API; `just token <user-id>` mints a token.
 - `TELEGRAM__BOT_TOKEN`, from [@BotFather](https://t.me/BotFather), for the Telegram bot.
+- `TELEGRAM__BOT_USERNAME`, the bot's username without the @, for connecting Telegram to a web account.
 - The `PUSH__VAPID_` settings, for web push; `just vapid-keys` prints a key pair, and `PUSH__DEV_PAGE=true` serves a test page at `/dev/push`.
 
 The `bot` pane exits if the Telegram token or the secret is missing, and `delivery` exits if neither Telegram nor push is set up.

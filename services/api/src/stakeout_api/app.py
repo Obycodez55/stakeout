@@ -17,6 +17,7 @@ from stakeout_api.push import dev_router as push_dev_router
 from stakeout_api.push import router as push_router
 from stakeout_api.streams import Resolve
 from stakeout_api.streams import router as streams_router
+from stakeout_api.telegram import router as telegram_router
 from stakeout_api.triggers import Compile
 from stakeout_api.triggers import router as triggers_router
 from stakeout_shared.compiler import COMPILER_ROLE, compile_trigger
@@ -70,6 +71,7 @@ def create_app(
     app.include_router(triggers_router)
     app.include_router(alerts_router)
     app.include_router(push_router)
+    app.include_router(telegram_router)
     if settings.push.dev_page:
         app.include_router(push_dev_router)
     return app
