@@ -421,13 +421,14 @@ class CaptureWorker:
             return await stream_anchor(conn, stream_pk)
 
     async def _end(self, capture: Capture, reason: str, status: str | None = None) -> None:
+        # The status is stored first, so whoever hears CaptureEnded reads the new one.
+        if status is not None:
+            await self._set_status(capture.stream.pk, status)
         if capture.session_id is not None:
             await self._end_session(
                 capture.session_id, capture.stream.stream_id, reason, capture.last_seq
             )
             capture.session_id = None
-        if status is not None:
-            await self._set_status(capture.stream.pk, status)
         log.info("capture.ended", stream_id=capture.stream.stream_id, reason=reason)
 
     async def _end_session(

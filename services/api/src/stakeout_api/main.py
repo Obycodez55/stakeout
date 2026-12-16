@@ -7,4 +7,11 @@ from stakeout_shared.settings import get_settings
 
 def main() -> None:
     configure_logging()
-    uvicorn.run(create_app(get_settings()), host="127.0.0.1", port=8000, log_config=None)
+    # Live event connections stay open for minutes, so shutdown can't wait for them.
+    uvicorn.run(
+        create_app(get_settings()),
+        host="127.0.0.1",
+        port=8000,
+        log_config=None,
+        timeout_graceful_shutdown=5,
+    )
