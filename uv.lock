@@ -3261,6 +3261,8 @@ source = { editable = "services/workers/delivery" }
 dependencies = [
     { name = "aiogram" },
     { name = "httpx" },
+    { name = "redis" },
+    { name = "stakeout-contracts" },
     { name = "stakeout-shared" },
     { name = "structlog" },
 ]
@@ -3269,6 +3271,8 @@ dependencies = [
 requires-dist = [
     { name = "aiogram", specifier = ">=3.15" },
     { name = "httpx", specifier = ">=0.27" },
+    { name = "redis", specifier = ">=5.0" },
+    { name = "stakeout-contracts", editable = "packages/contracts/python" },
     { name = "stakeout-shared", editable = "services/shared" },
     { name = "structlog", specifier = ">=24.4" },
 ]

@@ -15,6 +15,7 @@ from sqlalchemy import (
     Integer,
     MetaData,
     Numeric,
+    SmallInteger,
     Text,
     UniqueConstraint,
     func,
@@ -40,6 +41,14 @@ TRIGGER_EXPIRED = "expired"
 TRIGGER_DELETED = "deleted"
 
 ALERT_TRIGGER = "trigger"
+
+CHANNEL_TELEGRAM = "telegram"
+
+DELIVERY_SENDING = "sending"
+DELIVERY_SENT = "sent"
+DELIVERY_FAILED = "failed"
+DELIVERY_UNKNOWN = "unknown"
+DELIVERY_SKIPPED = "skipped"
 
 SOURCE_FILE = "file"
 SOURCE_SERVER = "server"
@@ -186,6 +195,37 @@ class Alert(Base):
     decision: Mapped[dict[str, Any]] = mapped_column(JSONB)
     source_created_at: Mapped[datetime] = _timestamp()
     created_at: Mapped[datetime] = _timestamp(server_default=func.now())
+
+
+class AlertDelivery(Base):
+    __tablename__ = "alert_deliveries"
+    __table_args__ = (UniqueConstraint("alert_id", "channel", "target"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True, default=uuid7)
+    alert_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("alerts.id"))
+    channel: Mapped[str] = mapped_column(Text)
+    target: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Text)
+    error: Mapped[str | None] = mapped_column(Text)
+    sent_at: Mapped[datetime | None] = _timestamp()
+    created_at: Mapped[datetime] = _timestamp(server_default=func.now())
+
+
+class Feedback(Base):
+    __tablename__ = "feedback"
+    __table_args__ = (
+        UniqueConstraint("user_id", "alert_id"),
+        UniqueConstraint("user_id", "moment_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True, default=uuid7)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    alert_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("alerts.id"))
+    moment_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("moments.id"))
+    rating: Mapped[int] = mapped_column(SmallInteger)
+    channel: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = _timestamp(server_default=func.now())
+    updated_at: Mapped[datetime] = _timestamp(server_default=func.now(), onupdate=func.now())
 
 
 class CaptureSession(Base):

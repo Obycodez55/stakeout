@@ -13,3 +13,5 @@ procs:
     shell: uv run stakeout-triggers
   bot:
     shell: uv run stakeout-delivery bot
+  delivery:
+    shell: uv run stakeout-delivery worker

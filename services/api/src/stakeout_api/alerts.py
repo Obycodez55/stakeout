@@ -1,15 +1,16 @@
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from stakeout_api.auth import CurrentUser
 from stakeout_api.errors import ApiError
-from stakeout_shared.db import Alert
+from stakeout_shared.db import CHANNEL_TELEGRAM, Alert, Feedback
 
 router = APIRouter(prefix="/v1")
 
@@ -64,3 +65,31 @@ async def list_alerts(
         items=[AlertOut.model_validate(a, from_attributes=True) for a in page],
         next_cursor=str(page[-1].id) if len(alerts) > limit else None,
     )
+
+
+class FeedbackIn(BaseModel):
+    rating: Literal[1, -1]
+
+
+class FeedbackOut(BaseModel):
+    alert_id: uuid.UUID
+    rating: int
+
+
+@router.post("/alerts/{alert_id}/feedback")
+async def give_feedback(
+    alert_id: uuid.UUID, body: FeedbackIn, request: Request, user: CurrentUser
+) -> FeedbackOut:
+    async with AsyncSession(request.app.state.engine) as db, db.begin():
+        owned = select(Alert.id).where(Alert.id == alert_id, Alert.user_id == user)
+        if await db.scalar(owned) is None:
+            raise ApiError(404, "ALERT_NOT_FOUND", "That alert is gone.", {"id": str(alert_id)})
+        await db.execute(
+            insert(Feedback)
+            .values(user_id=user, alert_id=alert_id, rating=body.rating, channel=CHANNEL_TELEGRAM)
+            .on_conflict_do_update(
+                index_elements=[Feedback.user_id, Feedback.alert_id],
+                set_={"rating": body.rating, "updated_at": func.now()},
+            )
+        )
+    return FeedbackOut(alert_id=alert_id, rating=body.rating)

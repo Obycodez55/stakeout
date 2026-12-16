@@ -155,6 +155,10 @@ class TelegramSettings(BaseModel):
         return value if value and value.get_secret_value() else None
 
 
+class DeliverySettings(BaseModel):
+    max_alert_age_s: float = Field(default=600, gt=0)
+
+
 class _FlatNamesSource(PydanticBaseSettingsSource):
     def get_field_value(self, field: Any, field_name: str) -> tuple[Any, str, bool]:
         raise NotImplementedError
@@ -207,6 +211,7 @@ class Settings(_EnvSettings):
     auth: AuthSettings = Field(default_factory=AuthSettings)
     triggers: TriggersSettings = Field(default_factory=TriggersSettings)
     telegram: TelegramSettings = Field(default_factory=TelegramSettings)
+    delivery: DeliverySettings = Field(default_factory=DeliverySettings)
 
 
 class ModelsOnlySettings(_EnvSettings):
