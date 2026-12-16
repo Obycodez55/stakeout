@@ -331,12 +331,86 @@ async def test_five_failures_in_a_row_delete_the_subscription(
         browser.status, window = status, window + 10
         await delivery.on_alert(await another_alert(database, alert, window))
 
-    for status in [500, 403, 429, 500, 201, 500, 500, 500, 500]:
+    for status in [500, 500, 500, 500, 201, 500, 500, 500, 500]:
         await send(status)
     assert await subscriptions(database) == [subscription]
 
     await send(500)
     assert await subscriptions(database) == []
+
+
+async def counts(database: AsyncEngine) -> list[tuple[int, int]]:
+    async with database.connect() as conn:
+        rows = await conn.execute(
+            select(PushSubscription.failure_count, PushSubscription.unreachable_count)
+        )
+        return [(failures, unreachable) for failures, unreachable in rows]
+
+
+@pytest.mark.parametrize("status", [400, 401, 403, 413, 429])
+async def test_a_failure_our_request_caused_is_not_counted(
+    delivery: PushDelivery, service: PushService, database: AsyncEngine, status: int
+) -> None:
+    alert = await seed(database)
+    browser = service.browser("laptop")
+    browser.status = status
+    await subscribe(database, alert, service, browser, failure_count=4)
+
+    await delivery.on_alert(alert)
+
+    assert await counts(database) == [(4, 0)]
+
+
+async def test_our_own_errors_are_not_counted(
+    delivery: PushDelivery, service: PushService, database: AsyncEngine
+) -> None:
+    alert = await seed(database)
+    await subscribe(
+        database,
+        alert,
+        service,
+        service.browser("broken"),
+        p256dh="not-a-key",
+        failure_count=4,
+        unreachable_count=19,
+    )
+
+    await delivery.on_alert(alert)
+
+    assert await counts(database) == [(4, 19)]
+
+
+async def test_an_unreachable_endpoint_is_given_up_on_after_twenty_tries(
+    delivery: PushDelivery, service: PushService, database: AsyncEngine
+) -> None:
+    alert = await seed(database)
+    subscription = await subscribe(
+        database,
+        alert,
+        service,
+        service.browser("gone-dark"),
+        endpoint="http://127.0.0.1:1/send",
+    )
+
+    for window in range(1, 20):
+        await delivery.on_alert(await another_alert(database, alert, window * 10))
+    assert await subscriptions(database) == [subscription]
+    assert await counts(database) == [(0, 19)]
+
+    await delivery.on_alert(await another_alert(database, alert, 200))
+    assert await subscriptions(database) == []
+
+
+async def test_a_successful_send_resets_both_counts(
+    delivery: PushDelivery, service: PushService, database: AsyncEngine
+) -> None:
+    alert = await seed(database)
+    browser = service.browser("back")
+    await subscribe(database, alert, service, browser, failure_count=4, unreachable_count=19)
+
+    await delivery.on_alert(alert)
+
+    assert await counts(database) == [(0, 0)]
 
 
 @pytest.mark.parametrize(("status", "outcome"), [(403, "failed"), (503, "unknown")])
@@ -398,6 +472,7 @@ async def test_a_push_service_that_never_answers_is_given_up_on(
         await delivery.on_alert(alert)
 
     assert (await deliveries(database))[str(subscription)] == ("push", "unknown", "TimeoutError")
+    assert await counts(database) == [(0, 1)]
 
 
 @pytest.fixture

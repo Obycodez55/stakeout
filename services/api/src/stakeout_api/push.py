@@ -98,6 +98,7 @@ async def subscribe(
         "auth": body.keys.auth,
         "user_agent": request.headers.get("User-Agent", "")[:300] or None,
         "failure_count": 0,
+        "unreachable_count": 0,
     }
     async with AsyncSession(request.app.state.engine) as db, db.begin():
         subscription_id = await db.scalar(

@@ -224,6 +224,7 @@ class PushSubscription(Base):
     auth: Mapped[str] = mapped_column(Text)
     user_agent: Mapped[str | None] = mapped_column(Text)
     failure_count: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    unreachable_count: Mapped[int] = mapped_column(Integer, server_default=text("0"))
     last_sent_at: Mapped[datetime | None] = _timestamp()
     created_at: Mapped[datetime] = _timestamp(server_default=func.now())
 
