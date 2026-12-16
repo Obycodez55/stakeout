@@ -80,3 +80,44 @@ def test_missing_labels_file_names_the_path(tmp_path: Path) -> None:
 def test_a_bad_time_names_the_file(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="HH:MM:SS"):
         read_labels(write(tmp_path, {"format_version": 1, "moments": [{"id": "a", "at": "5"}]}))
+
+
+def test_trigger_labels_apply_the_default_tolerance_and_convert_times(tmp_path: Path) -> None:
+    labels = read_labels(
+        write(
+            tmp_path,
+            {
+                "format_version": 1,
+                "triggers": [
+                    {
+                        "id": "price",
+                        "text": "tell me when they announce the price",
+                        "occurrences": [{"at": "00:41:12"}, {"at": "00:50:00", "tolerance_s": 60}],
+                    },
+                    {"id": "guest", "text": "tell me when a guest joins", "occurrences": []},
+                ],
+            },
+        )
+    )
+    price, guest = labels.triggers
+    assert [(o.at, o.tolerance_s) for o in price.occurrences] == [(2472.0, 30.0), (3000.0, 60.0)]
+    assert guest.occurrences == []
+
+
+def test_labels_without_triggers_still_read(tmp_path: Path) -> None:
+    assert read_labels(write(tmp_path, {"format_version": 1})).triggers == []
+
+
+@pytest.mark.parametrize(
+    "triggers",
+    [
+        [{"id": "a", "text": "x"}],
+        [{"id": "a", "text": "  ", "occurrences": []}],
+        [{"id": "a", "text": "x", "occurrences": []}, {"id": "a", "text": "y", "occurrences": []}],
+    ],
+)
+def test_unusable_trigger_labels_are_refused(
+    tmp_path: Path, triggers: list[dict[str, object]]
+) -> None:
+    with pytest.raises(ValueError, match="trigger"):
+        read_labels(write(tmp_path, {"format_version": 1, "triggers": triggers}))

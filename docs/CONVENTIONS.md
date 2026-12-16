@@ -108,6 +108,36 @@ Rules every part of the codebase follows without re-deciding them each time. The
 - Test files are scoped to a feature area. Split a file when it covers unrelated flows, not by line count. Share expensive setup through a test-support module.
 - Coverage thresholds start once there's code worth gating: higher for the trigger engine, arbitration and delivery dedupe (where bugs mean wrong or duplicate alerts), a lower floor for everything else.
 
+### Labeling triggers in a replay set
+
+`labels.json` takes an optional `triggers` list beside the other labels (`format_version` stays 1):
+
+```json
+"triggers": [
+  {"id": "price", "text": "tell me when they announce the price",
+   "occurrences": [{"at": "00:41:12"}, {"at": "01:02:30", "tolerance_s": 60}]},
+  {"id": "guest", "text": "tell me when a guest joins", "occurrences": []}
+]
+```
+
+- `id` is unique in the set. `text` is what a viewer would type, at most 300 characters.
+- `occurrences` is required. `at` is `HH:MM:SS` stream time of the event; an alert counts when its `stream_time` is within `tolerance_s` of it (default 30), either side.
+- `"occurrences": []` is a negative case: any alert from it is false. Include some.
+- Label every occurrence, since an alert on an unlabeled one counts as false. A trigger fires once unless the compiler makes it repeating, and then at most once per cooldown (two minutes or more), so write one-time events, or label occurrences further apart than the cooldown.
+- A set may hold at most 10 triggers, the per-user limit on a stream.
+
+To score a set, with `AUTH__JWT_SECRET` set in `.env`, the model profile and provider keys chosen there, and the stack running in one terminal (`just db-upgrade` once, then `just dev`):
+
+```bash
+just replay-build path/to/video.mp4 my-set   # or: just replay-record <stream-uuid> my-set
+# write replays/my-set/labels.json
+just eval my-set                             # plays in real time; exits 1 when a threshold is missed
+just eval-score <run-id>                     # rescore after editing times, without replaying
+just replay-clean --set my-set --yes
+```
+
+`eval-score` reuses the run's alerts, so a changed trigger text or a new trigger needs a fresh `just eval`. The run fails below 0.80 precision or 0.70 recall across its triggers, or above 8 s engine latency (p90). The report in `evals/results/<set>/<run-id>.json` holds each trigger's compiled form, to tell a compiler miss from a cascade miss. Use the default realtime pace for numbers you keep: with `--pace fast` there is no moment-to-alert time, latency includes queueing, and triggers can expire before a slow model catches up.
+
 ## CI
 
 - Path filters run only the jobs a change affects (Python, TypeScript, contracts, docs-only). A contracts change runs both languages' jobs.

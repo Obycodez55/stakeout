@@ -1,5 +1,6 @@
 import json
 from dataclasses import asdict
+from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Literal
@@ -13,9 +14,15 @@ from stakeout_evals.scoring import (
     percentile,
     score_hype,
     score_moments,
+    score_triggers,
 )
+from stakeout_shared.settings import TriggersSettings
 
 REPORT_VERSION = 1
+MIN_PRECISION = 0.80
+MIN_RECALL = 0.70
+MAX_LATENCY_P90_S = 8.0
+CASCADE_ROLES = ("verifier", "confirmer")
 
 
 class MomentRecord(BaseModel):
@@ -52,6 +59,31 @@ class ModelUsage(BaseModel):
     output_tokens: int
 
 
+class TriggerRecord(BaseModel):
+    label_id: str
+    trigger_id: str | None = None
+    text: str
+    compiled: dict[str, Any] | None = None
+    error: str | None = None
+
+
+class AlertRecord(BaseModel):
+    id: str
+    kind: str
+    trigger_id: str | None = None
+    stream_time: float
+    created_at: datetime
+    source_created_at: datetime
+    title: str
+    quote: str | None = None
+    decision: dict[str, Any] = Field(default_factory=dict)
+
+
+class EvaluationCounts(BaseModel):
+    verified: int = 0
+    escalated: int = 0
+
+
 class Collected(BaseModel):
     set_name: str
     run_id: str
@@ -65,6 +97,10 @@ class Collected(BaseModel):
     hype: HypeCollected = Field(default_factory=lambda: HypeCollected(available=False))
     model_calls: list[ModelUsage] = Field(default_factory=list)
     latency_s: list[float] = Field(default_factory=list)
+    playback_started_at: datetime | None = None
+    triggers: list[TriggerRecord] = Field(default_factory=list)
+    alerts: list[AlertRecord] = Field(default_factory=list)
+    evaluations: EvaluationCounts = Field(default_factory=EvaluationCounts)
 
 
 def _cost(collected: Collected) -> dict[str, Any]:
@@ -99,6 +135,106 @@ def _hype(collected: Collected, labels: Labels) -> dict[str, Any]:
     return {"available": True, "point_count": len(points), **asdict(score_hype(labels, points))}
 
 
+def _spread(values: list[float]) -> dict[str, Any]:
+    return {
+        "count": len(values),
+        "median_s": percentile(values, 50),
+        "p90_s": percentile(values, 90),
+    }
+
+
+def _failures(
+    precision: float | None, recall: float | None, latency_p90: float | None
+) -> list[str]:
+    failures = []
+    if precision is not None and precision < MIN_PRECISION:
+        failures.append(f"trigger precision {precision:.0%} is below {MIN_PRECISION:.0%}")
+    if recall is not None and recall < MIN_RECALL:
+        failures.append(f"trigger recall {recall:.0%} is below {MIN_RECALL:.0%}")
+    if latency_p90 is not None and latency_p90 > MAX_LATENCY_P90_S:
+        failures.append(f"engine latency p90 {latency_p90:.1f} s is over {MAX_LATENCY_P90_S:.0f} s")
+    return failures
+
+
+def _cascade_cost(collected: Collected, hours: float) -> dict[str, str]:
+    spent: dict[str, Decimal] = {}
+    for usage in collected.model_calls:
+        if usage.role in CASCADE_ROLES:
+            spent[usage.role] = spent.get(usage.role, Decimal(0)) + Decimal(usage.cost_usd)
+    return {
+        role: str((cost / Decimal(str(hours))).quantize(Decimal("0.0001")))
+        for role, cost in sorted(spent.items())
+    }
+
+
+def _triggers(collected: Collected, labels: Labels) -> dict[str, Any] | None:
+    if not labels.triggers:
+        return None
+    label_of = {t.trigger_id: t.label_id for t in collected.triggers if t.trigger_id}
+    ran = {t.label_id: t for t in collected.triggers}
+    raised: dict[str, list[AlertRecord]] = {}
+    for alert in collected.alerts:
+        if alert.trigger_id in label_of:
+            raised.setdefault(label_of[alert.trigger_id], []).append(alert)
+    score = score_triggers(
+        labels.triggers,
+        {label: [a.stream_time for a in alerts] for label, alerts in raised.items()},
+        duration_s=collected.duration_s,
+    )
+    latency = _spread(
+        [
+            (a.created_at - a.source_created_at).total_seconds()
+            for alerts in raised.values()
+            for a in alerts
+        ]
+    )
+    started = collected.playback_started_at
+    end_to_end = None
+    if collected.pace == "realtime" and started is not None:
+        created = {
+            (label, a.stream_time): a.created_at for label, alerts in raised.items() for a in alerts
+        }
+        end_to_end = _spread(
+            [
+                (created[(result.id, hit.alert_at)] - started).total_seconds() - hit.at
+                for result in score.triggers
+                for hit in result.hits
+            ]
+        )
+    hours = collected.duration_s / 3600
+    counts = collected.evaluations
+    scored = asdict(score)
+    for result in scored["triggers"]:
+        run = ran.get(result["id"])
+        result["compiled"] = run.compiled if run else None
+        result["error"] = run.error if run else "not part of this run"
+    return {
+        **scored,
+        "latency": latency,
+        "end_to_end": end_to_end,
+        "escalation": {
+            "verified": counts.verified,
+            "escalated": counts.escalated,
+            "rate": counts.escalated / counts.verified if counts.verified else None,
+        },
+        "cascade_cost_per_stream_hour": _cascade_cost(collected, hours),
+        "unprompted_per_stream_hour": {
+            **{
+                kind: sum(a.kind == kind for a in collected.alerts) / hours
+                for kind in ("automatic", "hype")
+            },
+            "cap": TriggersSettings().unprompted_per_hour,
+        },
+        "failures": _failures(score.precision, score.recall, latency["p90_s"]),
+    }
+
+
+def passed(report: dict[str, Any]) -> bool:
+    triggers = report["scores"].get("triggers")
+    complete = report["collected"]["status"] == "complete"
+    return bool(complete and not (triggers and triggers["failures"]))
+
+
 def build_report(collected: Collected, labels: Labels) -> dict[str, Any]:
     moments = [
         MomentView(m.id, m.start, m.title, m.detail, tuple(m.quotes)) for m in collected.moments
@@ -110,6 +246,7 @@ def build_report(collected: Collected, labels: Labels) -> dict[str, Any]:
         "scores": {
             "moments": asdict(score_moments(labels, moments)),
             "hype": _hype(collected, labels),
+            "triggers": _triggers(collected, labels),
             "cost": _cost(collected),
             "latency": {
                 "count": len(latency),
@@ -200,6 +337,44 @@ def _hype_lines(hype: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _trigger_lines(triggers: dict[str, Any]) -> list[str]:
+    timing = triggers["timing_error"]
+    latency = triggers["latency"]
+    escalation = triggers["escalation"]
+    unprompted = triggers["unprompted_per_stream_hour"]
+    costs = ", ".join(
+        f"{role} ${cost}" for role, cost in triggers["cascade_cost_per_stream_hour"].items()
+    )
+    lines = [
+        f"triggers: precision {_ratio(triggers['precision'])}, recall {_ratio(triggers['recall'])}"
+        f", timing error median {_seconds(timing['median_s'])} p90 {_seconds(timing['p90_s'])}"
+        f", bias {_seconds(timing['bias_s'])}"
+        f", {triggers['false_alerts_per_hour']:.1f} false alerts per stream-hour"
+    ]
+    for result in triggers["triggers"]:
+        lines.append(
+            f"  {result['id']}: {result['matched']}/{result['occurrences']} found"
+            f", {result['alerts']} alerts"
+        )
+        if result["error"]:
+            lines.append(f"    not created: {result['error']}")
+        lines += [f"    missed {_clock(at)}" for at in result["missed"]]
+        lines += [f"    false alert at {_clock(at)}" for at in result["false_at"]]
+    lines.append(
+        f"  engine latency p90 {_seconds(latency['p90_s'])} over {latency['count']} alerts"
+    )
+    if triggers["end_to_end"]:
+        lines.append(f"  moment to alert p90 {_seconds(triggers['end_to_end']['p90_s'])}")
+    lines += [
+        f"  escalated to the confirmer {_ratio(escalation['rate'])}"
+        f" ({escalation['escalated']} of {escalation['verified']} verifier answers)",
+        f"  cascade cost per stream-hour: {costs or 'no calls'}",
+        f"  per stream-hour: {unprompted['automatic']:.1f} automatic and"
+        f" {unprompted['hype']:.1f} hype alerts (cap {unprompted['cap']} together)",
+    ]
+    return lines + [f"  FAIL  {failure}" for failure in triggers["failures"]]
+
+
 def format_summary(report: dict[str, Any]) -> str:
     collected = report["collected"]
     scores = report["scores"]
@@ -218,6 +393,8 @@ def format_summary(report: dict[str, Any]) -> str:
     lines += [f"profile {collected['profile']}, pace {pace}; models: {models or 'none called'}"]
     lines += _moment_lines(scores["moments"])
     lines += _hype_lines(scores["hype"])
+    if scores.get("triggers"):
+        lines += _trigger_lines(scores["triggers"])
     roles = ", ".join(
         f"{name} ${role['cost_usd']} x{role['calls']}" for name, role in cost["by_role"].items()
     )

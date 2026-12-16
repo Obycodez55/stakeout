@@ -17,6 +17,7 @@ from stakeout_capture.replay import (
     check_run_id,
     new_run_id,
     play_replay,
+    register_replay,
 )
 from stakeout_capture.synth import generate_source, synth_chat
 from stakeout_shared.logging import configure_logging
@@ -40,6 +41,9 @@ def main(argv: list[str] | None = None) -> int:
     replay.add_argument("name")
     replay.add_argument("--pace", choices=["realtime", "fast"], default="realtime")
     replay.add_argument("--run-id", help="re-run into an existing replay stream")
+    replay.add_argument(
+        "--register-only", action="store_true", help="create the run's stream and play nothing"
+    )
     record = sub.add_parser("record", help="export a capture session as a replay set")
     record.add_argument("stream", type=uuid.UUID, help="the stream's id (streams.id)")
     record.add_argument("name")
@@ -56,7 +60,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "worker":
         return _worker()
     if args.command == "replay":
-        return _replay(args.replays_dir / args.name, args.pace, args.run_id)
+        return _replay(args.replays_dir / args.name, args.pace, args.run_id, args.register_only)
     if args.command == "clean":
         return _clean(args.older_than, args.set_name, args.run_id, args.yes)
     if args.command == "record":
@@ -99,7 +103,7 @@ def _worker() -> int:
     return 0
 
 
-def _replay(set_dir: Path, pace: Pace, run_id: str | None) -> int:
+def _replay(set_dir: Path, pace: Pace, run_id: str | None, register_only: bool) -> int:
     try:
         settings = get_settings()
         run_id = check_run_id(run_id or new_run_id())
@@ -109,6 +113,9 @@ def _replay(set_dir: Path, pace: Pace, run_id: str | None) -> int:
         return 1
     configure_logging()
     print(replay_stream_id(manifest.name, run_id), flush=True)
+    if register_only:
+        asyncio.run(register_replay(set_dir, settings, run_id=run_id))
+        return 0
     try:
         asyncio.run(play_replay(set_dir, settings, run_id=run_id, pace=pace))
     except (ReplayMediaError, ReplayRunIdTakenError) as exc:

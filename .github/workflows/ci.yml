@@ -37,6 +37,7 @@ jobs:
             python:
               - 'services/**'
               - 'packages/**'
+              - 'replays/**'
               - 'pyproject.toml'
               - 'uv.lock'
               - '.python-version'

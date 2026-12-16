@@ -399,6 +399,13 @@ def create_engine(settings: DatabaseSettings) -> AsyncEngine:
     return create_async_engine(async_database_url(settings.url.get_secret_value()))
 
 
+async def ensure_user(engine: AsyncEngine, user_id: uuid.UUID) -> None:
+    async with engine.begin() as connection:
+        await connection.execute(
+            insert(User).values(id=user_id).on_conflict_do_nothing(index_elements=[User.id])
+        )
+
+
 async def upsert_telegram_user(
     engine: AsyncEngine, telegram_user_id: int, chat_id: int
 ) -> uuid.UUID:

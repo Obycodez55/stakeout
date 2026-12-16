@@ -3,12 +3,21 @@ import re
 from pathlib import Path
 from typing import Annotated, Any
 
-from pydantic import AliasChoices, BaseModel, BeforeValidator, Field, ValidationError
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    BeforeValidator,
+    Field,
+    StringConstraints,
+    ValidationError,
+    field_validator,
+)
 
 FORMAT_VERSION = 1
 LABELS_NAME = "labels.json"
 DEFAULT_MOMENT_TOLERANCE_S = 20.0
 DEFAULT_PEAK_TOLERANCE_S = 30.0
+DEFAULT_OCCURRENCE_TOLERANCE_S = 30.0
 
 _CLOCK = re.compile(r"(\d+):([0-5]\d):([0-5]\d)")
 
@@ -51,12 +60,33 @@ class QuietRange(BaseModel):
     end: Clock = Field(validation_alias=AliasChoices("end", "to"))
 
 
+class Occurrence(BaseModel):
+    at: Clock
+    tolerance_s: float = DEFAULT_OCCURRENCE_TOLERANCE_S
+
+
+class TriggerLabel(BaseModel):
+    id: str
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
+    # required, so a negative case is written as [] and a forgotten list isn't read as one
+    occurrences: list[Occurrence]
+
+
 class Labels(BaseModel):
     format_version: int
     exhaustive: bool = False
     moments: list[MomentLabel] = Field(default_factory=list)
     hype_peaks: list[HypePeakLabel] = Field(default_factory=list)
     quiet: list[QuietRange] = Field(default_factory=list)
+    triggers: list[TriggerLabel] = Field(default_factory=list)
+
+    @field_validator("triggers")
+    @classmethod
+    def _unique_ids(cls, triggers: list[TriggerLabel]) -> list[TriggerLabel]:
+        ids = [t.id for t in triggers]
+        if len(ids) != len(set(ids)):
+            raise ValueError("trigger ids must be unique")
+        return triggers
 
 
 def read_labels(set_dir: Path) -> Labels:
