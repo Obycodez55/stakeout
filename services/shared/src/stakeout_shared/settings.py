@@ -153,6 +153,7 @@ class TriggersSettings(BaseModel):
     confirm_confidence: float = Field(default=0.70, ge=0, le=1)
     confirmer_context_s: float = Field(default=60, gt=0)
     expiry_grace_s: float = Field(default=60, ge=0)
+    min_hype_max_age_s: float = Field(default=60, ge=0)
     hype_score: int = Field(default=80, ge=0, le=100)
     hype_quiet_score: int = Field(default=50, ge=0, le=100)
     hype_quiet_s: int = Field(default=180, gt=0)

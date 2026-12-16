@@ -146,7 +146,7 @@ Each `TranscriptChunk` (5 s) is evaluated as it arrives:
 1. **Load** the stream's `active` triggers. None: done, nothing stored.
 2. **Prefilter** (no model):
    - keywords and patterns match only text that **ends in the new chunk**. The matcher reads the last 10 s so a phrase across a chunk boundary still matches, but a match wholly inside earlier chunks doesn't count, so one spoken keyword passes once, not six times while it sits in the lookback;
-   - a trigger with `min_hype` passes when the stream's latest hype point is at or above it (up to ~40 s stale; fine for "when it gets wild");
+   - a trigger with `min_hype` passes when the stream's latest hype point is at or above it (up to ~40 s stale; fine for "when it gets wild"). A point that starts after the chunk, or ended more than `TRIGGERS__MIN_HYPE_MAX_AGE_S` (60 s) before it, doesn't count;
    - a repeating trigger still inside its cooldown, measured at the chunk's `stream_time_start`, is skipped here so it costs no model call.
 3. **Verifier** (fast tier, new **`verifier`** role): one call per stream per chunk for **every** trigger on that stream that passed, across all users, at most 20 per call (more split into several calls). Input: the trailing 30 s of transcript and the triggers as `{id, question}`. Output per id:
    - `decision`: `yes`, `no`, `unsure`;
@@ -157,7 +157,7 @@ Each `TranscriptChunk` (5 s) is evaluated as it arrives:
    - `yes` with confidence ≥ **0.85** → fire (§5);
    - `yes` below 0.85, or `unsure` with confidence ≥ **0.50** → confirm;
    - anything else → drop.
-5. **Confirm** (strong tier, new **`confirmer`** role): the same output shape, one call per escalated trigger, with 60 s of transcript. `yes` with confidence ≥ **0.70** fires; anything else drops.
+5. **Confirm** (strong tier, new **`confirmer`** role): the same output shape, one call per escalated trigger, at most 4 at a time, with 60 s of transcript. `yes` with confidence ≥ **0.70** fires; anything else drops.
 
 Every number above is an uncalibrated starting point in settings (`TRIGGERS__FIRE_CONFIDENCE`, `TRIGGERS__ESCALATE_CONFIDENCE`, `TRIGGERS__CONFIRM_CONFIDENCE`, `TRIGGERS__VERIFIER_CONTEXT_S`, `TRIGGERS__CONFIRMER_CONTEXT_S`, `TRIGGERS__MAX_PER_CALL`). The trigger evals (§9) tune them.
 
