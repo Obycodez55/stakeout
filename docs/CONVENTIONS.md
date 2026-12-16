@@ -85,7 +85,7 @@ Rules every part of the codebase follows without re-deciding them each time. The
 
 ## API *(when it lands)*
 
-- Every route is under `/v1/`, except `GET /health`.
+- Every route is under `/v1/`, except `GET /health` and `/internal/`, which only our own servers call with a `stakeout-internal` token.
 - Errors have one shape, applied globally: `{ "error": { "code": "SUBJECT_CONDITION", "message": "...", "details": {} } }`. Clients branch on `code`, never on `message`. Messages are written for the user.
 - Lists are cursor-paginated: `cursor` (opaque) and `limit` (1–100, default 20); responses return `{ items, next_cursor }`. Never offset pagination: timelines are high-write.
 - Live updates use SSE at `/v1/streams/{id}/events`. Event payloads follow the same additive rules as contracts.

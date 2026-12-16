@@ -1,6 +1,6 @@
 import uuid
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -9,7 +9,8 @@ from sqlalchemy import insert
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from stakeout_api.app import create_app
-from stakeout_shared.db import CaptureSession, FuserRun, Moment, Stream
+from stakeout_shared.auth import mint_token
+from stakeout_shared.db import CaptureSession, FuserRun, Moment, Stream, User
 from stakeout_shared.settings import Settings
 
 pytestmark = pytest.mark.integration
@@ -17,10 +18,18 @@ pytestmark = pytest.mark.integration
 
 @pytest.fixture
 async def client(settings: Settings, database: AsyncEngine) -> AsyncIterator[AsyncClient]:
+    assert settings.auth.jwt_secret is not None
+    async with database.begin() as conn:
+        user = (await conn.execute(insert(User).returning(User.id))).scalar_one()
+    token = mint_token(settings.auth.jwt_secret, user, timedelta(minutes=5))
     app = create_app(settings)
     async with (
         app.router.lifespan_context(app),
-        AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c,
+        AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="http://test",
+            headers={"Authorization": f"Bearer {token}"},
+        ) as c,
     ):
         yield c
 

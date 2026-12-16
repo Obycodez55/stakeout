@@ -5,7 +5,15 @@ import jwt
 import pytest
 from pydantic import SecretStr, ValidationError
 
-from stakeout_shared.auth import AUDIENCE, InvalidTokenError, mint_token, parse_ttl, verify_token
+from stakeout_shared.auth import (
+    AUDIENCE,
+    INTERNAL_AUDIENCE,
+    InvalidTokenError,
+    mint_token,
+    parse_ttl,
+    verify_subject,
+    verify_token,
+)
 from stakeout_shared.settings import AuthSettings
 
 SECRET = SecretStr("s" * 32)
@@ -109,3 +117,18 @@ def test_ttl_parses_durations(text: str, ttl: timedelta) -> None:
 def test_a_bad_ttl_is_refused() -> None:
     with pytest.raises(ValueError):
         parse_ttl("soon")
+
+
+def test_an_internal_token_verifies_only_for_the_internal_audience() -> None:
+    token = mint_token(SECRET, "web", timedelta(minutes=1), audience=INTERNAL_AUDIENCE)
+
+    assert verify_subject(SECRET, token, INTERNAL_AUDIENCE) == "web"
+    with pytest.raises(InvalidTokenError):
+        verify_token(SECRET, token)
+
+
+def test_a_user_token_is_refused_for_the_internal_audience() -> None:
+    token = mint_token(SECRET, USER, timedelta(minutes=5))
+
+    with pytest.raises(InvalidTokenError):
+        verify_subject(SECRET, token, INTERNAL_AUDIENCE)

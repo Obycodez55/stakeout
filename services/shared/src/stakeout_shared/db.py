@@ -116,8 +116,29 @@ class User(Base):
     id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True, default=uuid7)
     telegram_user_id: Mapped[int | None] = mapped_column(BigInteger, unique=True)
     telegram_chat_id: Mapped[int | None] = mapped_column(BigInteger)
+    email: Mapped[str | None] = mapped_column(Text, unique=True)
+    email_verified_at: Mapped[datetime | None] = _timestamp()
     created_at: Mapped[datetime] = _timestamp(server_default=func.now())
     updated_at: Mapped[datetime] = _timestamp(server_default=func.now(), onupdate=func.now())
+
+
+class AuthIdentity(Base):
+    __tablename__ = "auth_identities"
+    __table_args__ = (UniqueConstraint("provider", "provider_account_id"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True, default=uuid7)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    provider: Mapped[str] = mapped_column(Text)
+    provider_account_id: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = _timestamp(server_default=func.now())
+
+
+class AuthVerificationToken(Base):
+    __tablename__ = "auth_verification_tokens"
+
+    identifier: Mapped[str] = mapped_column(Text, primary_key=True)
+    token: Mapped[str] = mapped_column(Text, primary_key=True)
+    expires_at: Mapped[datetime] = _timestamp()
 
 
 class Follow(Base):
@@ -424,6 +445,26 @@ async def ensure_user(engine: AsyncEngine, user_id: uuid.UUID) -> None:
         await connection.execute(
             insert(User).values(id=user_id).on_conflict_do_nothing(index_elements=[User.id])
         )
+
+
+async def upsert_email_user(
+    engine: AsyncEngine, email: str, email_verified_at: datetime | None
+) -> tuple[uuid.UUID, bool]:
+    new_id = uuid7()
+    statement = insert(User).values(
+        id=new_id, email=email.lower(), email_verified_at=email_verified_at
+    )
+    statement = statement.on_conflict_do_update(
+        index_elements=[User.email],
+        set_={
+            "email_verified_at": func.coalesce(
+                User.email_verified_at, statement.excluded.email_verified_at
+            )
+        },
+    )
+    async with engine.begin() as connection:
+        user_id = (await connection.execute(statement.returning(User.id))).scalar_one()
+    return user_id, user_id == new_id
 
 
 async def upsert_telegram_user(
