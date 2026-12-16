@@ -10,6 +10,7 @@ dependencies = [
 
 [project.scripts]
 stakeout-api = "stakeout_api.main:main"
+stakeout-api-openapi = "stakeout_api.main:print_openapi"
 
 [tool.uv.sources]
 stakeout-shared = { workspace = true }
