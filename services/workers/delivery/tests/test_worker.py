@@ -20,7 +20,12 @@ from sqlalchemy import insert, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from stakeout_contracts import Alert
-from stakeout_delivery.worker import TELEGRAM_GROUP, Delivery, StillSending, consume_delivery
+from stakeout_delivery.worker import (
+    TELEGRAM_GROUP,
+    StillSending,
+    TelegramDelivery,
+    consume_telegram,
+)
 from stakeout_shared.bus import ALERTS, publish
 from stakeout_shared.db import Alert as AlertRow
 from stakeout_shared.db import AlertDelivery, Stream, User
@@ -75,8 +80,8 @@ def telegram() -> FakeTelegram:
 
 
 @pytest.fixture
-def delivery(database: AsyncEngine, telegram: FakeTelegram) -> Delivery:
-    return Delivery(database, Bot("42:TEST", session=telegram), 600, now=lambda: NOW)
+def delivery(database: AsyncEngine, telegram: FakeTelegram) -> TelegramDelivery:
+    return TelegramDelivery(database, Bot("42:TEST", session=telegram), 600, now=lambda: NOW)
 
 
 async def seed(
@@ -138,7 +143,7 @@ async def age_the_claim(database: AsyncEngine) -> None:
 
 
 async def test_an_alert_is_sent_once_with_its_link_and_vote_buttons(
-    delivery: Delivery, telegram: FakeTelegram, database: AsyncEngine
+    delivery: TelegramDelivery, telegram: FakeTelegram, database: AsyncEngine
 ) -> None:
     alert = await seed(database)
 
@@ -164,7 +169,7 @@ async def test_an_alert_is_sent_once_with_its_link_and_vote_buttons(
 
 @pytest.mark.parametrize("kind", ["automatic", "hype", "something-new"])
 async def test_every_kind_is_sent_even_with_only_a_title(
-    delivery: Delivery, telegram: FakeTelegram, database: AsyncEngine, kind: str
+    delivery: TelegramDelivery, telegram: FakeTelegram, database: AsyncEngine, kind: str
 ) -> None:
     alert = await seed(
         database,
@@ -182,7 +187,7 @@ async def test_every_kind_is_sent_even_with_only_a_title(
 
 
 async def test_a_stale_alert_is_recorded_as_skipped_and_not_sent(
-    delivery: Delivery, telegram: FakeTelegram, database: AsyncEngine
+    delivery: TelegramDelivery, telegram: FakeTelegram, database: AsyncEngine
 ) -> None:
     alert = await seed(database, age_s=601)
 
@@ -194,7 +199,7 @@ async def test_a_stale_alert_is_recorded_as_skipped_and_not_sent(
 
 
 async def test_an_alert_with_nowhere_to_go_is_dropped(
-    delivery: Delivery, telegram: FakeTelegram, database: AsyncEngine
+    delivery: TelegramDelivery, telegram: FakeTelegram, database: AsyncEngine
 ) -> None:
     alert = await seed(database, chat_id=None)
 
@@ -206,7 +211,7 @@ async def test_an_alert_with_nowhere_to_go_is_dropped(
 
 
 async def test_a_429_is_waited_out_before_the_send_is_claimed_again(
-    delivery: Delivery, telegram: FakeTelegram, database: AsyncEngine
+    delivery: TelegramDelivery, telegram: FakeTelegram, database: AsyncEngine
 ) -> None:
     alert = await seed(database)
     telegram.failures = [lambda m: TelegramRetryAfter(m, "Too Many Requests", retry_after=1)]
@@ -224,7 +229,7 @@ async def test_a_429_is_waited_out_before_the_send_is_claimed_again(
 
 
 async def test_a_blocked_bot_fails_the_delivery_and_forgets_the_chat(
-    delivery: Delivery, telegram: FakeTelegram, database: AsyncEngine
+    delivery: TelegramDelivery, telegram: FakeTelegram, database: AsyncEngine
 ) -> None:
     alert = await seed(database)
     telegram.failures = [lambda m: TelegramForbiddenError(m, "bot was blocked by the user")]
@@ -245,7 +250,7 @@ async def test_a_blocked_bot_fails_the_delivery_and_forgets_the_chat(
     ],
 )
 async def test_an_errored_send_is_never_repeated(
-    delivery: Delivery,
+    delivery: TelegramDelivery,
     telegram: FakeTelegram,
     database: AsyncEngine,
     error: Any,
@@ -273,7 +278,7 @@ async def pending(redis: Redis) -> int:
 
 
 async def test_a_crash_between_sending_and_sent_never_sends_twice(
-    delivery: Delivery,
+    delivery: TelegramDelivery,
     telegram: FakeTelegram,
     database: AsyncEngine,
     redis: Redis,
@@ -286,7 +291,7 @@ async def test_a_crash_between_sending_and_sent_never_sends_twice(
 
     telegram.hang = True
     crashed = asyncio.create_task(
-        consume_delivery(redis, delivery, settings, asyncio.Event(), "one")
+        consume_telegram(redis, delivery, settings, asyncio.Event(), "one")
     )
     await wait_until(lambda: len(telegram.sent) == 1)
     crashed.cancel()
@@ -298,7 +303,7 @@ async def test_a_crash_between_sending_and_sent_never_sends_twice(
         await delivery.on_alert(alert)
 
     stop = asyncio.Event()
-    restarted = asyncio.create_task(consume_delivery(redis, delivery, settings, stop, "two"))
+    restarted = asyncio.create_task(consume_telegram(redis, delivery, settings, stop, "two"))
     await asyncio.sleep(0.5)
     assert (await pending(redis), await statuses(database)) == (1, ["sending"])
 

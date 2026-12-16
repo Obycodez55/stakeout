@@ -4,7 +4,6 @@ import uuid
 import structlog
 from redis.asyncio import Redis
 from sqlalchemy import ColumnElement, and_, exists, func, or_, select
-from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from stakeout_contracts import Alert, HypePoint, Moment
@@ -20,10 +19,9 @@ from stakeout_shared.db import (
 from stakeout_shared.db import Alert as AlertRow
 from stakeout_shared.db import HypePoint as HypeRow
 from stakeout_shared.db import Moment as MomentRow
-from stakeout_shared.platforms import deep_link
 from stakeout_shared.settings import BusSettings, Settings, TriggersSettings
 from stakeout_triggers import flood
-from stakeout_triggers.alerts import alert_message, publish_alert
+from stakeout_triggers.alerts import alert_message, insert_alert, publish_alert
 from stakeout_triggers.cascade import STAGE, StreamNotRegisteredError
 
 GROUP = f"{STAGE}-auto"
@@ -130,27 +128,19 @@ class AutoAlerts:
             ):
                 log.info("auto_alert.suppressed", user_id=str(follow.user_id))
                 return None
-            statement = insert(AlertRow).values(
+            return await insert_alert(
+                db,
+                stream,
+                moment.stream_time_start,
                 user_id=follow.user_id,
-                stream_id=stream.id,
                 kind=ALERT_AUTOMATIC,
                 moment_id=moment.id,
-                stream_time=moment.stream_time_start,
                 title=moment.title,
                 context=moment.detail or None,
                 quote=next((e["quote"] for e in moment.evidence if e.get("quote")), None),
-                deep_link=deep_link(
-                    stream.stream_id,
-                    stream.origin_stream_id,
-                    stream.start_offset,
-                    moment.stream_time_start,
-                    anchored=stream.broadcast_started_at is not None,
-                ),
                 decision={"stage": "auto", "peak_hype": peak},
                 source_created_at=moment.created_at,
             )
-            alert = await db.scalar(statement.on_conflict_do_nothing().returning(AlertRow))
-        return alert_message(stream, alert) if alert is not None else None
 
     async def _already_told(self, db: AsyncSession, follow: Follow, moment: MomentRow) -> bool:
         gap = self.settings.unprompted_gap_s

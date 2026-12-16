@@ -54,7 +54,7 @@ Rules every part of the codebase follows without re-deciding them each time. The
 
 ## Settings and logging
 
-- One pydantic-settings `Settings` class in `stakeout_shared.settings`, with a nested group per concern (`database`, `redis`, `storage`, `bus`). A field is added with the code that uses it.
+- One pydantic-settings `Settings` class in `stakeout_shared.settings`, with a nested group per concern (`database`, `redis`, `storage`, `bus`). A field is added with the code that uses it. A command that needs one group alone loads a narrower class from the same module (`get_models_settings`, `get_replay_storage_settings`), so it runs without database or Redis settings.
 - The existing flat names (`DATABASE_URL`, `REDIS_URL`, `S3_*`) map onto the groups by alias; new settings use the group prefix with a double underscore (`BUS__RETENTION_HOURS`).
 - Loaded once at process start with `get_settings()` (environment, then the root `.env`), never at import. Tests construct `Settings(...)` directly. Secrets are `SecretStr`. A missing or invalid value fails at startup, naming the variable.
 - Logging is structlog, set up once by `configure_logging()`: JSON lines when `LOG_FORMAT=json`, readable console output otherwise. Standard-library loggers go through the same pipeline.

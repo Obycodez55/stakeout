@@ -1,5 +1,6 @@
 import uuid
 from datetime import datetime, timedelta
+from typing import Any
 
 from redis.asyncio import Redis
 from sqlalchemy import case, exists, func, select, update
@@ -16,6 +17,7 @@ from stakeout_shared.db import (
     TRIGGER_DRAFT,
     TRIGGER_EXPIRED,
     TRIGGER_FIRED,
+    TRIGGER_REPEATING,
     Stream,
     Trigger,
 )
@@ -54,35 +56,46 @@ async def fire(
             return alert_message(stream, stored)
         if trigger.status != TRIGGER_ACTIVE:
             return None
-        if trigger.kind == "repeating":
+        if trigger.kind == TRIGGER_REPEATING:
             last = trigger.last_fired_stream_time
             if last is not None and chunk.stream_time_start < last + trigger.cooldown_s:
                 return None
         else:
             trigger.status = TRIGGER_FIRED
         trigger.last_fired_stream_time = chunk.stream_time_start
-        statement = insert(AlertRow).values(
+        return await insert_alert(
+            db,
+            stream,
+            chunk.stream_time_start,
             user_id=trigger.user_id,
-            stream_id=stream.id,
             kind=ALERT_TRIGGER,
             trigger_id=trigger.id,
             capture_id=chunk.capture_id,
             seq=chunk.seq,
-            stream_time=chunk.stream_time_start,
             title=trigger.compiled["summary"],
             context=reason,
             quote=quote,
-            deep_link=deep_link(
-                stream.stream_id,
-                stream.origin_stream_id,
-                stream.start_offset,
-                chunk.stream_time_start,
-                anchored=stream.broadcast_started_at is not None,
-            ),
             decision={"stage": stage, "confidence": confidence},
             source_created_at=chunk.created_at,
         )
-        alert = await db.scalar(statement.on_conflict_do_nothing().returning(AlertRow))
+
+
+async def insert_alert(
+    db: AsyncSession, stream: Stream, stream_time: float, **values: Any
+) -> Alert | None:
+    statement = insert(AlertRow).values(
+        stream_id=stream.id,
+        stream_time=stream_time,
+        deep_link=deep_link(
+            stream.stream_id,
+            stream.origin_stream_id,
+            stream.start_offset,
+            stream_time,
+            anchored=stream.broadcast_started_at is not None,
+        ),
+        **values,
+    )
+    alert = await db.scalar(statement.on_conflict_do_nothing().returning(AlertRow))
     return alert_message(stream, alert) if alert is not None else None
 
 

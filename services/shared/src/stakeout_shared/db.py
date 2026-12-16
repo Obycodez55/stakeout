@@ -39,6 +39,7 @@ TRIGGER_FIRED = "fired"
 TRIGGER_PAUSED = "paused"
 TRIGGER_EXPIRED = "expired"
 TRIGGER_DELETED = "deleted"
+TRIGGER_REPEATING = "repeating"
 
 ALERT_TRIGGER = "trigger"
 ALERT_AUTOMATIC = "automatic"

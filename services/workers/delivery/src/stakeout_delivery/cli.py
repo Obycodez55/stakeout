@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from stakeout_delivery.bot import create_dispatcher
 from stakeout_delivery.push import PushDelivery, consume_push, new_vapid_keys
-from stakeout_delivery.worker import Delivery, consume_delivery
+from stakeout_delivery.worker import TelegramDelivery, consume_telegram
 from stakeout_shared.bus import stop_on_signals
 from stakeout_shared.db import create_engine
 from stakeout_shared.logging import configure_logging
@@ -46,8 +46,8 @@ async def _telegram(
 ) -> None:
     bot = Bot(token)
     try:
-        delivery = Delivery(engine, bot, settings.delivery.max_alert_age_s)
-        await consume_delivery(redis, delivery, settings, stop, socket.gethostname())
+        delivery = TelegramDelivery(engine, bot, settings.delivery.max_alert_age_s)
+        await consume_telegram(redis, delivery, settings, stop, socket.gethostname())
     finally:
         await bot.session.close()
 

@@ -17,7 +17,14 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from stakeout_contracts import TranscriptChunk
 from stakeout_shared.bus import PERCEPTION_TRANSCRIPT, consume
-from stakeout_shared.db import TRIGGER_ACTIVE, HypePoint, Stream, Trigger, TriggerEvaluation
+from stakeout_shared.db import (
+    TRIGGER_ACTIVE,
+    TRIGGER_REPEATING,
+    HypePoint,
+    Stream,
+    Trigger,
+    TriggerEvaluation,
+)
 from stakeout_shared.db import TranscriptChunk as TranscriptRow
 from stakeout_shared.models import Models
 from stakeout_shared.settings import BusSettings, Settings, TriggersSettings
@@ -349,7 +356,7 @@ class Cascade:
         passed = []
         for trigger in triggers:
             if (
-                trigger.kind == "repeating"
+                trigger.kind == TRIGGER_REPEATING
                 and trigger.last_fired_stream_time is not None
                 and chunk.stream_time_start < trigger.last_fired_stream_time + trigger.cooldown_s
             ):
