@@ -195,6 +195,9 @@ class _Consumer[M: BaseModel]:
                 else:
                     await self._wait_for_room()
         finally:
+            # A task that ends here would otherwise start the next queued message, in a task
+            # that nothing waits for or cancels.
+            self.queues.clear()
             tasks = list(self.running.values())
             if not self.stop.is_set():
                 for task in tasks:

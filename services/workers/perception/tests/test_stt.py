@@ -511,6 +511,8 @@ async def test_a_crash_mid_batch_neither_repeats_nor_skips_a_chunk(
     loop.cancel()
     await asyncio.gather(loop, return_exceptions=True)
     assert len(whisper.calls) == 3
+    await asyncio.sleep(1)
+    assert len(whisper.calls) == 3
 
     second = Transcriber(settings, database, redis, s3, models, detector.speech_seconds)
     stop = asyncio.Event()

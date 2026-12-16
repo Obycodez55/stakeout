@@ -403,6 +403,38 @@ async def test_cancellation_leaves_the_in_flight_message_unacked(redis: Any) -> 
     assert await pending(redis) == 1
 
 
+async def test_cancellation_starts_none_of_the_queued_keyed_messages(redis: Any) -> None:
+    started: list[int] = []
+
+    async def stuck(msg: Ping) -> None:
+        started.append(msg.n)
+        await asyncio.Event().wait()
+
+    for n in range(3):
+        await publish(redis, STREAM, "Ping", f"m{n}", {"stream_id": "s", "n": n}, FAST)
+    task = asyncio.create_task(
+        consume(
+            redis,
+            stage=STAGE,
+            stream=STREAM,
+            group=GROUP,
+            consumer="c1",
+            model=Ping,
+            handler=stuck,
+            bus=FAST,
+            stop=asyncio.Event(),
+            key=_stream_key,
+        )
+    )
+    await wait_for(lambda: _done(started))
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    await asyncio.sleep(0.2)
+
+    assert started == [0]
+    assert await pending(redis) == 3
+
+
 async def test_logs_group_lag_and_pending(redis: Any) -> None:
     async def handler(msg: Ping) -> None:
         pass
