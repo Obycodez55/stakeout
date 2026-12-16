@@ -39,6 +39,8 @@ TRIGGER_PAUSED = "paused"
 TRIGGER_EXPIRED = "expired"
 TRIGGER_DELETED = "deleted"
 
+ALERT_TRIGGER = "trigger"
+
 SOURCE_FILE = "file"
 SOURCE_SERVER = "server"
 
@@ -146,6 +148,43 @@ class TriggerEvaluation(Base):
     stream_time_start: Mapped[float] = mapped_column(Float)
     decisions: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
     model_call_ids: Mapped[list[uuid.UUID]] = mapped_column(ARRAY(UUID))
+    created_at: Mapped[datetime] = _timestamp(server_default=func.now())
+
+
+def _one_alert_per(kind: str, *columns: str) -> Index:
+    return Index(
+        f"uq_alerts_{kind}",
+        *columns,
+        unique=True,
+        postgresql_where=text(f"kind = '{kind}'"),
+    )
+
+
+class Alert(Base):
+    __tablename__ = "alerts"
+    __table_args__ = (
+        _one_alert_per(ALERT_TRIGGER, "trigger_id", "capture_id", "seq"),
+        _one_alert_per("automatic", "user_id", "moment_id"),
+        _one_alert_per("hype", "user_id", "stream_id", "hype_window_start"),
+        Index(None, "user_id", "id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True, default=uuid7)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    stream_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("streams.id"))
+    kind: Mapped[str] = mapped_column(Text)
+    trigger_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("triggers.id"))
+    moment_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("moments.id"))
+    capture_id: Mapped[str | None] = mapped_column(ForeignKey("capture_sessions.id"))
+    seq: Mapped[int | None] = mapped_column(Integer)
+    hype_window_start: Mapped[int | None] = mapped_column(Integer)
+    stream_time: Mapped[float] = mapped_column(Float)
+    title: Mapped[str] = mapped_column(Text)
+    context: Mapped[str | None] = mapped_column(Text)
+    quote: Mapped[str | None] = mapped_column(Text)
+    deep_link: Mapped[str | None] = mapped_column(Text)
+    decision: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    source_created_at: Mapped[datetime] = _timestamp()
     created_at: Mapped[datetime] = _timestamp(server_default=func.now())
 
 

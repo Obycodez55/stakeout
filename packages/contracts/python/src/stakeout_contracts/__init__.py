@@ -9,8 +9,10 @@ from .chat_replay_window_schema import ChatReplayMessage, ChatReplayWindow
 from .capture_requested_schema import CaptureRequested
 from .capture_ended_schema import CaptureEnded
 from .audio_energy_schema import AudioEnergy
+from .alert_schema import Alert
 
 __all__ = [
+    "Alert",
     "Audio",
     "AudioEnergy",
     "CaptureEnded",

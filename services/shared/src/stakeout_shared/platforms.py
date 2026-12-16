@@ -80,6 +80,10 @@ def deep_link(
     *,
     anchored: bool = True,
 ) -> str | None:
+    # A Twitch timestamp needs the VOD id, so the link is the live channel.
+    if stream_id.startswith("twitch:"):
+        channel = stream_id.removeprefix("twitch:").split("/")[0]
+        return f"https://www.twitch.tv/{channel}"
     if stream_id.startswith("replay:"):
         if origin_stream_id is None:
             return None

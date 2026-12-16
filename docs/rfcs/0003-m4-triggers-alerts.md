@@ -85,7 +85,7 @@ A trigger is one plain-English request by one user on one stream they follow. Au
 
 - **`draft`:** just compiled, shown to the user, not evaluated. Saving makes it `active`. A draft never activated is removed when its stream ends.
 - **`fired`:** a one-shot trigger after its alert. Never evaluated again.
-- **`expired`:** the stream ended (`streams.status` became `ended`); the triggers worker expires every non-deleted trigger on it. A new broadcast is a new `stream_id`, so triggers never carry over.
+- **`expired`:** the stream ended (`streams.status` became `ended`); the triggers worker expires every non-deleted trigger on it. A new broadcast is a new `stream_id`, so triggers never carry over. Transcription trails capture, so the worker sweeps for ended streams and waits until no chunk has been stored for `TRIGGERS__EXPIRY_GRACE_S` (60 s).
 - **`deleted`:** soft delete, so alerts and feedback keep their foreign key.
 - **Limit:** at most 10 `active` or `paused` triggers per user per stream: it bounds verifier cost per window.
 - **Cooldown** is measured in `stream_time`, so a replay behaves the same at any pace.

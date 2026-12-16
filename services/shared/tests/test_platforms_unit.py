@@ -228,7 +228,7 @@ async def test_unsupported_url_fails_before_any_lookup() -> None:
         ),
         ("replay:synthetic:run1", None, 0.0, 30.0, None),
         ("replay:clip:run1", "twitch:chan/1", 0.0, 30.0, None),
-        ("twitch:chan/123", None, None, 30.0, None),
+        ("twitch:chan/123", None, None, 30.0, "https://www.twitch.tv/chan"),
         ("hls:abcdef0123456789", None, None, 30.0, None),
     ],
 )

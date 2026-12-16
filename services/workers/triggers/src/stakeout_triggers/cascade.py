@@ -20,7 +20,8 @@ from stakeout_shared.bus import PERCEPTION_TRANSCRIPT, consume
 from stakeout_shared.db import TRIGGER_ACTIVE, HypePoint, Stream, Trigger, TriggerEvaluation
 from stakeout_shared.db import TranscriptChunk as TranscriptRow
 from stakeout_shared.models import Models
-from stakeout_shared.settings import Settings, TriggersSettings
+from stakeout_shared.settings import BusSettings, Settings, TriggersSettings
+from stakeout_triggers.alerts import fire, publish_alert
 from stakeout_triggers.prefilter import matches_new_text
 
 STAGE = "triggers"
@@ -122,10 +123,19 @@ def _prefilter_pass(trigger: Trigger) -> dict[str, Any]:
 
 
 class Cascade:
-    def __init__(self, engine: AsyncEngine, models: Models, settings: TriggersSettings) -> None:
+    def __init__(
+        self,
+        engine: AsyncEngine,
+        models: Models,
+        settings: TriggersSettings,
+        redis: Redis,
+        bus: BusSettings,
+    ) -> None:
         self.engine = engine
         self.models = models
         self.settings = settings
+        self.redis = redis
+        self.bus = bus
 
     async def on_chunk(self, chunk: TranscriptChunk) -> None:
         with structlog.contextvars.bound_contextvars(capture_id=chunk.capture_id, seq=chunk.seq):
@@ -133,8 +143,10 @@ class Cascade:
                 stream = await db.scalar(select(Stream).where(Stream.stream_id == chunk.stream_id))
                 if stream is None:
                     raise StreamNotRegisteredError(f"stream {chunk.stream_id!r} has no streams row")
-                if await self._evaluated(db, stream.id, chunk):
+                stored = await self._decisions(db, stream.id, chunk)
+                if stored is not None:
                     log.info("cascade.already_evaluated")
+                    await self._act(stream, chunk, stored)
                     return
                 triggers = list(
                     await db.scalars(
@@ -163,16 +175,41 @@ class Cascade:
             if not passed:
                 return
             await self._verify(stream, chunk, passed, earlier)
+            async with AsyncSession(self.engine) as db:
+                stored = await self._decisions(db, stream.id, chunk)
+            await self._act(stream, chunk, stored or [])
 
-    async def _evaluated(self, db: AsyncSession, stream: uuid.UUID, chunk: TranscriptChunk) -> bool:
-        found = await db.scalar(
-            select(TriggerEvaluation.id).where(
+    async def _decisions(
+        self, db: AsyncSession, stream: uuid.UUID, chunk: TranscriptChunk
+    ) -> list[dict[str, Any]] | None:
+        return await db.scalar(
+            select(TriggerEvaluation.decisions).where(
                 TriggerEvaluation.stream_id == stream,
                 TriggerEvaluation.capture_id == chunk.capture_id,
                 TriggerEvaluation.seq == chunk.seq,
             )
         )
-        return found is not None
+
+    async def _act(
+        self, stream: Stream, chunk: TranscriptChunk, decisions: list[dict[str, Any]]
+    ) -> None:
+        for d in decisions:
+            if d["stage"] != "verifier" or d["decision"] != "yes":
+                continue
+            if d["confidence"] < self.settings.fire_confidence:
+                continue
+            alert = await fire(
+                self.engine,
+                stream,
+                chunk,
+                uuid.UUID(d["trigger_id"]),
+                stage=d["stage"],
+                confidence=d["confidence"],
+                reason=d["reason"],
+                quote=d["evidence_quote"],
+            )
+            if alert is not None:
+                await publish_alert(self.redis, self.bus, alert)
 
     async def _prefilter(
         self,

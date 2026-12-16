@@ -3,15 +3,18 @@ import json
 import re
 import uuid
 from collections.abc import AsyncIterator, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from sqlalchemy import insert, select
-from sqlalchemy.ext.asyncio import AsyncEngine
+from redis.asyncio import Redis
+from redis.exceptions import ConnectionError as RedisConnectionError
+from sqlalchemy import insert, select, update
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
-from stakeout_contracts import TranscriptChunk
-from stakeout_shared.bus import PERCEPTION_TRANSCRIPT, publish
+from stakeout_contracts import Alert, TranscriptChunk
+from stakeout_shared.bus import ALERTS, PERCEPTION_TRANSCRIPT, publish
+from stakeout_shared.db import Alert as AlertRow
 from stakeout_shared.db import (
     CaptureSession,
     Follow,
@@ -27,8 +30,10 @@ from stakeout_shared.models import Models, ModelUnavailableError
 from stakeout_shared.models.base import Completion, Message, ProviderError, Usage
 from stakeout_shared.models.config import load_models_file, resolve_roles
 from stakeout_shared.redis import create_redis
-from stakeout_shared.settings import Settings, TriggersSettings
+from stakeout_shared.settings import RedisSettings, Settings, TriggersSettings
 from stakeout_testing.support import wait_until
+from stakeout_triggers import cascade as cascade_module
+from stakeout_triggers.alerts import expire_ended, fire
 from stakeout_triggers.cascade import VERIFIER_PROMPT, VERIFIER_ROLE, Cascade, consume_cascade
 
 pytestmark = pytest.mark.integration
@@ -97,8 +102,25 @@ def models(database: AsyncEngine, fake: FakeVerifier) -> Models:
 
 
 @pytest.fixture
-def cascade(database: AsyncEngine, models: Models) -> Cascade:
-    return Cascade(database, models, TriggersSettings())
+async def redis(settings: Settings) -> AsyncIterator[Redis]:
+    client = create_redis(settings.redis)
+    yield client
+    await client.aclose()
+
+
+@pytest.fixture
+def cascade(database: AsyncEngine, models: Models, redis: Redis, settings: Settings) -> Cascade:
+    return Cascade(database, models, TriggersSettings(), redis, settings.bus)
+
+
+async def published(redis: Redis) -> list[Alert]:
+    entries: Any = await redis.xrange(ALERTS)
+    return [Alert.model_validate_json(fields[b"data"]) for _, fields in entries]
+
+
+async def alert_rows(engine: AsyncEngine) -> list[Any]:
+    async with engine.connect() as conn:
+        return list(await conn.execute(select(AlertRow).order_by(AlertRow.id)))
 
 
 class Seeded:
@@ -111,6 +133,7 @@ class Seeded:
         self, word: str, *, status: str = "active", kind: str = "one_shot", **values: Any
     ) -> uuid.UUID:
         compiled = {
+            "summary": f"Someone says {word}",
             "keywords": values.pop("keywords", [word]),
             "patterns": values.pop("patterns", []),
             "verifier_question": f"Does the speaker say {word}?",
@@ -182,7 +205,13 @@ async def seeded(database: AsyncEngine) -> Seeded:
     async with database.begin() as conn:
         stream = await conn.scalar(
             insert(Stream)
-            .values(stream_id=STREAM_ID, platform="youtube", url="https://x", status="live")
+            .values(
+                stream_id=STREAM_ID,
+                platform="youtube",
+                url="https://x",
+                status="live",
+                broadcast_started_at=datetime.now(UTC),
+            )
             .returning(Stream.id)
         )
         user = await conn.scalar(insert(User).values(telegram_user_id=1).returning(User.id))
@@ -321,11 +350,16 @@ async def test_a_repeating_trigger_in_cooldown_costs_no_call(
 
 
 async def test_more_triggers_than_fit_one_call_are_split(
-    seeded: Seeded, database: AsyncEngine, models: Models, fake: FakeVerifier
+    seeded: Seeded,
+    database: AsyncEngine,
+    models: Models,
+    fake: FakeVerifier,
+    redis: Redis,
+    settings: Settings,
 ) -> None:
     triggers = {await seeded.trigger("price") for _ in range(5)}
 
-    await Cascade(database, models, TriggersSettings(max_per_call=2)).on_chunk(
+    await Cascade(database, models, TriggersSettings(max_per_call=2), redis, settings.bus).on_chunk(
         await seeded.chunk(0, "the price")
     )
 
@@ -398,13 +432,6 @@ async def test_a_failed_verifier_stores_nothing_so_the_chunk_is_retried(
     assert len(await seeded.evaluations()) == 1
 
 
-@pytest.fixture
-async def redis(settings: Settings) -> AsyncIterator[Any]:
-    client = create_redis(settings.redis)
-    yield client
-    await client.aclose()
-
-
 async def test_the_consumer_decides_the_right_chunks_of_a_replayed_transcript(
     seeded: Seeded, cascade: Cascade, fake: FakeVerifier, redis: Any, settings: Settings
 ) -> None:
@@ -440,3 +467,236 @@ async def test_the_consumer_decides_the_right_chunks_of_a_replayed_transcript(
     rows = await seeded.evaluations()
     assert {row.seq: verdicts(row) for row in rows} == {1: {price: "yes"}, 4: {guest: "yes"}}
     assert len(fake.calls) == 2
+
+
+async def test_a_confident_yes_fires_one_alert_with_a_deep_link(
+    seeded: Seeded, cascade: Cascade, database: AsyncEngine, redis: Redis
+) -> None:
+    trigger = await seeded.trigger("price")
+    for seq in range(20):
+        await cascade.on_chunk(await seeded.chunk(seq, "talk"))
+    chunk = await seeded.chunk(20, "the price is out")
+
+    await cascade.on_chunk(chunk)
+
+    [alert] = await alert_rows(database)
+    assert (alert.user_id, alert.stream_id, alert.trigger_id) == (
+        seeded.user,
+        seeded.stream,
+        trigger,
+    )
+    assert (alert.kind, alert.capture_id, alert.seq, alert.stream_time) == (
+        "trigger",
+        CAPTURE_ID,
+        20,
+        100.0,
+    )
+    assert (alert.title, alert.context, alert.quote) == ("Someone says price", "stub", "price")
+    assert alert.deep_link == "https://www.youtube.com/watch?v=abc123&t=70s"
+    assert alert.decision == {"stage": "verifier", "confidence": 0.9}
+    assert alert.source_created_at == chunk.created_at
+    [message] = await published(redis)
+    assert (message.alert_id, message.user_id, message.stream_id, message.kind) == (
+        str(alert.id),
+        str(seeded.user),
+        STREAM_ID,
+        "trigger",
+    )
+    assert (message.stream_time, message.created_at) == (100.0, alert.created_at)
+
+
+async def test_a_redelivery_after_a_crash_before_publishing_publishes_the_stored_alert(
+    seeded: Seeded,
+    database: AsyncEngine,
+    models: Models,
+    fake: FakeVerifier,
+    redis: Redis,
+    settings: Settings,
+) -> None:
+    await seeded.trigger("price")
+    chunk = await seeded.chunk(0, "the price is out")
+    down = create_redis(RedisSettings(url="redis://127.0.0.1:1/0"))
+
+    with pytest.raises(RedisConnectionError):
+        await Cascade(database, models, TriggersSettings(), down, settings.bus).on_chunk(chunk)
+    await down.aclose()
+    assert await published(redis) == []
+
+    await Cascade(database, models, TriggersSettings(), redis, settings.bus).on_chunk(chunk)
+
+    [alert] = await alert_rows(database)
+    [message] = await published(redis)
+    assert message.alert_id == str(alert.id)
+    assert len(fake.calls) == 1
+
+
+async def test_a_crash_between_storing_the_decision_and_firing_still_alerts(
+    seeded: Seeded,
+    cascade: Cascade,
+    database: AsyncEngine,
+    fake: FakeVerifier,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await seeded.trigger("price")
+    chunk = await seeded.chunk(0, "the price is out")
+
+    async def crash(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("worker stopped")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(cascade_module, "fire", crash)
+        with pytest.raises(RuntimeError):
+            await cascade.on_chunk(chunk)
+    assert len(await seeded.evaluations()) == 1
+    assert await alert_rows(database) == []
+
+    await cascade.on_chunk(chunk)
+
+    assert len(await alert_rows(database)) == 1
+    assert len(fake.calls) == 1
+
+
+@pytest.mark.parametrize("kind", ["one_shot", "repeating"])
+async def test_one_event_heard_in_two_chunks_alerts_once(
+    seeded: Seeded, cascade: Cascade, database: AsyncEngine, redis: Redis, kind: str
+) -> None:
+    await seeded.trigger("price", kind=kind, cooldown_s=120)
+
+    await cascade.on_chunk(await seeded.chunk(0, "the price is out"))
+    await cascade.on_chunk(await seeded.chunk(1, "yes that price"))
+
+    assert len(await alert_rows(database)) == 1
+    assert len(await published(redis)) == 1
+
+
+async def test_a_repeating_trigger_fires_again_after_its_cooldown(
+    seeded: Seeded, cascade: Cascade, database: AsyncEngine
+) -> None:
+    trigger = await seeded.trigger("price", kind="repeating", cooldown_s=120)
+
+    await cascade.on_chunk(await seeded.chunk(0, "price"))
+    await cascade.on_chunk(await seeded.chunk(24, "price"))
+
+    assert [a.seq for a in await alert_rows(database)] == [0, 24]
+    async with database.connect() as conn:
+        status, last = (
+            await conn.execute(
+                select(Trigger.status, Trigger.last_fired_stream_time).where(Trigger.id == trigger)
+            )
+        ).one()
+    assert (status, last) == ("active", 120.0)
+
+
+@pytest.mark.parametrize("kind", ["one_shot", "repeating"])
+async def test_concurrent_fire_attempts_make_one_alert(
+    seeded: Seeded, database: AsyncEngine, kind: str
+) -> None:
+    trigger = await seeded.trigger("price", kind=kind, cooldown_s=120)
+    chunks = [await seeded.chunk(seq, "price") for seq in range(8)]
+    async with AsyncSession(database) as db:
+        stream = await db.scalar(select(Stream))
+    assert stream is not None
+
+    fired = await asyncio.gather(
+        *(
+            fire(
+                database,
+                stream,
+                chunk,
+                trigger,
+                stage="verifier",
+                confidence=0.9,
+                reason="stub",
+                quote="price",
+            )
+            for chunk in chunks
+        )
+    )
+
+    assert len([a for a in fired if a is not None]) == 1
+    assert len(await alert_rows(database)) == 1
+
+
+@pytest.mark.parametrize(
+    ("confidence", "alerts"), [(0.85, 1), (0.84, 0), (0.5, 0)], ids=["at", "below", "far below"]
+)
+async def test_only_a_yes_at_the_fire_confidence_fires(
+    seeded: Seeded,
+    cascade: Cascade,
+    fake: FakeVerifier,
+    database: AsyncEngine,
+    confidence: float,
+    alerts: int,
+) -> None:
+    await seeded.trigger("price")
+    fake.answers = [
+        {
+            "results": [
+                {
+                    "id": "t1",
+                    "decision": "yes",
+                    "confidence": confidence,
+                    "reason": "stub",
+                    "evidence_quote": "price",
+                }
+            ]
+        }
+    ]
+
+    await cascade.on_chunk(await seeded.chunk(0, "the price is out"))
+
+    assert len(await alert_rows(database)) == alerts
+
+
+async def trigger_statuses(engine: AsyncEngine) -> dict[uuid.UUID, str]:
+    async with engine.connect() as conn:
+        rows = await conn.execute(select(Trigger.id, Trigger.status))
+        return {pk: status for pk, status in rows}
+
+
+async def end_stream(engine: AsyncEngine, seconds_ago: float) -> None:
+    async with engine.begin() as conn:
+        await conn.execute(
+            update(Stream).values(
+                status="ended", updated_at=datetime.now(UTC) - timedelta(seconds=seconds_ago)
+            )
+        )
+
+
+async def test_an_ended_streams_triggers_expire_and_its_drafts_are_removed(
+    seeded: Seeded, database: AsyncEngine
+) -> None:
+    active = await seeded.trigger("price")
+    paused = await seeded.trigger("price", status="paused")
+    fired = await seeded.trigger("price", status="fired")
+    draft = await seeded.trigger("price", status="draft")
+    deleted = await seeded.trigger("price", status="deleted")
+
+    await expire_ended(database, grace_s=60)
+    assert (await trigger_statuses(database))[active] == "active"
+
+    await end_stream(database, seconds_ago=61)
+    await expire_ended(database, grace_s=60)
+    await expire_ended(database, grace_s=60)
+
+    assert await trigger_statuses(database) == {
+        active: "expired",
+        paused: "expired",
+        fired: "expired",
+        draft: "deleted",
+        deleted: "deleted",
+    }
+
+
+async def test_triggers_outlive_the_end_while_the_transcript_is_still_arriving(
+    seeded: Seeded, cascade: Cascade, database: AsyncEngine
+) -> None:
+    trigger = await seeded.trigger("price")
+    await end_stream(database, seconds_ago=3600)
+    chunk = await seeded.chunk(0, "the price is out")
+
+    await expire_ended(database, grace_s=60)
+    await cascade.on_chunk(chunk)
+
+    assert len(await alert_rows(database)) == 1
+    assert (await trigger_statuses(database))[trigger] == "fired"

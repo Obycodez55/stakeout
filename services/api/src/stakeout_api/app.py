@@ -4,6 +4,7 @@ from functools import partial
 
 from fastapi import FastAPI
 
+from stakeout_api.alerts import router as alerts_router
 from stakeout_api.errors import install_error_handlers
 from stakeout_api.follows import router as follows_router
 from stakeout_api.health import router as health_router
@@ -48,4 +49,5 @@ def create_app(
     app.include_router(streams_router)
     app.include_router(follows_router)
     app.include_router(triggers_router)
+    app.include_router(alerts_router)
     return app

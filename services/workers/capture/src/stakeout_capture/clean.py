@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from stakeout_capture.replay import PLATFORM_REPLAY
 from stakeout_shared.db import (
+    Alert,
     AudioEnergy,
     CaptureSession,
     ChatWindow,
@@ -30,6 +31,7 @@ from stakeout_shared.settings import Settings
 from stakeout_shared.storage import S3Client, create_s3_client
 
 RUN_TABLES: tuple[Any, ...] = (
+    Alert,
     Follow,
     Trigger,
     TriggerEvaluation,
