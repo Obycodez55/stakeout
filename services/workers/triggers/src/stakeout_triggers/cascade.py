@@ -17,7 +17,14 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from stakeout_contracts import TranscriptChunk
 from stakeout_shared.bus import PERCEPTION_TRANSCRIPT, consume
-from stakeout_shared.db import TRIGGER_ACTIVE, HypePoint, Stream, Trigger, TriggerEvaluation
+from stakeout_shared.db import (
+    TRIGGER_ACTIVE,
+    TRIGGER_REPEATING,
+    HypePoint,
+    Stream,
+    Trigger,
+    TriggerEvaluation,
+)
 from stakeout_shared.db import TranscriptChunk as TranscriptRow
 from stakeout_shared.models import Models
 from stakeout_shared.settings import BusSettings, Settings, TriggersSettings
@@ -32,6 +39,7 @@ CONFIRMER_ROLE = "confirmer"
 CONFIRMER_TOKENS = 3000
 BOUNDARY_WINDOW_S = 10.0
 MAX_IN_FLIGHT = 4
+MAX_CONFIRMS_IN_FLIGHT = 4
 
 log = structlog.get_logger("stakeout.triggers.cascade")
 
@@ -166,6 +174,7 @@ class Cascade:
         self.settings = settings
         self.redis = redis
         self.bus = bus
+        self._confirms = asyncio.Semaphore(MAX_CONFIRMS_IN_FLIGHT)
 
     async def on_chunk(self, chunk: TranscriptChunk) -> None:
         with structlog.contextvars.bound_contextvars(capture_id=chunk.capture_id, seq=chunk.seq):
@@ -258,15 +267,16 @@ class Cascade:
         trigger: Trigger,
         excerpt: Sequence[tuple[float, str]],
     ) -> None:
-        result = await self.models.generate_structured(
-            CONFIRMER_ROLE,
-            build_prompt(stream, {"t1": trigger}, excerpt),
-            VerifierOutput,
-            system=CONFIRMER_PROMPT.system,
-            prompt_version=CONFIRMER_PROMPT.ref,
-            stream_id=stream.id,
-            max_tokens=CONFIRMER_TOKENS,
-        )
+        async with self._confirms:
+            result = await self.models.generate_structured(
+                CONFIRMER_ROLE,
+                build_prompt(stream, {"t1": trigger}, excerpt),
+                VerifierOutput,
+                system=CONFIRMER_PROMPT.system,
+                prompt_version=CONFIRMER_PROMPT.ref,
+                stream_id=stream.id,
+                max_tokens=CONFIRMER_TOKENS,
+            )
         verdict = next((v for v in result.value.results if v.id == "t1"), None)
         said = _normalized(" ".join(text for _, text in excerpt))
         decision = _decision("confirmer", trigger, verdict, said)
@@ -334,14 +344,19 @@ class Cascade:
         if any(t.compiled.get("min_hype") is not None for t in triggers):
             hype = await db.scalar(
                 select(HypePoint.score)
-                .where(HypePoint.stream_id == stream)
+                .where(
+                    HypePoint.stream_id == stream,
+                    HypePoint.window_start < chunk.stream_time_end,
+                    HypePoint.window_end
+                    >= chunk.stream_time_start - self.settings.min_hype_max_age_s,
+                )
                 .order_by(HypePoint.window_start.desc())
                 .limit(1)
             )
         passed = []
         for trigger in triggers:
             if (
-                trigger.kind == "repeating"
+                trigger.kind == TRIGGER_REPEATING
                 and trigger.last_fired_stream_time is not None
                 and chunk.stream_time_start < trigger.last_fired_stream_time + trigger.cooldown_s
             ):

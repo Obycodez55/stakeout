@@ -126,8 +126,9 @@ All authenticated; a user only ever sees their own triggers.
 
 - `POST /v1/streams/{stream_uuid}/triggers {text}` → `201` with the trigger in `draft`, including `compiled`. `409 NOT_FOLLOWING`, `409 TRIGGER_LIMIT`, `422 TRIGGER_UNSUPPORTED` (with `reason`), `502 COMPILER_FAILED`.
 - `GET /v1/streams/{stream_uuid}/triggers`: the user's triggers on that stream, not deleted.
-- `PATCH /v1/triggers/{id} {text?, kind?, cooldown_s?, status?}`: `text` recompiles and returns the trigger to `draft`; `status` moves between `draft` → `active`, `active` ↔ `paused`. Others are `409 INVALID_TRANSITION`.
+- `PATCH /v1/triggers/{id} {text?, kind?, cooldown_s?, status?}`: `text` recompiles and returns the trigger to `draft` (refused for a `fired` or `expired` trigger); `status` moves between `draft` → `active`, `active` ↔ `paused`. Others are `409 INVALID_TRANSITION`.
 - `DELETE /v1/triggers/{id}`.
+- Each compile is a strong-tier call, so creates and text edits together are limited to 20 per user per stream per hour (`429 COMPILE_LIMIT`).
 
 ---
 
@@ -146,7 +147,7 @@ Each `TranscriptChunk` (5 s) is evaluated as it arrives:
 1. **Load** the stream's `active` triggers. None: done, nothing stored.
 2. **Prefilter** (no model):
    - keywords and patterns match only text that **ends in the new chunk**. The matcher reads the last 10 s so a phrase across a chunk boundary still matches, but a match wholly inside earlier chunks doesn't count, so one spoken keyword passes once, not six times while it sits in the lookback;
-   - a trigger with `min_hype` passes when the stream's latest hype point is at or above it (up to ~40 s stale; fine for "when it gets wild");
+   - a trigger with `min_hype` passes when the stream's latest hype point is at or above it (up to ~40 s stale; fine for "when it gets wild"). A point that starts after the chunk, or ended more than `TRIGGERS__MIN_HYPE_MAX_AGE_S` (60 s) before it, doesn't count;
    - a repeating trigger still inside its cooldown, measured at the chunk's `stream_time_start`, is skipped here so it costs no model call.
 3. **Verifier** (fast tier, new **`verifier`** role): one call per stream per chunk for **every** trigger on that stream that passed, across all users, at most 20 per call (more split into several calls). Input: the trailing 30 s of transcript and the triggers as `{id, question}`. Output per id:
    - `decision`: `yes`, `no`, `unsure`;
@@ -157,7 +158,7 @@ Each `TranscriptChunk` (5 s) is evaluated as it arrives:
    - `yes` with confidence ≥ **0.85** → fire (§5);
    - `yes` below 0.85, or `unsure` with confidence ≥ **0.50** → confirm;
    - anything else → drop.
-5. **Confirm** (strong tier, new **`confirmer`** role): the same output shape, one call per escalated trigger, with 60 s of transcript. `yes` with confidence ≥ **0.70** fires; anything else drops.
+5. **Confirm** (strong tier, new **`confirmer`** role): the same output shape, one call per escalated trigger, at most 4 at a time, with 60 s of transcript. `yes` with confidence ≥ **0.70** fires; anything else drops.
 
 Every number above is an uncalibrated starting point in settings (`TRIGGERS__FIRE_CONFIDENCE`, `TRIGGERS__ESCALATE_CONFIDENCE`, `TRIGGERS__CONFIRM_CONFIDENCE`, `TRIGGERS__VERIFIER_CONTEXT_S`, `TRIGGERS__CONFIRMER_CONTEXT_S`, `TRIGGERS__MAX_PER_CALL`). The trigger evals (§9) tune them.
 
@@ -322,16 +323,16 @@ Title, context line, quote, *"at 1:02:13 · 15 s ago"* (wall clock between `sour
 
 ### Feedback
 
-`feedback`: `id`, `user_id`, `alert_id` (nullable), `moment_id` (nullable, for the web app), `rating` (+1 or −1), `channel`, `created_at`, `updated_at`; unique on (`user_id`, `alert_id`) and on (`user_id`, `moment_id`), so a changed vote updates its row. `POST /v1/alerts/{id}/feedback {rating}` serves the bot now and the web app later. In M4 feedback is stored and counted in the eval report; turning it into labeled cases waits until there's enough of it.
+`feedback`: `id`, `user_id`, `alert_id` (nullable), `moment_id` (nullable, for the web app), `rating` (+1 or −1), `channel`, `created_at`, `updated_at`; unique on (`user_id`, `alert_id`) and on (`user_id`, `moment_id`), so a changed vote updates its row. `POST /v1/alerts/{id}/feedback {rating, channel?}` (`telegram`, the default, or `web`) serves the bot now and the web app later. In M4 feedback is stored and counted in the eval report; turning it into labeled cases waits until there's enough of it.
 
 ---
 
 ## 8. Web push
 
 - **Keys:** `PUSH__VAPID_PUBLIC_KEY`, `PUSH__VAPID_PRIVATE_KEY`, `PUSH__VAPID_SUBJECT` (a `mailto:`), from env. `just vapid-keys` prints a new pair for `.env`; `.env.example` gets the shape.
-- **API:** `GET /v1/push/key` (public key, no auth); `POST /v1/push/subscriptions {endpoint, keys: {p256dh, auth}}`, idempotent on `endpoint`; `DELETE /v1/push/subscriptions {endpoint}`.
-- **`push_subscriptions`:** `id`, `user_id`, `endpoint` (unique), `p256dh`, `auth`, `user_agent`, `failure_count`, `last_sent_at`, `created_at`.
-- **Sending** (pywebpush, `delivery-push` group): every alert goes to every subscription the user has; per-stream channel choice is M5's notification settings. `TTL = 300` s (a 5-minute-old alert isn't worth showing), `Urgency: high`. Payload: `{alert_id, title, body, url}`. `404` or `410` deletes the subscription; so do 5 consecutive failures. Same `alert_deliveries` guard as Telegram.
+- **API:** `GET /v1/push/key` (public key, no auth); `POST /v1/push/subscriptions {endpoint, keys: {p256dh, auth}}`, idempotent on `endpoint`; `DELETE /v1/push/subscriptions {endpoint}`. The server posts to the stored endpoint, so it must belong to Google's, Mozilla's, Apple's or Windows' push service.
+- **`push_subscriptions`:** `id`, `user_id`, `endpoint` (unique), `p256dh`, `auth`, `user_agent`, `failure_count`, `unreachable_count`, `last_sent_at`, `created_at`.
+- **Sending** (pywebpush, `delivery-push` group): every alert goes to every subscription the user has; per-stream channel choice is M5's notification settings. `TTL = 300` s (a 5-minute-old alert isn't worth showing), `Urgency: high`. Payload: `{alert_id, title, body, url}`. `404` or `410` deletes the subscription; so do 5 failures in a row that the push service answered with an error (400, 401, 403, 413 and 429 are our own fault and don't count), or 20 in a row where it couldn't be reached (network error or timeout). Our own exceptions count toward neither, and a successful send resets both. Same `alert_deliveries` guard as Telegram.
 - **Testing before the web app:** `/dev/push`, served by the API only when `PUSH__DEV_PAGE=true` (default false): a page and a ~20-line service worker that subscribe with a pasted JWT and open `url` on click. It exists to check a real browser receives a push, and goes when the M5 PWA arrives.
 
 *Alternatives:* web push moved to M5 with the UI (cleaner, but the backend doesn't depend on it); a fake push service only (never proves a browser receives anything).
@@ -356,7 +357,7 @@ A trigger with no occurrences is a negative case: any alert from it is false. At
 
 ### The run
 
-The runner registers the replay run first (`stakeout-capture replay <set> --register-only --run-id <id>`), creates or reuses an eval user (`stakeout_shared` user function), follows the run's stream and creates and activates each labeled trigger through the API with a minted token, then starts playback with the same run id. Compiled forms go into the report, so a miss can be blamed on the compiler or the cascade. Alerts are read through `GET /v1/alerts?stream_id=` (new, the user's own alerts), so it scores what users get. `replay-clean` deletes a run's `alert_deliveries`, `alerts`, `trigger_evaluations`, `triggers` and `follows` before the M3 list.
+The runner registers the replay run first (`stakeout-capture replay <set> --register-only --run-id <id>`), creates or reuses an eval user (`stakeout_shared` user function), follows the run's stream in the database (a replay's address isn't a platform one, so the API can't follow it) with `auto_alerts` and `hype_alerts` on, creates and activates each labeled trigger through the API with a minted token, then starts playback with the same run id. Compiled forms go into the report, so a miss can be blamed on the compiler or the cascade. Alerts are read through `GET /v1/alerts?stream_id=` (new, the user's own alerts), so it scores what users get. `replay-clean` deletes a run's `alert_deliveries`, `alerts`, `trigger_evaluations`, `triggers` and `follows` before the M3 list.
 
 ### Metrics
 
@@ -368,7 +369,8 @@ Per trigger and overall:
 - **False alerts per stream-hour.**
 - **Engine latency:** `created_at − source_created_at`, p90. End-to-end moment-to-alert is reported in realtime-pace runs only.
 - **Escalation rate** to the confirmer, and **cascade cost per stream-hour** by role from `model_calls`.
-- **Automatic and hype alerts per stream-hour**, against the cap of 4.
+- **Automatic and hype alerts per stream-hour**, against the cap of 4, and the share of them within 60 s of a labeled moment or hype peak. Measured on every set, with or without trigger labels.
+- **Feedback:** 👍 and 👎 by alert kind, over everything stored.
 
 ### Compiler eval
 
@@ -382,6 +384,7 @@ A run fails when any is missed. Starting values, raised as labels grow:
 |---|---|
 | Overall precision | ≥ 0.80 |
 | Overall recall | ≥ 0.70 |
+| Automatic and hype alerts near a labeled moment or peak | ≥ 0.50 |
 | Engine latency p90 | ≤ 8 s |
 | Compiler samples passing | ≥ 18 of 20 |
 

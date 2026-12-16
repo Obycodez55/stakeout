@@ -6,10 +6,12 @@ from sqlalchemy import case, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from stakeout_evals.report import EvaluationCounts, ModelUsage
+from stakeout_evals.report import EvaluationCounts, FeedbackCount, ModelUsage
 from stakeout_shared.db import (
     OUTCOME_ERROR,
+    Alert,
     CaptureSession,
+    Feedback,
     Follow,
     FuserRun,
     ModelCall,
@@ -107,9 +109,26 @@ async def ensure_follow(engine: AsyncEngine, user_id: uuid.UUID, pk: uuid.UUID) 
     async with engine.begin() as conn:
         await conn.execute(
             insert(Follow)
-            .values(user_id=user_id, stream_id=pk)
+            .values(user_id=user_id, stream_id=pk, auto_alerts=True, hype_alerts=True)
             .on_conflict_do_nothing(index_elements=[Follow.user_id, Follow.stream_id])
         )
+
+
+# Nobody votes on a run's own alerts while it plays, so this counts every vote stored.
+async def feedback_counts(engine: AsyncEngine) -> list[FeedbackCount]:
+    query = (
+        select(
+            Alert.kind,
+            func.count(case((Feedback.rating > 0, 1))).label("up"),
+            func.count(case((Feedback.rating < 0, 1))).label("down"),
+        )
+        .join(Alert, Alert.id == Feedback.alert_id)
+        .group_by(Alert.kind)
+        .order_by(Alert.kind)
+    )
+    async with engine.connect() as conn:
+        rows = (await conn.execute(query)).all()
+    return [FeedbackCount(kind=row.kind, up=row.up, down=row.down) for row in rows]
 
 
 async def evaluation_counts(engine: AsyncEngine, pk: uuid.UUID) -> EvaluationCounts:

@@ -10,7 +10,7 @@ from redis.asyncio import Redis
 
 from stakeout_evals.collect import NotReadyError, check_groups, check_health, required_groups
 from stakeout_evals.labels import read_labels
-from stakeout_evals.report import ModelUsage, read_report
+from stakeout_evals.report import ModelUsage, read_report, threshold_failures
 from stakeout_shared.replays import MANIFEST_NAME, check_set_name, read_manifest
 
 LONG_RUN_S = 3600.0
@@ -51,7 +51,7 @@ async def wait_until_ready(
     while True:
         try:
             await check_health(http)
-            await check_groups(redis, required_groups(chat=True, triggers=True))
+            await check_groups(redis, required_groups(chat=True))
             return
         except NotReadyError:
             if time.monotonic() >= deadline:
@@ -66,7 +66,7 @@ def _result_row(name: str, results_dir: Path) -> tuple[str, list[str]]:
     report = read_report(reports[-1])
     collected = report["collected"]
     triggers = report["scores"].get("triggers") or {}
-    failures = [f"{name}: {f}" for f in triggers.get("failures", [])]
+    failures = [f"{name}: {f}" for f in threshold_failures(report)]
     if collected["failure"]:
         failures.append(f"{name}: {collected['failure']}")
     passed = collected["status"] == "complete" and not failures

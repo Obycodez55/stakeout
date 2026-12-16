@@ -54,7 +54,7 @@ Rules every part of the codebase follows without re-deciding them each time. The
 
 ## Settings and logging
 
-- One pydantic-settings `Settings` class in `stakeout_shared.settings`, with a nested group per concern (`database`, `redis`, `storage`, `bus`). A field is added with the code that uses it.
+- One pydantic-settings `Settings` class in `stakeout_shared.settings`, with a nested group per concern (`database`, `redis`, `storage`, `bus`). A field is added with the code that uses it. A command that needs one group alone loads a narrower class from the same module (`get_models_settings`, `get_replay_storage_settings`), so it runs without database or Redis settings.
 - The existing flat names (`DATABASE_URL`, `REDIS_URL`, `S3_*`) map onto the groups by alias; new settings use the group prefix with a double underscore (`BUS__RETENTION_HOURS`).
 - Loaded once at process start with `get_settings()` (environment, then the root `.env`), never at import. Tests construct `Settings(...)` directly. Secrets are `SecretStr`. A missing or invalid value fails at startup, naming the variable.
 - Logging is structlog, set up once by `configure_logging()`: JSON lines when `LOG_FORMAT=json`, readable console output otherwise. Standard-library loggers go through the same pipeline.
@@ -136,7 +136,7 @@ just eval-score <run-id>                     # rescore after editing times, with
 just replay-clean --set my-set --yes
 ```
 
-`eval-score` reuses the run's alerts, so a changed trigger text or a new trigger needs a fresh `just eval`. The run fails below 0.80 precision or 0.70 recall across its triggers, or above 8 s engine latency (p90). The report in `evals/results/<set>/<run-id>.json` holds each trigger's compiled form, to tell a compiler miss from a cascade miss. Use the default realtime pace for numbers you keep: with `--pace fast` there is no moment-to-alert time, latency includes queueing, and triggers can expire before a slow model catches up.
+`eval-score` reuses the run's alerts, so a changed trigger text or a new trigger needs a fresh `just eval`. The run fails below 0.80 precision or 0.70 recall across its triggers, above 8 s engine latency (p90), or when under half of its automatic and hype alerts are within 60 s of a labeled moment or hype peak. Every run needs `AUTH__JWT_SECRET` and the triggers worker, with or without trigger labels. The report in `evals/results/<set>/<run-id>.json` holds each trigger's compiled form, to tell a compiler miss from a cascade miss. Use the default realtime pace for numbers you keep: with `--pace fast` there is no moment-to-alert time, latency includes queueing, and triggers can expire before a slow model catches up.
 
 ### Trigger evals on GitHub
 

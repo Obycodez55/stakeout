@@ -31,6 +31,19 @@ FUSER_GROUP = "understanding-moments"
 CHAT_GROUP = "perception-chat"
 HYPE_GROUP = "understanding-hype"
 
+ENERGY_STREAM = "stakeout.perception.energy"
+CHAT_STREAM = "stakeout.perception.chat"
+ENDED_STREAM = "stakeout.capture.ended"
+# these publish the moments and hype points before they acknowledge what caused them
+PRODUCER_GROUPS = (
+    (TRANSCRIPT_STREAM, FUSER_GROUP),
+    (ENDED_STREAM, FUSER_GROUP),
+    (TRANSCRIPT_STREAM, HYPE_GROUP),
+    (ENERGY_STREAM, HYPE_GROUP),
+    (CHAT_STREAM, HYPE_GROUP),
+    (ENDED_STREAM, HYPE_GROUP),
+)
+
 HYPE_STREAM = "stakeout.understanding.hype"
 CASCADE_GROUP = "triggers-cascade"
 HYPE_ALERTS_GROUP = "triggers-hype"
@@ -75,7 +88,7 @@ class _Hype(BaseModel):
     items: list[HypeRecord]
 
 
-def required_groups(chat: bool, triggers: bool = False) -> list[tuple[str, str]]:
+def required_groups(chat: bool) -> list[tuple[str, str]]:
     groups = [
         (SEGMENT_STREAM, STT_GROUP),
         (SEGMENT_STREAM, ENERGY_GROUP),
@@ -85,7 +98,7 @@ def required_groups(chat: bool, triggers: bool = False) -> list[tuple[str, str]]
     ]
     if chat:
         groups.append((CHAT_REPLAY_STREAM, CHAT_GROUP))
-    return [*groups, *TRIGGER_GROUPS] if triggers else groups
+    return [*groups, *TRIGGER_GROUPS]
 
 
 async def check_health(http: httpx.AsyncClient) -> None:

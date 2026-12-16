@@ -128,7 +128,7 @@ def message_lines(alert: AlertRow, now: datetime) -> list[str]:
     return [line for line in (alert.context, quote, when) if line]
 
 
-class Delivery:
+class TelegramDelivery:
     def __init__(
         self,
         engine: AsyncEngine,
@@ -198,8 +198,8 @@ class Delivery:
             return
 
 
-async def consume_delivery(
-    redis: Redis, delivery: Delivery, settings: Settings, stop: asyncio.Event, consumer: str
+async def consume_telegram(
+    redis: Redis, delivery: TelegramDelivery, settings: Settings, stop: asyncio.Event, consumer: str
 ) -> None:
     await consume(
         redis,

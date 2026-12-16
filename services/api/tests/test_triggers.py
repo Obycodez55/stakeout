@@ -7,13 +7,14 @@ from typing import Any
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import insert, select, update
+from sqlalchemy import delete, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from stakeout_api.app import create_app
+from stakeout_api.triggers import MAX_COMPILES_PER_HOUR
 from stakeout_shared.auth import mint_token
 from stakeout_shared.compiler import COMPILER_VERSION, CompiledTrigger, CompilerFailedError
-from stakeout_shared.db import Trigger, User
+from stakeout_shared.db import Follow, Trigger, User
 from stakeout_shared.platforms import resolve
 from stakeout_shared.settings import Settings
 
@@ -389,3 +390,46 @@ async def test_the_trigger_endpoints_need_a_token(
 
     assert response.status_code == 401
     assert response.json()["error"]["code"] == "UNAUTHENTICATED"
+
+
+async def test_a_fired_triggers_text_cannot_be_edited(
+    client: AsyncClient, database: AsyncEngine, stream: str, compiler: StubCompiler
+) -> None:
+    trigger = await create(client, stream)
+    async with database.begin() as conn:
+        await conn.execute(update(Trigger).values(status="fired"))
+
+    response = await patch(client, trigger, text="something else")
+
+    assert (response.status_code, response.json()["error"]["code"]) == (409, "INVALID_TRANSITION")
+    assert compiler.calls == ["a giveaway"]
+    assert [t.status for t in await stored(database)] == ["fired"]
+
+
+async def test_new_text_needs_a_follow_before_it_is_compiled(
+    client: AsyncClient, database: AsyncEngine, stream: str, compiler: StubCompiler
+) -> None:
+    trigger = await create(client, stream)
+    async with database.begin() as conn:
+        await conn.execute(delete(Follow))
+
+    response = await patch(client, trigger, text="something else")
+
+    assert (response.status_code, response.json()["error"]["code"]) == (409, "NOT_FOLLOWING")
+    assert compiler.calls == ["a giveaway"]
+
+
+async def test_compiles_are_limited_per_user_and_stream(
+    client: AsyncClient, stream: str, compiler: StubCompiler
+) -> None:
+    trigger = await create(client, stream)
+    for _ in range(MAX_COMPILES_PER_HOUR - 1):
+        await create(client, stream)
+
+    for response in (
+        await client.post(f"/v1/streams/{stream}/triggers", json={"text": "one more"}),
+        await patch(client, trigger, text="one more"),
+    ):
+        assert (response.status_code, response.json()["error"]["code"]) == (429, "COMPILE_LIMIT")
+    assert len(compiler.calls) == MAX_COMPILES_PER_HOUR
+    assert (await patch(client, trigger, status="active")).status_code == 200

@@ -14,6 +14,7 @@ from pywebpush import WebPushException, webpush_async
 from redis.asyncio import Redis
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+from sqlalchemy.orm import InstrumentedAttribute
 
 from stakeout_contracts import Alert
 from stakeout_delivery.worker import DeliveryLog, message_lines
@@ -33,6 +34,10 @@ from stakeout_shared.settings import Settings
 PUSH_GROUP = "delivery-push"
 CONCURRENT_USERS = 8
 MAX_FAILURES = 5
+# A push service we can't reach may be our own network's fault, so it takes longer to give up on.
+MAX_UNREACHABLE = 20
+# statuses our own request causes: its form, VAPID key, size and rate
+OUR_FAULT = (400, 401, 403, 413, 429)
 # An alert this old isn't worth showing, so the push service drops it.
 TTL_SECONDS = 300
 SEND_TIMEOUT_SECONDS = 10.0
@@ -140,21 +145,20 @@ class PushDelivery:
             await self.log.finish(claim, status, f"HTTP {code}")
             if code in GONE:
                 await self._forget(subscription.id)
-            else:
-                await self._count_failure(subscription.id)
+            elif code is not None and code not in OUR_FAULT:
+                await self._count(subscription.id, PushSubscription.failure_count, MAX_FAILURES)
         except (aiohttp.ClientConnectionError, TimeoutError) as exc:
             await self.log.finish(claim, DELIVERY_UNKNOWN, type(exc).__name__)
-            await self._count_failure(subscription.id)
+            await self._count(subscription.id, PushSubscription.unreachable_count, MAX_UNREACHABLE)
         except Exception as exc:
             await self.log.finish(claim, DELIVERY_FAILED, type(exc).__name__)
-            await self._count_failure(subscription.id)
         else:
             await self.log.finish(claim, DELIVERY_SENT)
             async with self.engine.begin() as conn:
                 await conn.execute(
                     update(PushSubscription)
                     .where(PushSubscription.id == subscription.id)
-                    .values(failure_count=0, last_sent_at=func.now())
+                    .values(failure_count=0, unreachable_count=0, last_sent_at=func.now())
                 )
 
     async def _forget(self, subscription_id: uuid.UUID) -> None:
@@ -164,15 +168,17 @@ class PushDelivery:
             )
         log.info("delivery.unsubscribed", subscription_id=str(subscription_id))
 
-    async def _count_failure(self, subscription_id: uuid.UUID) -> None:
+    async def _count(
+        self, subscription_id: uuid.UUID, counter: InstrumentedAttribute[int], limit: int
+    ) -> None:
         async with self.engine.begin() as conn:
             failures = await conn.scalar(
                 update(PushSubscription)
                 .where(PushSubscription.id == subscription_id)
-                .values(failure_count=PushSubscription.failure_count + 1)
-                .returning(PushSubscription.failure_count)
+                .values({counter: counter + 1})
+                .returning(counter)
             )
-        if failures is not None and failures >= MAX_FAILURES:
+        if failures is not None and failures >= limit:
             await self._forget(subscription_id)
 
 

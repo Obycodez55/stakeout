@@ -4,11 +4,12 @@ from pathlib import Path
 
 import pytest
 
-from stakeout_evals.labels import Labels, MomentLabel, Occurrence, TriggerLabel
+from stakeout_evals.labels import HypePeakLabel, Labels, MomentLabel, Occurrence, TriggerLabel
 from stakeout_evals.report import (
     AlertRecord,
     Collected,
     EvaluationCounts,
+    FeedbackCount,
     HypeCollected,
     HypeRecord,
     ModelUsage,
@@ -246,7 +247,8 @@ def test_the_report_scores_each_triggers_alerts_under_its_label() -> None:
     assert scores["end_to_end"]["p90_s"] == 15.0
     assert scores["escalation"] == {"verified": 4, "escalated": 1, "rate": 0.25}
     assert scores["cascade_cost_per_stream_hour"] == {"confirmer": "0.0200", "verifier": "0.0600"}
-    assert scores["unprompted_per_stream_hour"] == {"automatic": 0.0, "hype": 2.0, "cap": 4}
+    unprompted = build_report(run, trigger_labels(90.0))["scores"]["unprompted"]
+    assert unprompted["per_stream_hour"] == {"automatic": 0.0, "hype": 2.0}
     assert scores["failures"] == []
     assert passed(build_report(run, trigger_labels(90.0)))
 
@@ -295,3 +297,54 @@ def test_a_set_without_trigger_labels_has_no_trigger_section() -> None:
 
 def test_a_run_that_did_not_complete_has_not_passed() -> None:
     assert not passed(build_report(collected(status="failed", failure="x"), labels()))
+
+
+def unprompted(*times: float, kind: str = "automatic") -> list[AlertRecord]:
+    at = datetime(2026, 12, 9, 12, 0, tzinfo=UTC)
+    return [
+        AlertRecord(
+            id=f"a{n}",
+            kind=kind,
+            stream_time=t,
+            created_at=at,
+            source_created_at=at,
+            title="t",
+        )
+        for n, t in enumerate(times)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("times", "share", "ok"),
+    [((79.0, 400.0), 0.5, True), ((80.0, 400.0, 500.0), 0.0, False), ((), None, True)],
+)
+def test_half_the_unprompted_alerts_must_be_near_a_labeled_moment_or_peak(
+    times: tuple[float, ...], share: float | None, ok: bool
+) -> None:
+    marked = Labels(format_version=1, moments=[MomentLabel(id="cut", at=19.0, keywords=["x"])])
+
+    report = build_report(collected(alerts=unprompted(*times)), marked)
+
+    assert report["scores"]["unprompted"]["near_label_share"] == share
+    assert passed(report) is ok
+    assert ("FAIL" in format_summary(report)) is not ok
+
+
+def test_a_hype_peak_counts_as_a_mark_and_trigger_alerts_do_not_count() -> None:
+    marked = Labels(format_version=1, hype_peaks=[HypePeakLabel(at=200.0)])
+    alerts = unprompted(210.0, kind="hype") + unprompted(900.0, kind="trigger")
+
+    report = build_report(collected(alerts=alerts), marked)
+
+    assert report["scores"]["unprompted"]["alerts"] == 1
+    assert report["scores"]["unprompted"]["near_label_share"] == 1.0
+    assert report["scores"]["unprompted"]["per_stream_hour"] == {"automatic": 0.0, "hype": 60.0}
+
+
+def test_stored_feedback_is_counted_in_the_report() -> None:
+    votes = [FeedbackCount(kind="trigger", up=2, down=1)]
+
+    report = build_report(collected(feedback=votes), labels())
+
+    assert report["scores"]["feedback"] == {"trigger": {"up": 2, "down": 1}}
+    assert "feedback stored: trigger 2 up 1 down" in format_summary(report)

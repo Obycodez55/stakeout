@@ -37,6 +37,7 @@ from stakeout_triggers.alerts import expire_ended, fire
 from stakeout_triggers.cascade import (
     CONFIRMER_PROMPT,
     CONFIRMER_ROLE,
+    MAX_CONFIRMS_IN_FLIGHT,
     VERIFIER_PROMPT,
     VERIFIER_ROLE,
     Cascade,
@@ -347,12 +348,27 @@ async def test_min_hype_passes_on_the_latest_hype_point(
     await cascade.on_chunk(await seeded.chunk(0, "nothing yet"))
     await seeded.hype(0, 90)
     await seeded.hype(10, 40)
-    await cascade.on_chunk(await seeded.chunk(1, "calm again"))
+    await cascade.on_chunk(await seeded.chunk(4, "calm again"))
     await seeded.hype(20, 70)
-    await cascade.on_chunk(await seeded.chunk(2, "oh wow"))
+    await cascade.on_chunk(await seeded.chunk(5, "oh wow"))
 
     [row] = await seeded.evaluations()
-    assert (row.seq, verdicts(row, "prefilter")) == (2, {trigger: "pass"})
+    assert (row.seq, verdicts(row, "prefilter")) == (5, {trigger: "pass"})
+
+
+# the chunk runs from 100 s to 105 s
+@pytest.mark.parametrize(
+    ("window_start", "passes"), [(20, False), (30, True), (100, True), (110, False)]
+)
+async def test_min_hype_ignores_a_point_that_is_stale_or_ahead_of_the_chunk(
+    seeded: Seeded, cascade: Cascade, window_start: int, passes: bool
+) -> None:
+    await seeded.trigger("wild", keywords=[], min_hype=70)
+    await seeded.hype(window_start, 90)
+
+    await cascade.on_chunk(await seeded.chunk(20, "oh wow"))
+
+    assert bool(await seeded.evaluations()) is passes
 
 
 async def test_a_repeating_trigger_in_cooldown_costs_no_call(
@@ -771,6 +787,41 @@ async def test_each_escalated_trigger_is_confirmed_alone_over_a_longer_transcrip
         assert "too old" not in prompt
     [(_, verifier_prompt)] = fake.calls
     assert "a minute ago" not in verifier_prompt
+
+
+class SlowVerifier(FakeVerifier):
+    def __init__(self) -> None:
+        super().__init__()
+        self.running = self.most = 0
+
+    async def complete(self, *args: Any, **kwargs: Any) -> Completion:
+        self.running += 1
+        self.most = max(self.most, self.running)
+        await asyncio.sleep(0.05)
+        try:
+            return await super().complete(*args, **kwargs)
+        finally:
+            self.running -= 1
+
+
+@pytest.mark.parametrize("strong", [SlowVerifier()])
+async def test_only_a_few_confirmer_calls_run_at_once(
+    seeded: Seeded, cascade: Cascade, fake: FakeVerifier, strong: SlowVerifier
+) -> None:
+    for _ in range(MAX_CONFIRMS_IN_FLIGHT + 3):
+        await seeded.trigger("price")
+    fake.answers = [
+        {
+            "results": [
+                answer(f"t{n}", "yes", "price", 0.6) for n in range(1, MAX_CONFIRMS_IN_FLIGHT + 4)
+            ]
+        }
+    ]
+
+    await cascade.on_chunk(await seeded.chunk(0, "the price is out"))
+
+    assert len(strong.calls) == MAX_CONFIRMS_IN_FLIGHT + 3
+    assert strong.most == MAX_CONFIRMS_IN_FLIGHT
 
 
 @pytest.mark.parametrize(("quote", "alerts"), [("a minute ago", 1), ("never said", 0)])

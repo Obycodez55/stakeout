@@ -5,7 +5,6 @@ from collections import Counter
 import structlog
 from redis.asyncio import Redis
 from sqlalchemy import func, select
-from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from stakeout_contracts import Alert, HypePoint
@@ -13,10 +12,9 @@ from stakeout_shared.bus import UNDERSTANDING_HYPE, consume
 from stakeout_shared.db import ALERT_HYPE, ChatWindow, Follow, Stream
 from stakeout_shared.db import Alert as AlertRow
 from stakeout_shared.db import HypePoint as HypeRow
-from stakeout_shared.platforms import deep_link
 from stakeout_shared.settings import BusSettings, Settings, TriggersSettings
 from stakeout_triggers import flood
-from stakeout_triggers.alerts import alert_message, publish_alert
+from stakeout_triggers.alerts import alert_message, insert_alert, publish_alert
 from stakeout_triggers.cascade import STAGE, StreamNotRegisteredError
 
 GROUP = f"{STAGE}-hype"
@@ -113,26 +111,18 @@ class HypeAlerts:
             ):
                 log.info("hype_alert.suppressed", user_id=str(follow.user_id))
                 return None
-            statement = insert(AlertRow).values(
+            return await insert_alert(
+                db,
+                stream,
+                point.window_start,
                 user_id=follow.user_id,
-                stream_id=stream.id,
                 kind=ALERT_HYPE,
                 hype_window_start=point.window_start,
-                stream_time=point.window_start,
                 title=TITLE,
                 context=context,
-                deep_link=deep_link(
-                    stream.stream_id,
-                    stream.origin_stream_id,
-                    stream.start_offset,
-                    point.window_start,
-                    anchored=stream.broadcast_started_at is not None,
-                ),
                 decision={"stage": "hype", "score": point.score},
                 source_created_at=point.created_at,
             )
-            alert = await db.scalar(statement.on_conflict_do_nothing().returning(AlertRow))
-        return alert_message(stream, alert) if alert is not None else None
 
 
 async def consume_hype_alerts(

@@ -21,6 +21,7 @@ from stakeout_shared.db import (
     TRIGGER_DELETED,
     TRIGGER_DRAFT,
     TRIGGER_EXPIRED,
+    TRIGGER_FIRED,
     TRIGGER_PAUSED,
     Follow,
     Trigger,
@@ -28,6 +29,8 @@ from stakeout_shared.db import (
 
 MAX_TEXT_LENGTH = 300
 MAX_SAVED_TRIGGERS = 10
+# each compile is a strong-tier model call
+MAX_COMPILES_PER_HOUR = 20
 SAVED = (TRIGGER_ACTIVE, TRIGGER_PAUSED)
 TRANSITIONS = {
     (TRIGGER_DRAFT, TRIGGER_ACTIVE),
@@ -129,7 +132,32 @@ async def _check_limit(db: AsyncSession, user: uuid.UUID, stream: uuid.UUID) -> 
         )
 
 
-async def _compile(request: Request, text: str, stream: uuid.UUID) -> CompiledTrigger:
+def _check_editable(status: str) -> None:
+    if status == TRIGGER_EXPIRED:
+        raise _invalid_transition("The stream this trigger was for has ended.")
+    if status == TRIGGER_FIRED:
+        raise _invalid_transition("This trigger has already fired. Create a new one.")
+
+
+async def _count_compile(request: Request, user: uuid.UUID, stream: uuid.UUID) -> None:
+    key = f"stakeout:compiles:{user}:{stream}"
+    async with request.app.state.redis.pipeline() as pipe:
+        pipe.set(key, 0, ex=3600, nx=True)
+        pipe.incr(key)
+        _, compiles = await pipe.execute()
+    if compiles > MAX_COMPILES_PER_HOUR:
+        raise ApiError(
+            429,
+            "COMPILE_LIMIT",
+            "That's too many new or edited triggers on this stream. Try again within an hour.",
+            {"limit": MAX_COMPILES_PER_HOUR},
+        )
+
+
+async def _compile(
+    request: Request, text: str, user: uuid.UUID, stream: uuid.UUID
+) -> CompiledTrigger:
+    await _count_compile(request, user, stream)
     compile_: Compile = request.app.state.compile
     try:
         compiled = await compile_(text, stream_id=stream)
@@ -151,7 +179,7 @@ async def create_trigger(
     async with AsyncSession(engine) as db, db.begin():
         await _lock_follow(db, user, stream_uuid)
         await _check_limit(db, user, stream_uuid)
-    compiled = await _compile(request, body.text, stream_uuid)
+    compiled = await _compile(request, body.text, user, stream_uuid)
     async with AsyncSession(engine, expire_on_commit=False) as db, db.begin():
         await _lock_follow(db, user, stream_uuid)
         trigger = Trigger(
@@ -196,17 +224,17 @@ async def update_trigger(
     if body.text is not None and body.text != current.text:
         if body.status is not None:
             raise _invalid_transition("New text returns the trigger to draft. Save it after.")
-        if current.status == TRIGGER_EXPIRED:
-            raise _invalid_transition("The stream this trigger was for has ended.")
-        compiled = await _compile(request, body.text, current.stream_id)
+        _check_editable(current.status)
+        async with AsyncSession(engine) as db, db.begin():
+            await _lock_follow(db, user, current.stream_id)
+        compiled = await _compile(request, body.text, user, current.stream_id)
 
     async with AsyncSession(engine, expire_on_commit=False) as db, db.begin():
         await _lock_follow(db, user, current.stream_id)
         trigger = await _find(db, user, trigger_id, lock=True)
         if compiled is not None:
             assert body.text is not None
-            if trigger.status == TRIGGER_EXPIRED:
-                raise _invalid_transition("The stream this trigger was for has ended.")
+            _check_editable(trigger.status)
             trigger.text = body.text
             trigger.compiled = compiled.model_dump()
             trigger.compiler_version = COMPILER_VERSION

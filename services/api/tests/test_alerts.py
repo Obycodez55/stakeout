@@ -154,6 +154,23 @@ async def test_only_the_alerts_owner_can_vote(client: AsyncClient, database: Asy
     assert await votes(database) == []
 
 
+async def test_a_vote_records_the_channel_it_came_from(
+    client: AsyncClient, database: AsyncEngine, user: uuid.UUID
+) -> None:
+    stream = await new_stream(database, "yt:one")
+    alert = await new_alert(database, user, stream, "one")
+    path = f"/v1/alerts/{alert}/feedback"
+
+    await client.post(path, json={"rating": 1, "channel": "web"})
+    assert await votes(database) == [(user, alert, 1, "web")]
+
+    await client.post(path, json={"rating": 1})
+    assert await votes(database) == [(user, alert, 1, "telegram")]
+
+    refused = await client.post(path, json={"rating": 1, "channel": "carrier-pigeon"})
+    assert refused.status_code == 422
+
+
 @pytest.mark.parametrize("rating", [0, 2, "up"])
 async def test_a_rating_is_one_or_minus_one(client: AsyncClient, rating: object) -> None:
     response = await client.post(f"/v1/alerts/{uuid.uuid4()}/feedback", json={"rating": rating})
