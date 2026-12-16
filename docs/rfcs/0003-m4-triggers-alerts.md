@@ -272,6 +272,8 @@ Per user per stream, in `stream_time`, inside one transaction that locks the fol
 | No double-up | a hype and an automatic alert within **2 minutes** of each other: only the first is sent |
 | Hard cap | at most **4** automatic and hype alerts per stream-hour |
 
+An automatic alert is also skipped when that user got a trigger alert within 2 minutes of the moment, since a one-time trigger is no longer active once it fires.
+
 Trigger alerts never count against these: the user asked for them. All values in settings (`TRIGGERS__HYPE_…`, `TRIGGERS__AUTO_…`).
 
 *Alternatives:* polling `moments` and `hype_points` instead of contracts (a loop per stream and seconds of extra latency, against "stages talk through the bus"); gating automatic alerts on moment confidence (flat today); a global per-user cap across streams (no evidence yet that one stream's cap isn't enough).

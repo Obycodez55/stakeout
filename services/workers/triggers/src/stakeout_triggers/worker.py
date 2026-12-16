@@ -11,6 +11,7 @@ from stakeout_shared.models import Models
 from stakeout_shared.redis import create_redis
 from stakeout_shared.settings import Settings
 from stakeout_triggers.alerts import expire_ended
+from stakeout_triggers.auto import AutoAlerts, consume_auto_alerts
 from stakeout_triggers.cascade import (
     CONFIRMER_PROMPT,
     CONFIRMER_ROLE,
@@ -55,6 +56,13 @@ async def run_worker(settings: Settings) -> None:
                 consume_hype_alerts(
                     redis,
                     HypeAlerts(engine, settings.triggers, redis, settings.bus),
+                    settings,
+                    stop,
+                    socket.gethostname(),
+                ),
+                consume_auto_alerts(
+                    redis,
+                    AutoAlerts(engine, settings.triggers, redis, settings.bus),
                     settings,
                     stop,
                     socket.gethostname(),

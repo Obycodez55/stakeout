@@ -142,7 +142,9 @@ async def workers(settings: Settings, database: AsyncEngine) -> AsyncIterator[No
                 consume_notes(redis, MinuteNotes(database, models), settings, stop, "t")
             ),
             asyncio.create_task(
-                consume_moments(redis, Fuser(database, models), settings, stop, "t")
+                consume_moments(
+                    redis, Fuser(database, models, redis, settings.bus), settings, stop, "t"
+                )
             ),
             asyncio.create_task(run_chat_worker(settings)),
             asyncio.create_task(
