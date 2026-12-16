@@ -26,6 +26,7 @@ PERCEPTION_CHAT = "stakeout.perception.chat"
 CHAT_REPLAY = "stakeout.chat.replay"
 ALERTS = "stakeout.alerts"
 UNDERSTANDING_HYPE = "stakeout.understanding.hype"
+UNDERSTANDING_MOMENT = "stakeout.understanding.moment"
 
 BATCH_SIZE = 10
 MAX_BLOCK_MS = 1000

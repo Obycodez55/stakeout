@@ -14,10 +14,12 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from stakeout_contracts import CaptureEnded, TranscriptChunk
+from stakeout_contracts import Moment as MomentMessage
+from stakeout_shared.bus import UNDERSTANDING_MOMENT, publish
 from stakeout_shared.db import SUMMARY_MINUTE, FuserRun, Moment, Stream, Summary
 from stakeout_shared.db import TranscriptChunk as TranscriptRow
 from stakeout_shared.models import Models
-from stakeout_shared.settings import Settings
+from stakeout_shared.settings import BusSettings, Settings
 from stakeout_understanding.common import (
     STAGE,
     StreamNotRegisteredError,
@@ -267,9 +269,11 @@ def apply_extension(state: MomentState, extension: Extension) -> MomentState:
 
 
 class Fuser:
-    def __init__(self, engine: AsyncEngine, models: Models) -> None:
+    def __init__(self, engine: AsyncEngine, models: Models, redis: Redis, bus: BusSettings) -> None:
         self.engine = engine
         self.models = models
+        self.redis = redis
+        self.bus = bus
 
     async def on_chunk(self, chunk: TranscriptChunk) -> None:
         closes_window = chunk.seq % WINDOW_SEQS == WINDOW_SEQS - 1
@@ -294,10 +298,12 @@ class Fuser:
                 stream = await db.scalar(select(Stream).where(Stream.stream_id == stream_id))
                 if stream is None:
                     raise StreamNotRegisteredError(f"stream {stream_id!r} has no streams row")
+                lookback_first = max(0, first_seq - LOOKBACK_SEQS)
                 if await self._has_run(db, stream.id, capture_id, last_seq):
                     log.info("fuser.already_run")
+                    # The run may have committed and then died before publishing.
+                    await self._publish(stream, capture_id, lookback_first)
                     return
-                lookback_first = max(0, first_seq - LOOKBACK_SEQS)
                 rows = list(
                     await db.scalars(
                         select(TranscriptRow)
@@ -374,11 +380,57 @@ class Fuser:
                 extensions,
                 extendable,
             )
+            if written:
+                await self._publish(stream, capture_id, lookback_first, written)
             log.info(
-                "fuser.written" if written else "fuser.lost_race",
+                "fuser.lost_race" if written is None else "fuser.written",
                 actions=len(result.value.actions),
                 created=len(creates),
                 extended=len(extensions),
+            )
+
+    async def _publish(
+        self,
+        stream: Stream,
+        capture_id: str,
+        first_seq: int,
+        moment_ids: Sequence[uuid.UUID] | None = None,
+    ) -> None:
+        # A moment doesn't store its end seq, but its end time is a chunk's.
+        query = (
+            select(Moment, TranscriptRow.seq)
+            .join(
+                TranscriptRow,
+                (TranscriptRow.stream_id == Moment.stream_id)
+                & (TranscriptRow.stream_time_end == Moment.stream_time_end),
+            )
+            .where(
+                Moment.stream_id == stream.id,
+                TranscriptRow.capture_id == capture_id,
+                TranscriptRow.seq >= first_seq,
+            )
+            .order_by(Moment.stream_time_start, Moment.id)
+        )
+        if moment_ids is not None:
+            query = query.where(Moment.id.in_(moment_ids))
+        async with AsyncSession(self.engine) as db:
+            found = list(await db.execute(query))
+        for moment, end_seq in found:
+            await publish(
+                self.redis,
+                UNDERSTANDING_MOMENT,
+                "Moment",
+                f"{moment.id}:{end_seq}",
+                MomentMessage(
+                    moment_id=str(moment.id),
+                    stream_id=stream.stream_id,
+                    stream_time_start=moment.stream_time_start,
+                    stream_time_end=moment.stream_time_end,
+                    kind=moment.kind,
+                    title=moment.title,
+                    created_at=moment.created_at,
+                ),
+                self.bus,
             )
 
     async def _has_run(
@@ -402,7 +454,7 @@ class Fuser:
         creates: Sequence[NewMoment],
         extensions: Sequence[Extension],
         extendable: Mapping[str, MomentState],
-    ) -> bool:
+    ) -> list[uuid.UUID] | None:
         async with self.engine.begin() as conn:
             run_id = await conn.scalar(
                 insert(FuserRun)
@@ -422,10 +474,12 @@ class Fuser:
                 .returning(FuserRun.id)
             )
             if run_id is None:
-                return False
+                return None
+            written = []
             for moment in creates:
-                await conn.execute(
-                    insert(Moment).values(
+                moment_id = await conn.scalar(
+                    insert(Moment)
+                    .values(
                         stream_id=stream_pk,
                         stream_time_start=moment.start,
                         stream_time_end=moment.end,
@@ -436,7 +490,10 @@ class Fuser:
                         confidence=moment.confidence,
                         fuser_run_id=run_id,
                     )
+                    .returning(Moment.id)
                 )
+                assert moment_id is not None
+                written.append(moment_id)
             states = {state.id: state for state in extendable.values()}
             for extension in extensions:
                 states[extension.moment_id] = apply_extension(
@@ -455,7 +512,8 @@ class Fuser:
                         confidence=state.confidence,
                     )
                 )
-        return True
+                written.append(moment_id)
+        return written
 
 
 async def consume_moments(

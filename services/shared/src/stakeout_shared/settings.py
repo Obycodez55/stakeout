@@ -150,6 +150,9 @@ class TriggersSettings(BaseModel):
     hype_quiet_score: int = Field(default=50, ge=0, le=100)
     hype_quiet_s: int = Field(default=180, gt=0)
     hype_cooldown_s: float = Field(default=900, ge=0)
+    auto_score: int = Field(default=75, ge=0, le=100)
+    auto_window_s: float = Field(default=600, gt=0)
+    auto_cooldown_s: float = Field(default=600, ge=0)
     unprompted_gap_s: float = Field(default=120, ge=0)
     unprompted_per_hour: int = Field(default=4, ge=0)
 
