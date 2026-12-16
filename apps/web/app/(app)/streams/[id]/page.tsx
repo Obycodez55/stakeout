@@ -2,7 +2,9 @@ import { notFound, redirect } from "next/navigation";
 
 import { auth } from "@/auth";
 import { LiveTimeline } from "@/components/live-timeline";
+import { PushOffer } from "@/components/push-settings";
 import { StreamHeader } from "@/components/stream-header";
+import { StreamSettings } from "@/components/stream-settings";
 import { serverApi } from "@/lib/server-api";
 
 export default async function StreamPage({ params }: PageProps<"/streams/[id]">) {
@@ -28,6 +30,8 @@ export default async function StreamPage({ params }: PageProps<"/streams/[id]">)
         stream={stream}
         followed={follows.items.some((follow) => follow.stream.id === stream.id)}
       />
+      <StreamSettings streamId={stream.id} />
+      <PushOffer streamId={stream.id} />
       <LiveTimeline
         streamId={stream.id}
         broadcastStartedAt={stream.broadcast_started_at}

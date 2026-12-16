@@ -1,6 +1,7 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useRouter } from "next/navigation";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { MomentCard } from "@/components/moment-card";
@@ -27,6 +28,7 @@ interface Props {
 
 export function LiveTimeline({ streamId, broadcastStartedAt, initial }: Props) {
   const client = useQueryClient();
+  const router = useRouter();
   const queryKey = ["timeline", streamId];
   const read = () => client.getQueryData<Timeline>(queryKey);
 
@@ -49,6 +51,8 @@ export function LiveTimeline({ streamId, broadcastStartedAt, initial }: Props) {
     onMoment: (moment) =>
       client.setQueryData<Timeline>(queryKey, (old) => old && applyMoment(old, moment)),
     onReload: () => void refetch(),
+    // The header is rendered on the server.
+    onStatus: () => router.refresh(),
   });
 
   const older = useMutation({

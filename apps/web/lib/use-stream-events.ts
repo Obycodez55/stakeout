@@ -16,11 +16,13 @@ interface Handlers {
   onMoment: (moment: MomentEvent) => void;
   /** Events may have been missed: read the stream's data again over REST. */
   onReload: () => void;
+  onStatus: () => void;
 }
 
-export function useStreamEvents(streamId: string, { onMoment, onReload }: Handlers) {
+export function useStreamEvents(streamId: string, { onMoment, onReload, onStatus }: Handlers) {
   const moment = useEffectEvent(onMoment);
   const reload = useEffectEvent(onReload);
+  const status = useEffectEvent(onStatus);
 
   useEffect(() => {
     let source: EventSource;
@@ -48,9 +50,9 @@ export function useStreamEvents(streamId: string, { onMoment, onReload }: Handle
         });
       on("moment", (data) => moment(JSON.parse(data)));
       on("reset", () => reload());
-      // Nothing shows these yet, but resuming from them keeps a quiet timeline resumable.
+      on("status", () => status());
+      // Nothing shows this yet, but resuming from it keeps a quiet timeline resumable.
       on("hype");
-      on("status");
       // Its own retry is a fixed wait; a new source lets the wait grow.
       source.onerror = () => {
         source.close();

@@ -10,7 +10,13 @@ const server = vi.hoisted(() => ({
   stream: {} as Record<string, unknown>,
   follows: [] as unknown[],
 }));
-const api = vi.hoisted(() => ({ POST: vi.fn(), DELETE: vi.fn() }));
+const api = vi.hoisted(() => ({ GET: vi.fn(), POST: vi.fn(), DELETE: vi.fn() }));
+const live = vi.hoisted(() => ({ onStatus: () => {} }));
+const refresh = vi.hoisted(() => vi.fn());
+
+vi.mock("@/lib/use-stream-events", () => ({
+  useStreamEvents: (_: string, handlers: typeof live) => Object.assign(live, handlers),
+}));
 
 vi.mock("@/auth", () => ({
   auth: async () => server.userId && { user: { id: server.userId } },
@@ -20,15 +26,17 @@ vi.mock("@/lib/server-api", () => ({
     GET: async (path: string) =>
       path === "/v1/follows"
         ? { data: { items: server.follows }, response: { status: 200 } }
-        : {
-            data: server.status === 200 ? server.stream : undefined,
-            response: { status: server.status },
-          },
+        : path.endsWith("/timeline")
+          ? { data: { items: [], next_cursor: null }, response: { status: 200 } }
+          : {
+              data: server.status === 200 ? server.stream : undefined,
+              response: { status: server.status },
+            },
   }),
 }));
 vi.mock("@/lib/browser-api", () => ({ api }));
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({ refresh: () => {} }),
+  useRouter: () => ({ refresh }),
   notFound: () => {
     throw new Error("NOT_FOUND");
   },
@@ -59,6 +67,10 @@ beforeEach(() => {
     status: "live",
   };
   server.follows = [];
+  api.GET.mockImplementation(async (path: string) => ({
+    data: path === "/v1/follows" ? { items: server.follows } : { telegram_connected: false },
+    response: { ok: true, status: 200 },
+  }));
 });
 afterEach(cleanup);
 
@@ -98,6 +110,23 @@ test("a refused follow says why", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Follow" }));
 
   expect((await screen.findByRole("alert")).textContent).toBe("This stream isn't live right now.");
+});
+
+test("shows the timeline, and alert settings for a followed stream", async () => {
+  server.follows = [{ id: "f1", stream: { id: "s1" } }];
+
+  await open();
+
+  expect(screen.getByRole("region", { name: "Timeline" })).toBeTruthy();
+  expect(await screen.findByRole("button", { name: "Alert settings" })).toBeTruthy();
+});
+
+test("reads the header again when the stream's status changes", async () => {
+  await open();
+
+  live.onStatus();
+
+  expect(refresh).toHaveBeenCalled();
 });
 
 test("a stream that doesn't exist is not found", async () => {

@@ -36,7 +36,7 @@ const tick = (ms = 0) => act(() => vi.advanceTimersByTimeAsync(ms));
 const event = (name: string, data: unknown, id: string) =>
   `event: ${name}\nid: ${id}\ndata: ${JSON.stringify(data)}\n\n`;
 
-const handlers = { onMoment: vi.fn(), onReload: vi.fn() };
+const handlers = { onMoment: vi.fn(), onReload: vi.fn(), onStatus: vi.fn() };
 const listen = () => renderHook(() => useStreamEvents("stream-1", handlers));
 
 beforeEach(() => {
@@ -46,6 +46,7 @@ beforeEach(() => {
   server.respond = open;
   handlers.onMoment.mockClear();
   handlers.onReload.mockClear();
+  handlers.onStatus.mockClear();
 });
 afterEach(() => {
   cleanup();
@@ -135,4 +136,14 @@ test("closes the connection when the page goes away", async () => {
 test("the wait doubles up to 30 seconds, spread out by jitter", () => {
   expect([0, 1, 2, 5, 20].map((n) => retryDelay(n, 1))).toEqual([1000, 2000, 4000, 30_000, 30_000]);
   expect(retryDelay(3, 0)).toBe(4000);
+});
+
+test("says when the stream's status changes", async () => {
+  listen();
+  await tick();
+
+  send(event("status", { status: "ended" }, "101-0"));
+  await tick();
+
+  expect(handlers.onStatus).toHaveBeenCalledTimes(1);
 });
