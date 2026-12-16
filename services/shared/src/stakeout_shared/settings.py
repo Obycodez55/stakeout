@@ -138,6 +138,16 @@ class AuthSettings(BaseModel):
         return value
 
 
+class TelegramSettings(BaseModel):
+    bot_token: SecretStr | None = None
+    api_url: str = "http://localhost:8000"
+
+    @field_validator("bot_token")
+    @classmethod
+    def _blank_is_unset(cls, value: SecretStr | None) -> SecretStr | None:
+        return value if value and value.get_secret_value() else None
+
+
 class _FlatNamesSource(PydanticBaseSettingsSource):
     def get_field_value(self, field: Any, field_name: str) -> tuple[Any, str, bool]:
         raise NotImplementedError
@@ -188,6 +198,7 @@ class Settings(_EnvSettings):
     chat: ChatSettings = Field(default_factory=ChatSettings)
     hype: HypeSettings = Field(default_factory=HypeSettings)
     auth: AuthSettings = Field(default_factory=AuthSettings)
+    telegram: TelegramSettings = Field(default_factory=TelegramSettings)
 
 
 class ModelsOnlySettings(_EnvSettings):

@@ -3,7 +3,13 @@ from pathlib import Path
 import pytest
 
 from stakeout_shared.logging import configure_logging
-from stakeout_shared.settings import Settings, SettingsError, get_models_settings, get_settings
+from stakeout_shared.settings import (
+    Settings,
+    SettingsError,
+    TelegramSettings,
+    get_models_settings,
+    get_settings,
+)
 
 FLAT_ENV = {
     "DATABASE_URL": "postgresql://u:db-pass-123@localhost:5432/stakeout",
@@ -136,3 +142,12 @@ def test_models_settings_load_without_the_infrastructure_settings(
     loaded = get_models_settings()
     assert loaded.profile == "cloud"
     assert loaded.anthropic_api_key is not None
+
+
+def test_telegram_settings() -> None:
+    empty = TelegramSettings.model_validate({"bot_token": ""})
+    assert empty.bot_token is None
+    assert empty.api_url == "http://localhost:8000"
+    token = TelegramSettings.model_validate({"bot_token": "42:abc"}).bot_token
+    assert token is not None
+    assert "42:abc" not in repr(token)

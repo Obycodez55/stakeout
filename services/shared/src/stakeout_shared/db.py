@@ -18,9 +18,10 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    select,
     text,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID, insert
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -301,3 +302,26 @@ def async_database_url(url: str) -> str:
 
 def create_engine(settings: DatabaseSettings) -> AsyncEngine:
     return create_async_engine(async_database_url(settings.url.get_secret_value()))
+
+
+async def upsert_telegram_user(
+    engine: AsyncEngine, telegram_user_id: int, chat_id: int
+) -> uuid.UUID:
+    statement = (
+        insert(User)
+        .values(telegram_user_id=telegram_user_id, telegram_chat_id=chat_id)
+        .on_conflict_do_update(
+            index_elements=[User.telegram_user_id],
+            set_={"telegram_chat_id": chat_id, "updated_at": func.now()},
+        )
+        .returning(User.id)
+    )
+    async with engine.begin() as connection:
+        return (await connection.execute(statement)).scalar_one()
+
+
+async def find_telegram_user(engine: AsyncEngine, telegram_user_id: int) -> uuid.UUID | None:
+    async with engine.connect() as connection:
+        return await connection.scalar(
+            select(User.id).where(User.telegram_user_id == telegram_user_id)
+        )

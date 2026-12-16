@@ -9,3 +9,5 @@ procs:
     shell: uv run stakeout-perception chat
   understanding:
     shell: uv run stakeout-understanding
+  bot:
+    shell: uv run stakeout-delivery bot

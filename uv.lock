@@ -14,6 +14,7 @@ members = [
     "stakeout-api",
     "stakeout-capture",
     "stakeout-contracts",
+    "stakeout-delivery",
     "stakeout-evals",
     "stakeout-perception",
     "stakeout-shared",
@@ -64,6 +65,23 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/41/c3/534eac40372d8ee36ef40df62ec129bee4fdb5ad9706e58a29be53b2c970/aiofiles-25.1.0.tar.gz", hash = "sha256:a8d728f0a29de45dc521f18f07297428d56992a742f0cd2701ba86e44d23d5b2", size = 46354, upload-time = "2025-10-09T20:51:04.358Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/bc/8a/340a1555ae33d7354dbca4faa54948d76d89a27ceef032c8c3bc661d003e/aiofiles-25.1.0-py3-none-any.whl", hash = "sha256:abe311e527c862958650f9438e859c1fa7568a141b22abcd015e120e86a85695", size = 14668, upload-time = "2025-10-09T20:51:03.174Z" },
+]
+
+[[package]]
+name = "aiogram"
+version = "3.34.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "aiofiles" },
+    { name = "aiohttp" },
+    { name = "certifi" },
+    { name = "magic-filter" },
+    { name = "pydantic" },
+    { name = "typing-extensions" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/d8/92/e2afbfee7c58f72bd4578e00926ab27b9f906d35e7a8eb780d14dd6abbd4/aiogram-3.34.0.tar.gz", hash = "sha256:7b2dd2f7396675339c8cd1338341a6f07633542ffcd67185e6eeb20519df5707", size = 2573111, upload-time = "2026-11-22T21:55:26.255Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/6d/7f/856cd4abbc9bdebeb82c886a0e99f9103d14b1462b9146d2bf5c3cac5e7a/aiogram-3.34.0-py3-none-any.whl", hash = "sha256:830e3067fe5040740e685986f5b7b3fdeec11435f650a503ffce8dbe2d4fd407", size = 1128441, upload-time = "2026-11-22T21:55:24.326Z" },
 ]
 
 [[package]]
@@ -1746,6 +1764,15 @@ wheels = [
 ]
 
 [[package]]
+name = "magic-filter"
+version = "1.0.12"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/e6/08/da7c2cc7398cc0376e8da599d6330a437c01d3eace2f2365f300e0f3f758/magic_filter-1.0.12.tar.gz", hash = "sha256:4751d0b579a5045d1dc250625c4c508c18c3def5ea6afaf3957cb4530d03f7f9", size = 11071, upload-time = "2023-10-01T12:33:19.006Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/cc/75/f620449f0056eff0ec7c1b1e088f71068eb4e47a46eb54f6c065c6ad7675/magic_filter-1.0.12-py3-none-any.whl", hash = "sha256:e5929e544f310c2b1f154318db8c5cdf544dd658efa998172acd2e4ba0f6c6a6", size = 11335, upload-time = "2023-10-01T12:33:17.711Z" },
+]
+
+[[package]]
 name = "mako"
 version = "1.4.3"
 source = { registry = "https://pypi.org/simple" }
@@ -3148,6 +3175,7 @@ dev = [
     { name = "stakeout-api" },
     { name = "stakeout-capture" },
     { name = "stakeout-contracts" },
+    { name = "stakeout-delivery" },
     { name = "stakeout-evals" },
     { name = "stakeout-perception" },
     { name = "stakeout-shared", extra = ["anthropic", "groq", "mlx", "ollama"] },
@@ -3170,6 +3198,7 @@ dev = [
     { name = "stakeout-api", editable = "services/api" },
     { name = "stakeout-capture", editable = "services/workers/capture" },
     { name = "stakeout-contracts", editable = "packages/contracts/python" },
+    { name = "stakeout-delivery", editable = "services/workers/delivery" },
     { name = "stakeout-evals", editable = "services/evals" },
     { name = "stakeout-perception", editable = "services/workers/perception" },
     { name = "stakeout-shared", extras = ["anthropic", "ollama", "groq", "mlx"], editable = "services/shared" },
@@ -3221,6 +3250,25 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [{ name = "pydantic", specifier = ">=2.9" }]
+
+[[package]]
+name = "stakeout-delivery"
+version = "0.0.0"
+source = { editable = "services/workers/delivery" }
+dependencies = [
+    { name = "aiogram" },
+    { name = "httpx" },
+    { name = "stakeout-shared" },
+    { name = "structlog" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "aiogram", specifier = ">=3.15" },
+    { name = "httpx", specifier = ">=0.27" },
+    { name = "stakeout-shared", editable = "services/shared" },
+    { name = "structlog", specifier = ">=24.4" },
+]
 
 [[package]]
 name = "stakeout-evals"

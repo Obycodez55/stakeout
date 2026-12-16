@@ -15,6 +15,7 @@ members = [
     "services/workers/capture",
     "services/workers/perception",
     "services/workers/understanding",
+    "services/workers/delivery",
     "services/evals",
 ]
 
@@ -36,6 +37,7 @@ dev = [
     "stakeout-perception",
     "stakeout-understanding",
     "stakeout-evals",
+    "stakeout-delivery",
 ]
 
 [tool.uv.sources]
@@ -47,6 +49,7 @@ stakeout-capture = { workspace = true }
 stakeout-perception = { workspace = true }
 stakeout-understanding = { workspace = true }
 stakeout-evals = { workspace = true }
+stakeout-delivery = { workspace = true }
 
 [tool.ruff]
 line-length = 100
@@ -69,6 +72,7 @@ mypy_path = [
     "services/workers/perception/src",
     "services/workers/understanding/src",
     "services/evals/src",
+    "services/workers/delivery/src",
 ]
 plugins = ["pydantic.mypy"]
 
@@ -91,6 +95,7 @@ root_packages = [
     "stakeout_perception",
     "stakeout_understanding",
     "stakeout_evals",
+    "stakeout_delivery",
 ]
 
 [[tool.importlinter.contracts]]
@@ -103,6 +108,7 @@ modules = [
     "stakeout_perception",
     "stakeout_understanding",
     "stakeout_evals",
+    "stakeout_delivery",
 ]
 
 [[tool.importlinter.contracts]]
@@ -116,6 +122,7 @@ forbidden_modules = [
     "stakeout_perception",
     "stakeout_understanding",
     "stakeout_evals",
+    "stakeout_delivery",
 ]
 
 [[tool.importlinter.contracts]]
@@ -129,6 +136,7 @@ source_modules = [
     "stakeout_perception",
     "stakeout_understanding",
     "stakeout_evals",
+    "stakeout_delivery",
 ]
 forbidden_modules = ["stakeout_testing"]
 
