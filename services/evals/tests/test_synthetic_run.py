@@ -38,6 +38,7 @@ from stakeout_shared.redis import create_redis
 from stakeout_shared.replays import read_manifest
 from stakeout_shared.settings import HypeSettings, Settings
 from stakeout_shared.storage import create_s3_client
+from stakeout_triggers.auto import AutoAlerts, consume_auto_alerts
 from stakeout_triggers.cascade import (
     CONFIRMER_PROMPT,
     CONFIRMER_ROLE,
@@ -243,6 +244,15 @@ async def workers(settings: Settings, database: AsyncEngine, models: Models) -> 
                 consume_hype_alerts(
                     redis,
                     HypeAlerts(database, settings.triggers, redis, settings.bus),
+                    settings,
+                    stop,
+                    "t",
+                )
+            ),
+            asyncio.create_task(
+                consume_auto_alerts(
+                    redis,
+                    AutoAlerts(database, settings.triggers, redis, settings.bus),
                     settings,
                     stop,
                     "t",

@@ -151,3 +151,14 @@ async def test_groups_without_a_consumer_refuse_clearly(settings: Settings) -> N
         await check_groups(redis, required_groups(chat=False))
     finally:
         await redis.aclose()
+
+
+def test_the_eval_waits_for_every_handler_that_can_raise_an_alert() -> None:
+    groups = required_groups(chat=False, triggers=True)
+
+    assert {
+        ("stakeout.perception.transcript", "triggers-cascade"),
+        ("stakeout.understanding.hype", "triggers-hype"),
+        ("stakeout.understanding.hype", "triggers-auto"),
+        ("stakeout.understanding.moment", "triggers-auto"),
+    } <= set(groups)
