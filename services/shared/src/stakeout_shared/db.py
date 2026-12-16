@@ -45,6 +45,7 @@ ALERT_AUTOMATIC = "automatic"
 ALERT_HYPE = "hype"
 
 CHANNEL_TELEGRAM = "telegram"
+CHANNEL_PUSH = "push"
 
 DELIVERY_SENDING = "sending"
 DELIVERY_SENT = "sent"
@@ -210,6 +211,20 @@ class AlertDelivery(Base):
     status: Mapped[str] = mapped_column(Text)
     error: Mapped[str | None] = mapped_column(Text)
     sent_at: Mapped[datetime | None] = _timestamp()
+    created_at: Mapped[datetime] = _timestamp(server_default=func.now())
+
+
+class PushSubscription(Base):
+    __tablename__ = "push_subscriptions"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True, default=uuid7)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    endpoint: Mapped[str] = mapped_column(Text, unique=True)
+    p256dh: Mapped[str] = mapped_column(Text)
+    auth: Mapped[str] = mapped_column(Text)
+    user_agent: Mapped[str | None] = mapped_column(Text)
+    failure_count: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    last_sent_at: Mapped[datetime | None] = _timestamp()
     created_at: Mapped[datetime] = _timestamp(server_default=func.now())
 
 
@@ -396,7 +411,10 @@ def async_database_url(url: str) -> str:
 
 
 def create_engine(settings: DatabaseSettings) -> AsyncEngine:
-    return create_async_engine(async_database_url(settings.url.get_secret_value()))
+    # Statement parameters can hold push endpoints and keys, so errors must not print them.
+    return create_async_engine(
+        async_database_url(settings.url.get_secret_value()), hide_parameters=True
+    )
 
 
 async def upsert_telegram_user(

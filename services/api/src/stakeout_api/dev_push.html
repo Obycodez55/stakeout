@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Web push test</title>
+<style>
+  body { font: 16px system-ui; max-width: 40rem; margin: 2rem auto; padding: 0 1rem; }
+  textarea { width: 100%; }
+  button { margin-right: .5rem; }
+</style>
+<h1>Web push test</h1>
+<p><label for="token">API token (<code>just token &lt;user-id&gt;</code>)</label></p>
+<textarea id="token" rows="4"></textarea>
+<p><button id="subscribe">Subscribe</button><button id="unsubscribe">Unsubscribe</button></p>
+<pre id="status"></pre>
+<script>
+  const say = (text) => (document.getElementById("status").textContent = text);
+
+  async function api(method, body) {
+    const token = document.getElementById("token").value.trim();
+    const response = await fetch("/v1/push/subscriptions", {
+      method,
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!response.ok) throw new Error(`${response.status} ${await response.text()}`);
+  }
+
+  async function registration() {
+    await navigator.serviceWorker.register("/dev/push-sw.js");
+    return navigator.serviceWorker.ready;
+  }
+
+  function bytes(base64url) {
+    const base64 = base64url.replace(/-/g, "+").replace(/_/g, "/");
+    return Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+  }
+
+  async function subscribe() {
+    if ((await Notification.requestPermission()) !== "granted") {
+      throw new Error("Notifications are blocked for this page.");
+    }
+    const response = await fetch("/v1/push/key");
+    if (!response.ok) throw new Error(await response.text());
+    const manager = (await registration()).pushManager;
+    // A subscription made with an older VAPID key can't be reused.
+    await (await manager.getSubscription())?.unsubscribe();
+    const subscription = await manager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: bytes((await response.json()).key),
+    });
+    await api("POST", subscription.toJSON());
+    say("Subscribed. Alerts for this user now arrive here.");
+  }
+
+  async function unsubscribe() {
+    const subscription = await (await registration()).pushManager.getSubscription();
+    if (!subscription) return say("This browser isn't subscribed.");
+    await api("DELETE", { endpoint: subscription.endpoint });
+    await subscription.unsubscribe();
+    say("Unsubscribed.");
+  }
+
+  for (const [id, action] of Object.entries({ subscribe, unsubscribe })) {
+    document.getElementById(id).onclick = () => {
+      say("Working…");
+      action().catch((error) => say(String(error)));
+    };
+  }
+</script>

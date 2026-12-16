@@ -79,6 +79,9 @@ bot:
 delivery-worker:
     uv run stakeout-delivery worker
 
+vapid-keys:
+    @uv run stakeout-delivery vapid-keys
+
 capture-switch platform state:
     uv run python -m stakeout_shared.capture_switch {{platform}} {{state}}
 
