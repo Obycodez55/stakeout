@@ -1,9 +1,9 @@
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from statistics import median
 
-from stakeout_evals.labels import HypePeakLabel, Labels, MomentLabel
+from stakeout_evals.labels import HypePeakLabel, Labels, MomentLabel, Occurrence, TriggerLabel
 
 PEAK_MIN_SCORE = 70
 PEAK_MIN_GAP_S = 60.0
@@ -93,6 +93,35 @@ class HypeScore:
     missed: list[float] = field(default_factory=list)
     unmatched_peaks: list[float] = field(default_factory=list)
     peaks_in_quiet: list[Peak] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class AlertHit:
+    at: float
+    alert_at: float
+    error_s: float
+
+
+@dataclass(frozen=True)
+class TriggerResult:
+    id: str
+    occurrences: int
+    alerts: int
+    matched: int
+    hits: list[AlertHit]
+    missed: list[float]
+    false_at: list[float]
+    precision: float | None
+    recall: float | None
+
+
+@dataclass(frozen=True)
+class TriggerScore:
+    triggers: list[TriggerResult]
+    precision: float | None
+    recall: float | None
+    timing_error: TimingError
+    false_alerts_per_hour: float
 
 
 def percentile(values: Sequence[float], q: float) -> float | None:
@@ -203,4 +232,53 @@ def score_hype(labels: Labels, points: Sequence[HypePoint]) -> HypeScore:
         if labels.hype_peaks
         else [],
         peaks_in_quiet=[p for p in peaks if any(q.start <= p.at <= q.end for q in labels.quiet)],
+    )
+
+
+def _match_alerts(
+    occurrences: Sequence[Occurrence], alerts: Sequence[float]
+) -> tuple[list[AlertHit], list[float], list[float]]:
+    # Closing windows first, each taking the earliest alert left, matches as many as possible.
+    left = sorted(alerts)
+    hits: list[AlertHit] = []
+    missed: list[float] = []
+    for occurrence in sorted(occurrences, key=lambda o: o.at + o.tolerance_s):
+        found = next((t for t in left if abs(t - occurrence.at) <= occurrence.tolerance_s), None)
+        if found is None:
+            missed.append(occurrence.at)
+            continue
+        left.remove(found)
+        hits.append(AlertHit(occurrence.at, found, found - occurrence.at))
+    return sorted(hits, key=lambda h: h.at), sorted(missed), left
+
+
+def score_triggers(
+    labels: Sequence[TriggerLabel], alerts: Mapping[str, Sequence[float]], *, duration_s: float
+) -> TriggerScore:
+    results = []
+    for label in labels:
+        raised = alerts.get(label.id, [])
+        hits, missed, false_at = _match_alerts(label.occurrences, raised)
+        results.append(
+            TriggerResult(
+                id=label.id,
+                occurrences=len(label.occurrences),
+                alerts=len(raised),
+                matched=len(hits),
+                hits=hits,
+                missed=missed,
+                false_at=false_at,
+                precision=len(hits) / len(raised) if raised else None,
+                recall=len(hits) / len(label.occurrences) if label.occurrences else None,
+            )
+        )
+    matched = sum(r.matched for r in results)
+    raised_total = sum(r.alerts for r in results)
+    expected = sum(r.occurrences for r in results)
+    return TriggerScore(
+        triggers=results,
+        precision=matched / raised_total if raised_total else None,
+        recall=matched / expected if expected else None,
+        timing_error=timing_error([h.error_s for r in results for h in r.hits]),
+        false_alerts_per_hour=(raised_total - matched) / (duration_s / 3600) if duration_s else 0.0,
     )

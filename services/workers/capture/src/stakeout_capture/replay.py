@@ -10,7 +10,7 @@ import structlog
 from redis.asyncio import Redis
 from sqlalchemy import func, update
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from stakeout_capture.chat import ReplayWindow, ReplayWindows, read_chat
 from stakeout_capture.ended import publish_capture_ended
@@ -70,29 +70,36 @@ def pace_delay(pace: Pace, stream_time: float, elapsed: float) -> float:
     return max(0.0, stream_time - elapsed)
 
 
+async def _register_stream(
+    conn: AsyncConnection, manifest: ReplayManifest, stream_id: str
+) -> uuid.UUID:
+    provenance = manifest.provenance
+    result = await conn.execute(
+        insert(Stream)
+        .values(
+            stream_id=stream_id,
+            platform=PLATFORM_REPLAY,
+            url=provenance.origin,
+            title=manifest.name,
+            origin_stream_id=provenance.origin_stream_id,
+            start_offset=provenance.start_offset,
+            status=STREAM_LIVE,
+        )
+        .on_conflict_do_update(
+            index_elements=[Stream.stream_id],
+            set_={"status": STREAM_LIVE, "updated_at": func.now()},
+        )
+        .returning(Stream.id)
+    )
+    stream_pk: uuid.UUID = result.scalar_one()
+    return stream_pk
+
+
 async def _register(
     engine: AsyncEngine, manifest: ReplayManifest, stream_id: str, run_id: str
 ) -> uuid.UUID:
-    provenance = manifest.provenance
     async with engine.begin() as conn:
-        result = await conn.execute(
-            insert(Stream)
-            .values(
-                stream_id=stream_id,
-                platform=PLATFORM_REPLAY,
-                url=provenance.origin,
-                title=manifest.name,
-                origin_stream_id=provenance.origin_stream_id,
-                start_offset=provenance.start_offset,
-                status=STREAM_LIVE,
-            )
-            .on_conflict_do_update(
-                index_elements=[Stream.stream_id],
-                set_={"status": STREAM_LIVE, "updated_at": func.now()},
-            )
-            .returning(Stream.id)
-        )
-        stream_pk: uuid.UUID = result.scalar_one()
+        stream_pk = await _register_stream(conn, manifest, stream_id)
         stmt = insert(CaptureSession).values(
             id=run_id, stream_id=stream_pk, source=SOURCE_FILE, last_heartbeat_at=func.now()
         )
@@ -176,6 +183,19 @@ def _load_chat(set_dir: Path, manifest: ReplayManifest) -> ReplayWindows:
 
 def frames_in(frames: Sequence[FrameEntry], start: float, duration: float) -> list[FrameEntry]:
     return [f for f in frames if start <= f.stream_time < start + duration]
+
+
+async def register_replay(set_dir: Path, settings: Settings, *, run_id: str) -> str:
+    """Create the run's stream row, so follows and triggers can exist before playback starts."""
+    manifest = read_manifest(set_dir)
+    stream_id = replay_stream_id(manifest.name, check_run_id(run_id))
+    engine = create_engine(settings.database)
+    try:
+        async with engine.begin() as conn:
+            await _register_stream(conn, manifest, stream_id)
+    finally:
+        await engine.dispose()
+    return stream_id
 
 
 async def play_replay(

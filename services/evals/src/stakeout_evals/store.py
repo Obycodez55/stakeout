@@ -1,11 +1,23 @@
 import uuid
+from datetime import datetime
 from decimal import Decimal
 
 from sqlalchemy import case, func, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from stakeout_evals.report import ModelUsage
-from stakeout_shared.db import OUTCOME_ERROR, FuserRun, ModelCall, Moment, Stream, TranscriptChunk
+from stakeout_evals.report import EvaluationCounts, ModelUsage
+from stakeout_shared.db import (
+    OUTCOME_ERROR,
+    CaptureSession,
+    Follow,
+    FuserRun,
+    ModelCall,
+    Moment,
+    Stream,
+    TranscriptChunk,
+    TriggerEvaluation,
+)
 
 
 async def stream_pk(engine: AsyncEngine, stream_id: str) -> uuid.UUID | None:
@@ -87,3 +99,29 @@ async def chunk_to_moment_latency(engine: AsyncEngine, pk: uuid.UUID) -> list[fl
         if cited:
             latencies.append((created_at - max(cited)).total_seconds())
     return latencies
+
+
+# A replay's address isn't a platform one, so it can't be followed through the API.
+async def ensure_follow(engine: AsyncEngine, user_id: uuid.UUID, pk: uuid.UUID) -> None:
+    async with engine.begin() as conn:
+        await conn.execute(
+            insert(Follow)
+            .values(user_id=user_id, stream_id=pk)
+            .on_conflict_do_nothing(index_elements=[Follow.user_id, Follow.stream_id])
+        )
+
+
+async def evaluation_counts(engine: AsyncEngine, pk: uuid.UUID) -> EvaluationCounts:
+    async with engine.connect() as conn:
+        rows = await conn.scalars(
+            select(TriggerEvaluation.decisions).where(TriggerEvaluation.stream_id == pk)
+        )
+        stages = [d["stage"] for decisions in rows for d in decisions]
+    return EvaluationCounts(verified=stages.count("verifier"), escalated=stages.count("confirmer"))
+
+
+async def playback_started_at(engine: AsyncEngine, capture_id: str) -> datetime | None:
+    async with engine.connect() as conn:
+        return await conn.scalar(
+            select(CaptureSession.started_at).where(CaptureSession.id == capture_id)
+        )

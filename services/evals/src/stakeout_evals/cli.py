@@ -20,6 +20,7 @@ from stakeout_evals.report import (
     build_report,
     find_report,
     format_summary,
+    passed,
     read_report,
     write_report,
 )
@@ -70,6 +71,7 @@ async def _run(
                     replay_command=default_replay_command(),
                     hype=settings.hype,
                     pace=pace,
+                    auth_secret=settings.auth.jwt_secret,
                 )
             )
     finally:
@@ -79,7 +81,7 @@ async def _run(
     path = write_report(results_dir, report)
     print(format_summary(report))
     print(f"\nreport: {path}")
-    return 0 if collected.status == "complete" else 1
+    return 0 if passed(report) else 1
 
 
 async def _compile_samples(
@@ -105,7 +107,7 @@ def _score(run_id: str, replays_dir: Path, results_dir: Path) -> int:
     write_report(results_dir, report)
     print(format_summary(report))
     print(f"\nreport: {path}")
-    return 0 if collected.status == "complete" else 1
+    return 0 if passed(report) else 1
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -145,7 +147,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 args.pace,
             )
         )
-    except (SettingsError, NotReadyError, OSError, ValueError) as exc:
+    except (SettingsError, NotReadyError, httpx.HTTPError, OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 

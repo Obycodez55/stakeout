@@ -6,7 +6,14 @@ from pydantic import BaseModel, Field
 from redis.asyncio import Redis
 from redis.exceptions import ResponseError
 
-from stakeout_evals.report import HypeCollected, HypeRecord, MomentRecord
+from stakeout_evals.labels import TriggerLabel
+from stakeout_evals.report import (
+    AlertRecord,
+    HypeCollected,
+    HypeRecord,
+    MomentRecord,
+    TriggerRecord,
+)
 from stakeout_shared.settings import HypeSettings
 
 TIMELINE_PAGE = 100
@@ -23,6 +30,15 @@ NOTES_GROUP = "understanding"
 FUSER_GROUP = "understanding-moments"
 CHAT_GROUP = "perception-chat"
 HYPE_GROUP = "understanding-hype"
+
+HYPE_STREAM = "stakeout.understanding.hype"
+CASCADE_GROUP = "triggers-cascade"
+HYPE_ALERTS_GROUP = "triggers-hype"
+TRIGGER_GROUPS = ((TRANSCRIPT_STREAM, CASCADE_GROUP), (HYPE_STREAM, HYPE_ALERTS_GROUP))
+
+ALERT_PAGE = 100
+COMPILE_TIMEOUT_S = 90.0
+NOT_CREATABLE = ("TRIGGER_UNSUPPORTED", "COMPILER_FAILED")
 
 
 class NotReadyError(Exception):
@@ -52,7 +68,7 @@ class _Hype(BaseModel):
     items: list[HypeRecord]
 
 
-def required_groups(chat: bool) -> list[tuple[str, str]]:
+def required_groups(chat: bool, triggers: bool = False) -> list[tuple[str, str]]:
     groups = [
         (SEGMENT_STREAM, STT_GROUP),
         (SEGMENT_STREAM, ENERGY_GROUP),
@@ -60,7 +76,9 @@ def required_groups(chat: bool) -> list[tuple[str, str]]:
         (TRANSCRIPT_STREAM, FUSER_GROUP),
         (TRANSCRIPT_STREAM, HYPE_GROUP),
     ]
-    return [*groups, (CHAT_REPLAY_STREAM, CHAT_GROUP)] if chat else groups
+    if chat:
+        groups.append((CHAT_REPLAY_STREAM, CHAT_GROUP))
+    return [*groups, *TRIGGER_GROUPS] if triggers else groups
 
 
 async def check_health(http: httpx.AsyncClient) -> None:
@@ -160,3 +178,95 @@ def hype_complete(
         return True
     last_window_end = math.floor(duration_s / width) * width
     return any(p.window_end >= last_window_end for p in points)
+
+
+def _entry_id(value: str | bytes) -> tuple[int, int]:
+    text = value.decode() if isinstance(value, bytes) else value
+    millis, _, sequence = text.partition("-")
+    return int(millis), int(sequence or 0)
+
+
+async def stream_heads(redis: Redis, groups: Sequence[tuple[str, str]]) -> dict[str, str]:
+    heads = {}
+    for stream, _ in groups:
+        head = (await redis.xinfo_stream(stream))["last-generated-id"]
+        heads[stream] = head.decode() if isinstance(head, bytes) else head
+    return heads
+
+
+async def groups_passed(
+    redis: Redis, groups: Sequence[tuple[str, str]], heads: dict[str, str]
+) -> bool:
+    for stream, group in groups:
+        head = heads[stream]
+        for info in await redis.xinfo_groups(stream):
+            name = info["name"]
+            if (name.decode() if isinstance(name, bytes) else name) != group:
+                continue
+            if _entry_id(info["last-delivered-id"]) < _entry_id(head):
+                return False
+        if await redis.xpending_range(stream, group, min="-", max=head, count=1):
+            return False
+    return True
+
+
+async def create_triggers(
+    http: httpx.AsyncClient, stream_pk: str, token: str, labels: Sequence[TriggerLabel]
+) -> list[TriggerRecord]:
+    headers = {"Authorization": f"Bearer {token}"}
+    records = []
+    for label in labels:
+        response = await http.post(
+            f"/v1/streams/{stream_pk}/triggers",
+            json={"text": label.text},
+            headers=headers,
+            timeout=COMPILE_TIMEOUT_S,
+        )
+        code = _error_code(response) if response.is_error else None
+        if code in NOT_CREATABLE:
+            message = response.json()["error"]["message"]
+            records.append(
+                TriggerRecord(label_id=label.id, text=label.text, error=f"{code}: {message}")
+            )
+            continue
+        _raise_for_api_error(response)
+        created = response.json()
+        activated = await http.patch(
+            f"/v1/triggers/{created['id']}", json={"status": "active"}, headers=headers
+        )
+        _raise_for_api_error(activated)
+        records.append(
+            TriggerRecord(
+                label_id=label.id,
+                trigger_id=created["id"],
+                text=label.text,
+                compiled=created["compiled"],
+            )
+        )
+    return records
+
+
+def _raise_for_api_error(response: httpx.Response) -> None:
+    if response.is_error:
+        raise NotReadyError(
+            f"the API refused {response.request.method} {response.request.url.path} with "
+            f"{response.status_code} {_error_code(response)}"
+        )
+
+
+async def fetch_alerts(http: httpx.AsyncClient, stream_pk: str, token: str) -> list[AlertRecord]:
+    records: list[AlertRecord] = []
+    cursor: str | None = None
+    while True:
+        params: dict[str, str | int] = {"stream_id": stream_pk, "limit": ALERT_PAGE}
+        if cursor:
+            params["cursor"] = cursor
+        response = await http.get(
+            "/v1/alerts", params=params, headers={"Authorization": f"Bearer {token}"}
+        )
+        _raise_for_api_error(response)
+        page = response.json()
+        records += [AlertRecord.model_validate(item) for item in page["items"]]
+        cursor = page["next_cursor"]
+        if cursor is None:
+            return sorted(records, key=lambda a: a.stream_time)
