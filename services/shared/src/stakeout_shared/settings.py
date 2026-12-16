@@ -138,6 +138,11 @@ class AuthSettings(BaseModel):
         return value
 
 
+class TriggersSettings(BaseModel):
+    verifier_context_s: float = Field(default=30, gt=0)
+    max_per_call: int = Field(default=20, ge=1, le=20)
+
+
 class _FlatNamesSource(PydanticBaseSettingsSource):
     def get_field_value(self, field: Any, field_name: str) -> tuple[Any, str, bool]:
         raise NotImplementedError
@@ -188,6 +193,7 @@ class Settings(_EnvSettings):
     chat: ChatSettings = Field(default_factory=ChatSettings)
     hype: HypeSettings = Field(default_factory=HypeSettings)
     auth: AuthSettings = Field(default_factory=AuthSettings)
+    triggers: TriggersSettings = Field(default_factory=TriggersSettings)
 
 
 class ModelsOnlySettings(_EnvSettings):

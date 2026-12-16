@@ -70,6 +70,9 @@ chat-worker:
 understanding-worker:
     uv run stakeout-understanding
 
+triggers-worker:
+    uv run stakeout-triggers
+
 capture-switch platform state:
     uv run python -m stakeout_shared.capture_switch {{platform}} {{state}}
 

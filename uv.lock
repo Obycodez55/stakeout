@@ -18,6 +18,7 @@ members = [
     "stakeout-perception",
     "stakeout-shared",
     "stakeout-testing",
+    "stakeout-triggers",
     "stakeout-understanding",
 ]
 
@@ -3152,6 +3153,7 @@ dev = [
     { name = "stakeout-perception" },
     { name = "stakeout-shared", extra = ["anthropic", "groq", "mlx", "ollama"] },
     { name = "stakeout-testing" },
+    { name = "stakeout-triggers" },
     { name = "stakeout-understanding" },
 ]
 
@@ -3174,6 +3176,7 @@ dev = [
     { name = "stakeout-perception", editable = "services/workers/perception" },
     { name = "stakeout-shared", extras = ["anthropic", "ollama", "groq", "mlx"], editable = "services/shared" },
     { name = "stakeout-testing", editable = "packages/testing" },
+    { name = "stakeout-triggers", editable = "services/workers/triggers" },
     { name = "stakeout-understanding", editable = "services/workers/understanding" },
 ]
 
@@ -3335,6 +3338,23 @@ requires-dist = [
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "stakeout-shared", editable = "services/shared" },
     { name = "testcontainers", extras = ["minio", "postgres", "redis"], specifier = ">=4.9" },
+]
+
+[[package]]
+name = "stakeout-triggers"
+version = "0.0.0"
+source = { editable = "services/workers/triggers" }
+dependencies = [
+    { name = "google-re2" },
+    { name = "stakeout-shared", extra = ["anthropic", "groq", "ollama"] },
+    { name = "structlog" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "google-re2", specifier = ">=1.1.20261208" },
+    { name = "stakeout-shared", extras = ["anthropic", "groq", "ollama"], editable = "services/shared" },
+    { name = "structlog", specifier = ">=24.4" },
 ]
 
 [[package]]

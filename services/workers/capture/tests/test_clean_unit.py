@@ -33,6 +33,7 @@ def test_every_table_with_a_stream_column_is_cleaned_before_streams() -> None:
     assert names == [
         "follows",
         "triggers",
+        "trigger_evaluations",
         "hype_points",
         "chat_windows",
         "audio_energy",
