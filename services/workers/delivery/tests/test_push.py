@@ -18,7 +18,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from multidict import CIMultiDict
 from redis.asyncio import Redis
-from sqlalchemy import insert, select, update
+from sqlalchemy import delete, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from stakeout_contracts import Alert
@@ -27,7 +27,7 @@ from stakeout_delivery.push import PUSH_GROUP, PushDelivery, consume_push, new_v
 from stakeout_delivery.worker import StillSending
 from stakeout_shared.bus import ALERTS, publish
 from stakeout_shared.db import Alert as AlertRow
-from stakeout_shared.db import AlertDelivery, PushSubscription, Stream, User
+from stakeout_shared.db import AlertDelivery, Follow, PushSubscription, Stream, User
 from stakeout_shared.redis import create_redis
 from stakeout_shared.settings import Settings
 
@@ -130,6 +130,7 @@ async def seed(database: AsyncEngine, *, age_s: float = 15, **values: Any) -> Al
                 .returning(Stream.id)
             )
         ).scalar_one()
+        await conn.execute(insert(Follow).values(user_id=user, stream_id=stream))
     return await seed_alert(database, user, stream, age_s=age_s, **values)
 
 
@@ -163,11 +164,7 @@ async def seed_alert(
 
 
 async def another_alert(database: AsyncEngine, alert: Alert, window: int) -> Alert:
-    async with database.connect() as conn:
-        stream = await conn.scalar(
-            select(AlertRow.stream_id).where(AlertRow.id == uuid.UUID(alert.alert_id))
-        )
-    assert stream is not None
+    stream = await stream_of(database, alert)
     return await seed_alert(
         database, uuid.UUID(alert.user_id), stream, kind="hype", hype_window_start=window
     )
@@ -209,6 +206,15 @@ async def deliveries(database: AsyncEngine) -> dict[str, tuple[str, str, str | N
         return {target: (channel, status, error) for target, channel, status, error in rows}
 
 
+async def stream_of(database: AsyncEngine, alert: Alert) -> uuid.UUID:
+    async with database.connect() as conn:
+        stream = await conn.scalar(
+            select(AlertRow.stream_id).where(AlertRow.id == uuid.UUID(alert.alert_id))
+        )
+    assert stream is not None
+    return stream
+
+
 async def test_every_browser_of_the_user_gets_the_alert_once(
     delivery: PushDelivery, service: PushService, database: AsyncEngine
 ) -> None:
@@ -224,10 +230,12 @@ async def test_every_browser_of_the_user_gets_the_alert_once(
     await delivery.on_alert(alert)
     await delivery.on_alert(alert)
 
+    stream = str(await stream_of(database, alert))
     for browser in (laptop, phone):
         assert browser.payloads() == [
             {
                 "alert_id": alert.alert_id,
+                "stream_id": stream,
                 "title": "Price announced",
                 "body": "They named the price\n“it's 499”\nat 1:02:13 · 15 s ago",
                 "url": "https://www.youtube.com/watch?v=abc&t=3703s",
@@ -296,6 +304,57 @@ async def test_a_stale_alert_is_recorded_as_skipped_and_not_sent(
     subscription = await subscribe(database, alert, service, browser)
 
     await delivery.on_alert(alert)
+    await delivery.on_alert(alert)
+
+    assert browser.received == []
+    assert await deliveries(database) == {str(subscription): ("push", "skipped", None)}
+
+
+async def test_a_push_channel_that_is_off_is_skipped_for_that_stream_only(
+    delivery: PushDelivery, service: PushService, database: AsyncEngine
+) -> None:
+    alert = await seed(database)
+    browser = service.browser("laptop")
+    subscription = await subscribe(database, alert, service, browser)
+    async with database.begin() as conn:
+        await conn.execute(update(Follow).values(push=False, telegram=True))
+        other = await conn.scalar(
+            insert(Stream)
+            .values(stream_id="yt:other", platform="youtube", url="x", status="live")
+            .returning(Stream.id)
+        )
+        await conn.execute(insert(Follow).values(user_id=uuid.UUID(alert.user_id), stream_id=other))
+    assert other is not None
+    elsewhere = await seed_alert(database, uuid.UUID(alert.user_id), other, title="Elsewhere")
+
+    await delivery.on_alert(alert)
+    async with database.begin() as conn:
+        await conn.execute(update(Follow).values(push=True))
+    await delivery.on_alert(alert)
+    await delivery.on_alert(elsewhere)
+
+    assert [p["title"] for p in browser.payloads()] == ["Elsewhere"]
+    async with database.connect() as conn:
+        rows = await conn.execute(
+            select(AlertDelivery.alert_id, AlertDelivery.target, AlertDelivery.status)
+        )
+        assert sorted((str(a), t, s) for a, t, s in rows) == sorted(
+            [
+                (alert.alert_id, str(subscription), "skipped"),
+                (elsewhere.alert_id, str(subscription), "sent"),
+            ]
+        )
+
+
+async def test_an_alert_for_an_unfollowed_stream_is_not_pushed(
+    delivery: PushDelivery, service: PushService, database: AsyncEngine
+) -> None:
+    alert = await seed(database)
+    browser = service.browser("laptop")
+    subscription = await subscribe(database, alert, service, browser)
+    async with database.begin() as conn:
+        await conn.execute(delete(Follow))
+
     await delivery.on_alert(alert)
 
     assert browser.received == []
