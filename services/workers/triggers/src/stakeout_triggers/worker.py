@@ -11,7 +11,14 @@ from stakeout_shared.models import Models
 from stakeout_shared.redis import create_redis
 from stakeout_shared.settings import Settings
 from stakeout_triggers.alerts import expire_ended
-from stakeout_triggers.cascade import VERIFIER_PROMPT, VERIFIER_ROLE, Cascade, consume_cascade
+from stakeout_triggers.cascade import (
+    CONFIRMER_PROMPT,
+    CONFIRMER_ROLE,
+    VERIFIER_PROMPT,
+    VERIFIER_ROLE,
+    Cascade,
+    consume_cascade,
+)
 
 EXPIRY_INTERVAL_S = 10.0
 
@@ -32,9 +39,9 @@ async def run_worker(settings: Settings) -> None:
     stop = asyncio.Event()
     engine = create_engine(settings.database)
     redis = create_redis(settings.redis)
-    models = Models.from_settings(settings.models, engine, roles=[VERIFIER_ROLE])
+    models = Models.from_settings(settings.models, engine, roles=[VERIFIER_ROLE, CONFIRMER_ROLE])
     try:
-        log.info("triggers.ready", prompts=[VERIFIER_PROMPT.ref])
+        log.info("triggers.ready", prompts=[VERIFIER_PROMPT.ref, CONFIRMER_PROMPT.ref])
         with stop_on_signals(stop):
             await asyncio.gather(
                 consume_cascade(

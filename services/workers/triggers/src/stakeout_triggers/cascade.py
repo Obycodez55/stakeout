@@ -28,6 +28,8 @@ STAGE = "triggers"
 GROUP = f"{STAGE}-cascade"
 VERIFIER_ROLE = "verifier"
 VERIFIER_TOKENS = 3000
+CONFIRMER_ROLE = "confirmer"
+CONFIRMER_TOKENS = 3000
 BOUNDARY_WINDOW_S = 10.0
 MAX_IN_FLIGHT = 4
 
@@ -52,6 +54,7 @@ def _load_prompt(path: Path) -> Prompt:
 
 
 VERIFIER_PROMPT = _load_prompt(Path(__file__).with_name("verifier.md"))
+CONFIRMER_PROMPT = _load_prompt(Path(__file__).with_name("confirmer.md"))
 
 
 class Verdict(BaseModel):
@@ -91,19 +94,46 @@ def build_prompt(
     )
 
 
-def _decision(trigger: Trigger, verdict: Verdict | None, said: str) -> dict[str, Any]:
+def _excerpt(
+    earlier: Sequence[TranscriptRow], chunk: TranscriptChunk, context_s: float
+) -> list[tuple[float, str]]:
+    since = chunk.stream_time_end - context_s
+    excerpt = [(c.stream_time_start, c.text) for c in earlier if c.stream_time_end > since]
+    if chunk.has_speech:
+        excerpt.append((chunk.stream_time_start, chunk.text))
+    return excerpt
+
+
+async def _earlier(
+    db: AsyncSession, stream: uuid.UUID, chunk: TranscriptChunk, context_s: float
+) -> list[TranscriptRow]:
+    rows = await db.scalars(
+        select(TranscriptRow)
+        .where(
+            TranscriptRow.stream_id == stream,
+            TranscriptRow.capture_id == chunk.capture_id,
+            TranscriptRow.seq < chunk.seq,
+            TranscriptRow.stream_time_end > chunk.stream_time_end - context_s,
+            TranscriptRow.has_speech,
+        )
+        .order_by(TranscriptRow.seq)
+    )
+    return list(rows)
+
+
+def _decision(stage: str, trigger: Trigger, verdict: Verdict | None, said: str) -> dict[str, Any]:
     if verdict is None:
-        decision, confidence, reason, quote = "unsure", 0.0, "the verifier gave no answer", ""
+        decision, confidence, reason, quote = "unsure", 0.0, f"the {stage} gave no answer", ""
     else:
         decision, reason, quote = verdict.decision, verdict.reason, verdict.evidence_quote
         confidence = min(1.0, max(0.0, verdict.confidence))
         needle = _normalized(quote)
         if decision == "yes" and not (needle and needle in said):
-            log.info("cascade.quote_not_found", trigger_id=str(trigger.id))
+            log.info("cascade.quote_not_found", stage=stage, trigger_id=str(trigger.id))
             decision = "unsure"
     return {
         "trigger_id": str(trigger.id),
-        "stage": "verifier",
+        "stage": stage,
         "decision": decision,
         "confidence": confidence,
         "reason": reason,
@@ -158,19 +188,7 @@ class Cascade:
                 if not triggers:
                     return
                 context_s = max(self.settings.verifier_context_s, BOUNDARY_WINDOW_S)
-                earlier = list(
-                    await db.scalars(
-                        select(TranscriptRow)
-                        .where(
-                            TranscriptRow.stream_id == stream.id,
-                            TranscriptRow.capture_id == chunk.capture_id,
-                            TranscriptRow.seq < chunk.seq,
-                            TranscriptRow.stream_time_end > chunk.stream_time_end - context_s,
-                            TranscriptRow.has_speech,
-                        )
-                        .order_by(TranscriptRow.seq)
-                    )
-                )
+                earlier = await _earlier(db, stream.id, chunk, context_s)
                 passed = await self._prefilter(db, stream.id, triggers, earlier, chunk)
             if not passed:
                 return
@@ -193,23 +211,114 @@ class Cascade:
     async def _act(
         self, stream: Stream, chunk: TranscriptChunk, decisions: list[dict[str, Any]]
     ) -> None:
+        confirmed = {d["trigger_id"]: d for d in decisions if d["stage"] == "confirmer"}
+        escalated: list[uuid.UUID] = []
         for d in decisions:
-            if d["stage"] != "verifier" or d["decision"] != "yes":
+            if d["stage"] != "verifier":
                 continue
-            if d["confidence"] < self.settings.fire_confidence:
-                continue
-            alert = await fire(
-                self.engine,
-                stream,
-                chunk,
-                uuid.UUID(d["trigger_id"]),
-                stage=d["stage"],
-                confidence=d["confidence"],
-                reason=d["reason"],
-                quote=d["evidence_quote"],
+            yes = d["decision"] == "yes"
+            if yes and d["confidence"] >= self.settings.fire_confidence:
+                await self._fire(stream, chunk, d)
+            elif yes or (
+                d["decision"] == "unsure" and d["confidence"] >= self.settings.escalate_confidence
+            ):
+                if d["trigger_id"] in confirmed:
+                    await self._fire_confirmed(stream, chunk, confirmed[d["trigger_id"]])
+                else:
+                    escalated.append(uuid.UUID(d["trigger_id"]))
+        if escalated:
+            await self._confirm(stream, chunk, escalated)
+
+    async def _confirm(
+        self, stream: Stream, chunk: TranscriptChunk, escalated: list[uuid.UUID]
+    ) -> None:
+        context_s = self.settings.confirmer_context_s
+        async with AsyncSession(self.engine) as db:
+            triggers = list(
+                await db.scalars(
+                    select(Trigger)
+                    .where(Trigger.id.in_(escalated), Trigger.status == TRIGGER_ACTIVE)
+                    .order_by(Trigger.created_at, Trigger.id)
+                )
             )
-            if alert is not None:
-                await publish_alert(self.redis, self.bus, alert)
+            excerpt = _excerpt(await _earlier(db, stream.id, chunk, context_s), chunk, context_s)
+        # Every call runs to its own end, so one failure doesn't discard the others' answers.
+        outcomes = await asyncio.gather(
+            *(self._confirm_one(stream, chunk, t, excerpt) for t in triggers),
+            return_exceptions=True,
+        )
+        for outcome in outcomes:
+            if isinstance(outcome, BaseException):
+                raise outcome
+
+    async def _confirm_one(
+        self,
+        stream: Stream,
+        chunk: TranscriptChunk,
+        trigger: Trigger,
+        excerpt: Sequence[tuple[float, str]],
+    ) -> None:
+        result = await self.models.generate_structured(
+            CONFIRMER_ROLE,
+            build_prompt(stream, {"t1": trigger}, excerpt),
+            VerifierOutput,
+            system=CONFIRMER_PROMPT.system,
+            prompt_version=CONFIRMER_PROMPT.ref,
+            stream_id=stream.id,
+            max_tokens=CONFIRMER_TOKENS,
+        )
+        verdict = next((v for v in result.value.results if v.id == "t1"), None)
+        said = _normalized(" ".join(text for _, text in excerpt))
+        decision = _decision("confirmer", trigger, verdict, said)
+        stored = await self._store_confirmation(stream, chunk, decision, result.model_call_id)
+        await self._fire_confirmed(stream, chunk, stored)
+
+    async def _store_confirmation(
+        self,
+        stream: Stream,
+        chunk: TranscriptChunk,
+        decision: dict[str, Any],
+        call_id: uuid.UUID | None,
+    ) -> dict[str, Any]:
+        async with AsyncSession(self.engine) as db, db.begin():
+            row = (
+                await db.scalars(
+                    select(TriggerEvaluation)
+                    .where(
+                        TriggerEvaluation.stream_id == stream.id,
+                        TriggerEvaluation.capture_id == chunk.capture_id,
+                        TriggerEvaluation.seq == chunk.seq,
+                    )
+                    .with_for_update()
+                )
+            ).one()
+            for stored in row.decisions:
+                if (stored["stage"], stored["trigger_id"]) == ("confirmer", decision["trigger_id"]):
+                    return stored
+            row.decisions = [*row.decisions, decision]
+            if call_id is not None:
+                row.model_call_ids = [*row.model_call_ids, call_id]
+        return decision
+
+    async def _fire_confirmed(
+        self, stream: Stream, chunk: TranscriptChunk, d: dict[str, Any]
+    ) -> None:
+        if d["decision"] == "yes" and d["confidence"] >= self.settings.confirm_confidence:
+            await self._fire(stream, chunk, d)
+
+    async def _fire(self, stream: Stream, chunk: TranscriptChunk, d: dict[str, Any]) -> None:
+        alert = await fire(
+            self.engine,
+            stream,
+            chunk,
+            uuid.UUID(d["trigger_id"]),
+            stage=d["stage"],
+            confidence=d["confidence"],
+            reason=d["reason"],
+            quote=d["evidence_quote"],
+        )
+        if alert is not None:
+            await publish_alert(self.redis, self.bus, alert)
 
     async def _prefilter(
         self,
@@ -255,10 +364,7 @@ class Cascade:
         passed: Sequence[Trigger],
         earlier: Sequence[TranscriptRow],
     ) -> None:
-        since = chunk.stream_time_end - self.settings.verifier_context_s
-        excerpt = [(c.stream_time_start, c.text) for c in earlier if c.stream_time_end > since]
-        if chunk.has_speech:
-            excerpt.append((chunk.stream_time_start, chunk.text))
+        excerpt = _excerpt(earlier, chunk, self.settings.verifier_context_s)
         said = _normalized(" ".join(text for _, text in excerpt))
         decisions = [_prefilter_pass(t) for t in passed]
         call_ids: list[uuid.UUID] = []
@@ -276,7 +382,9 @@ class Cascade:
             if result.model_call_id is not None:
                 call_ids.append(result.model_call_id)
             verdicts = {v.id: v for v in result.value.results}
-            decisions += [_decision(t, verdicts.get(alias), said) for alias, t in asked.items()]
+            decisions += [
+                _decision("verifier", t, verdicts.get(alias), said) for alias, t in asked.items()
+            ]
         async with self.engine.begin() as conn:
             await conn.execute(
                 insert(TriggerEvaluation)
