@@ -58,6 +58,10 @@ gen-api-client:
 build-web:
     pnpm --filter web build
 
+# Sign-in and other browser flows against a real API; needs `just infra-up` and `just db-upgrade`
+web-e2e *args:
+    pnpm --filter web exec playwright test {{args}}
+
 infra-up:
     docker compose -f infra/docker-compose.yml up -d --wait
     uv run python -m stakeout_shared.storage

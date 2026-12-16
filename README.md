@@ -56,7 +56,7 @@ Requirements: Docker, Python 3.12 + [uv](https://docs.astral.sh/uv/), Node 24 + 
 brew install just mprocs ffmpeg gitleaks
 ```
 
-Every command runs through `just`: `just lint`, `just fmt`, `just typecheck`, `just test`, `just test-unit`. Install the Python workspace with `uv sync`, and the TypeScript one with `pnpm install` (Node 24; `corepack enable` provides the pinned pnpm). `just gen-api-client` regenerates the web app's API types after an API change.
+Every command runs through `just`: `just lint`, `just fmt`, `just typecheck`, `just test`, `just test-unit`. Install the Python workspace with `uv sync`, and the TypeScript one with `pnpm install` (Node 24; `corepack enable` provides the pinned pnpm). `just gen-api-client` regenerates the web app's API types after an API change. `just web-e2e` runs the browser tests (once: `pnpm --filter web exec playwright install chromium`; then `just infra-up` and `just db-upgrade`).
 
 Optional: run Ruff, ESLint, Prettier and a gitleaks scan on every commit with [pre-commit](https://pre-commit.com/) (`uv tool install pre-commit && pre-commit install`).
 
@@ -71,6 +71,7 @@ just infra-up
 
 To create triggers and receive alerts, also set in `.env`:
 
+- `AUTH_SECRET`, to sign in to the web app; sign-in emails land in Mailpit at `http://localhost:8025`.
 - `AUTH__JWT_SECRET` (at least 32 bytes), for the authenticated API; `just token <user-id>` mints a token.
 - `TELEGRAM__BOT_TOKEN`, from [@BotFather](https://t.me/BotFather), for the Telegram bot.
 - The `PUSH__VAPID_` settings, for web push; `just vapid-keys` prints a key pair, and `PUSH__DEV_PAGE=true` serves a test page at `/dev/push`.
