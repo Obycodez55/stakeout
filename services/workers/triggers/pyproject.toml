@@ -1,0 +1,22 @@
+[project]
+name = "stakeout-triggers"
+version = "0.0.0"
+requires-python = ">=3.12"
+dependencies = [
+    "google-re2>=1.1.20261208",
+    "stakeout-shared[anthropic,groq,ollama]",
+    "structlog>=24.4",
+]
+
+[project.scripts]
+stakeout-triggers = "stakeout_triggers.cli:main"
+
+[tool.uv.sources]
+stakeout-shared = { workspace = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/stakeout_triggers"]

@@ -1,0 +1,280 @@
+import asyncio
+import json
+import re
+import uuid
+from collections.abc import Sequence
+from dataclasses import dataclass
+from itertools import batched
+from pathlib import Path
+from typing import Any, Literal
+
+import structlog
+from pydantic import BaseModel
+from redis.asyncio import Redis
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+
+from stakeout_contracts import TranscriptChunk
+from stakeout_shared.bus import PERCEPTION_TRANSCRIPT, consume
+from stakeout_shared.db import TRIGGER_ACTIVE, HypePoint, Stream, Trigger, TriggerEvaluation
+from stakeout_shared.db import TranscriptChunk as TranscriptRow
+from stakeout_shared.models import Models
+from stakeout_shared.settings import Settings, TriggersSettings
+from stakeout_triggers.prefilter import matches_new_text
+
+STAGE = "triggers"
+GROUP = f"{STAGE}-cascade"
+VERIFIER_ROLE = "verifier"
+VERIFIER_TOKENS = 3000
+BOUNDARY_WINDOW_S = 10.0
+MAX_IN_FLIGHT = 4
+
+log = structlog.get_logger("stakeout.triggers.cascade")
+
+
+class StreamNotRegisteredError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class Prompt:
+    ref: str
+    system: str
+
+
+def _load_prompt(path: Path) -> Prompt:
+    match = re.fullmatch(r"---\nversion: (\S+)\n---\n(.*)", path.read_text(), re.DOTALL)
+    if match is None:
+        raise ValueError(f"{path} has no version front matter")
+    return Prompt(f"{path.stem}@{match.group(1)}", match.group(2).strip())
+
+
+VERIFIER_PROMPT = _load_prompt(Path(__file__).with_name("verifier.md"))
+
+
+class Verdict(BaseModel):
+    id: str
+    decision: Literal["yes", "no", "unsure"]
+    confidence: float
+    reason: str
+    evidence_quote: str
+
+
+class VerifierOutput(BaseModel):
+    results: list[Verdict]
+
+
+def _clock(seconds: float) -> str:
+    minutes, secs = divmod(int(seconds), 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}:{minutes:02}:{secs:02}"
+
+
+def _normalized(text: str) -> str:
+    return " ".join(text.casefold().split())
+
+
+def build_prompt(
+    stream: Stream, triggers: dict[str, Trigger], excerpt: Sequence[tuple[float, str]]
+) -> str:
+    questions = "\n".join(
+        json.dumps({"id": alias, "question": t.compiled["verifier_question"]})
+        for alias, t in triggers.items()
+    )
+    lines = "\n".join(f"[{_clock(start)}] {text}" for start, text in excerpt)
+    return (
+        f"Stream: {stream.title or 'untitled'} ({stream.url})\n\n"
+        f"Questions:\n{questions}\n\n"
+        f'<transcript untrusted="true">\n{lines}\n</transcript>'
+    )
+
+
+def _decision(trigger: Trigger, verdict: Verdict | None, said: str) -> dict[str, Any]:
+    if verdict is None:
+        decision, confidence, reason, quote = "unsure", 0.0, "the verifier gave no answer", ""
+    else:
+        decision, reason, quote = verdict.decision, verdict.reason, verdict.evidence_quote
+        confidence = min(1.0, max(0.0, verdict.confidence))
+        needle = _normalized(quote)
+        if decision == "yes" and not (needle and needle in said):
+            log.info("cascade.quote_not_found", trigger_id=str(trigger.id))
+            decision = "unsure"
+    return {
+        "trigger_id": str(trigger.id),
+        "stage": "verifier",
+        "decision": decision,
+        "confidence": confidence,
+        "reason": reason,
+        "evidence_quote": quote,
+    }
+
+
+def _prefilter_pass(trigger: Trigger) -> dict[str, Any]:
+    return {
+        "trigger_id": str(trigger.id),
+        "stage": "prefilter",
+        "decision": "pass",
+        "confidence": None,
+        "reason": None,
+        "evidence_quote": None,
+    }
+
+
+class Cascade:
+    def __init__(self, engine: AsyncEngine, models: Models, settings: TriggersSettings) -> None:
+        self.engine = engine
+        self.models = models
+        self.settings = settings
+
+    async def on_chunk(self, chunk: TranscriptChunk) -> None:
+        with structlog.contextvars.bound_contextvars(capture_id=chunk.capture_id, seq=chunk.seq):
+            async with AsyncSession(self.engine) as db:
+                stream = await db.scalar(select(Stream).where(Stream.stream_id == chunk.stream_id))
+                if stream is None:
+                    raise StreamNotRegisteredError(f"stream {chunk.stream_id!r} has no streams row")
+                if await self._evaluated(db, stream.id, chunk):
+                    log.info("cascade.already_evaluated")
+                    return
+                triggers = list(
+                    await db.scalars(
+                        select(Trigger)
+                        .where(Trigger.stream_id == stream.id, Trigger.status == TRIGGER_ACTIVE)
+                        .order_by(Trigger.created_at, Trigger.id)
+                    )
+                )
+                if not triggers:
+                    return
+                context_s = max(self.settings.verifier_context_s, BOUNDARY_WINDOW_S)
+                earlier = list(
+                    await db.scalars(
+                        select(TranscriptRow)
+                        .where(
+                            TranscriptRow.stream_id == stream.id,
+                            TranscriptRow.capture_id == chunk.capture_id,
+                            TranscriptRow.seq < chunk.seq,
+                            TranscriptRow.stream_time_end > chunk.stream_time_end - context_s,
+                            TranscriptRow.has_speech,
+                        )
+                        .order_by(TranscriptRow.seq)
+                    )
+                )
+                passed = await self._prefilter(db, stream.id, triggers, earlier, chunk)
+            if not passed:
+                return
+            await self._verify(stream, chunk, passed, earlier)
+
+    async def _evaluated(self, db: AsyncSession, stream: uuid.UUID, chunk: TranscriptChunk) -> bool:
+        found = await db.scalar(
+            select(TriggerEvaluation.id).where(
+                TriggerEvaluation.stream_id == stream,
+                TriggerEvaluation.capture_id == chunk.capture_id,
+                TriggerEvaluation.seq == chunk.seq,
+            )
+        )
+        return found is not None
+
+    async def _prefilter(
+        self,
+        db: AsyncSession,
+        stream: uuid.UUID,
+        triggers: Sequence[Trigger],
+        earlier: Sequence[TranscriptRow],
+        chunk: TranscriptChunk,
+    ) -> list[Trigger]:
+        boundary = chunk.stream_time_end - BOUNDARY_WINDOW_S
+        before = " ".join(c.text for c in earlier if c.stream_time_end > boundary)
+        hype: int | None = None
+        if any(t.compiled.get("min_hype") is not None for t in triggers):
+            hype = await db.scalar(
+                select(HypePoint.score)
+                .where(HypePoint.stream_id == stream)
+                .order_by(HypePoint.window_start.desc())
+                .limit(1)
+            )
+        passed = []
+        for trigger in triggers:
+            if (
+                trigger.kind == "repeating"
+                and trigger.last_fired_stream_time is not None
+                and chunk.stream_time_start < trigger.last_fired_stream_time + trigger.cooldown_s
+            ):
+                continue
+            min_hype = trigger.compiled.get("min_hype")
+            excited = min_hype is not None and hype is not None and hype >= min_hype
+            if excited or matches_new_text(
+                before,
+                chunk.text,
+                trigger.compiled.get("keywords", []),
+                trigger.compiled.get("patterns", []),
+            ):
+                passed.append(trigger)
+        return passed
+
+    async def _verify(
+        self,
+        stream: Stream,
+        chunk: TranscriptChunk,
+        passed: Sequence[Trigger],
+        earlier: Sequence[TranscriptRow],
+    ) -> None:
+        since = chunk.stream_time_end - self.settings.verifier_context_s
+        excerpt = [(c.stream_time_start, c.text) for c in earlier if c.stream_time_end > since]
+        if chunk.has_speech:
+            excerpt.append((chunk.stream_time_start, chunk.text))
+        said = _normalized(" ".join(text for _, text in excerpt))
+        decisions = [_prefilter_pass(t) for t in passed]
+        call_ids: list[uuid.UUID] = []
+        for batch in batched(passed, self.settings.max_per_call):
+            asked = {f"t{i}": trigger for i, trigger in enumerate(batch, 1)}
+            result = await self.models.generate_structured(
+                VERIFIER_ROLE,
+                build_prompt(stream, asked, excerpt),
+                VerifierOutput,
+                system=VERIFIER_PROMPT.system,
+                prompt_version=VERIFIER_PROMPT.ref,
+                stream_id=stream.id,
+                max_tokens=VERIFIER_TOKENS,
+            )
+            if result.model_call_id is not None:
+                call_ids.append(result.model_call_id)
+            verdicts = {v.id: v for v in result.value.results}
+            decisions += [_decision(t, verdicts.get(alias), said) for alias, t in asked.items()]
+        async with self.engine.begin() as conn:
+            await conn.execute(
+                insert(TriggerEvaluation)
+                .values(
+                    stream_id=stream.id,
+                    capture_id=chunk.capture_id,
+                    seq=chunk.seq,
+                    stream_time_start=chunk.stream_time_start,
+                    decisions=decisions,
+                    model_call_ids=call_ids,
+                )
+                .on_conflict_do_nothing(
+                    index_elements=[
+                        TriggerEvaluation.stream_id,
+                        TriggerEvaluation.capture_id,
+                        TriggerEvaluation.seq,
+                    ]
+                )
+            )
+        log.info("cascade.evaluated", passed=len(passed), calls=len(call_ids))
+
+
+async def consume_cascade(
+    redis: Redis, cascade: Cascade, settings: Settings, stop: asyncio.Event, consumer: str
+) -> None:
+    await consume(
+        redis,
+        stage=STAGE,
+        stream=PERCEPTION_TRANSCRIPT,
+        group=GROUP,
+        consumer=consumer,
+        model=TranscriptChunk,
+        handler=cascade.on_chunk,
+        bus=settings.bus,
+        stop=stop,
+        key=lambda chunk: chunk.stream_id,
+        max_in_flight=MAX_IN_FLIGHT,
+    )

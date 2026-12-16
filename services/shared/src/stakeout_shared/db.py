@@ -134,6 +134,20 @@ class Trigger(Base):
     updated_at: Mapped[datetime] = _timestamp(server_default=func.now(), onupdate=func.now())
 
 
+class TriggerEvaluation(Base):
+    __tablename__ = "trigger_evaluations"
+    __table_args__ = (UniqueConstraint("stream_id", "capture_id", "seq"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True, default=uuid7)
+    stream_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("streams.id"))
+    capture_id: Mapped[str] = mapped_column(ForeignKey("capture_sessions.id"))
+    seq: Mapped[int] = mapped_column(Integer)
+    stream_time_start: Mapped[float] = mapped_column(Float)
+    decisions: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    model_call_ids: Mapped[list[uuid.UUID]] = mapped_column(ARRAY(UUID))
+    created_at: Mapped[datetime] = _timestamp(server_default=func.now())
+
+
 class CaptureSession(Base):
     __tablename__ = "capture_sessions"
     __table_args__ = (

@@ -3,12 +3,14 @@ notes = ["ollama:qwen3-vl:4b-instruct"]
 fuser = ["ollama:qwen3-vl:4b-instruct"]
 stt = ["mlx:whisper-large-v3-turbo"]
 compiler = ["ollama:qwen3-vl:4b-instruct"]
+verifier = ["ollama:qwen3-vl:4b-instruct"]
 
 [profiles.cloud]
 notes = ["anthropic:claude-haiku-5-5", "groq:openai/gpt-oss-20b"]
 fuser = ["anthropic:claude-haiku-5-5", "groq:openai/gpt-oss-20b"]
 stt = ["groq:whisper-large-v3-turbo", "mlx:whisper-large-v3-turbo"]
 compiler = ["anthropic:claude-sonnet-5-5", "groq:openai/gpt-oss-120b"]
+verifier = ["anthropic:claude-haiku-5-5", "groq:openai/gpt-oss-20b"]
 
 [roles.notes]
 timeout_seconds = 15
@@ -21,6 +23,9 @@ timeout_seconds = 10
 
 [roles.compiler]
 timeout_seconds = 30
+
+[roles.verifier]
+timeout_seconds = 10
 
 # Anthropic list prices for prompts up to 100K tokens; longer prompts bill at $0.50 / $2.50.
 [prices."anthropic:claude-haiku-5-5"]

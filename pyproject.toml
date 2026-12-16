@@ -15,6 +15,7 @@ members = [
     "services/workers/capture",
     "services/workers/perception",
     "services/workers/understanding",
+    "services/workers/triggers",
     "services/evals",
 ]
 
@@ -35,6 +36,7 @@ dev = [
     "stakeout-capture",
     "stakeout-perception",
     "stakeout-understanding",
+    "stakeout-triggers",
     "stakeout-evals",
 ]
 
@@ -46,6 +48,7 @@ stakeout-api = { workspace = true }
 stakeout-capture = { workspace = true }
 stakeout-perception = { workspace = true }
 stakeout-understanding = { workspace = true }
+stakeout-triggers = { workspace = true }
 stakeout-evals = { workspace = true }
 
 [tool.ruff]
@@ -68,6 +71,7 @@ mypy_path = [
     "services/workers/capture/src",
     "services/workers/perception/src",
     "services/workers/understanding/src",
+    "services/workers/triggers/src",
     "services/evals/src",
 ]
 plugins = ["pydantic.mypy"]
@@ -90,6 +94,7 @@ root_packages = [
     "stakeout_capture",
     "stakeout_perception",
     "stakeout_understanding",
+    "stakeout_triggers",
     "stakeout_evals",
 ]
 
@@ -102,6 +107,7 @@ modules = [
     "stakeout_capture",
     "stakeout_perception",
     "stakeout_understanding",
+    "stakeout_triggers",
     "stakeout_evals",
 ]
 
@@ -115,6 +121,7 @@ forbidden_modules = [
     "stakeout_capture",
     "stakeout_perception",
     "stakeout_understanding",
+    "stakeout_triggers",
     "stakeout_evals",
 ]
 
@@ -128,6 +135,7 @@ source_modules = [
     "stakeout_capture",
     "stakeout_perception",
     "stakeout_understanding",
+    "stakeout_triggers",
     "stakeout_evals",
 ]
 forbidden_modules = ["stakeout_testing"]

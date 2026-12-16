@@ -22,6 +22,7 @@ from stakeout_shared.db import (
     Summary,
     TranscriptChunk,
     Trigger,
+    TriggerEvaluation,
     create_engine,
 )
 from stakeout_shared.segments import REPLAY_PREFIX, key_prefix
@@ -31,6 +32,7 @@ from stakeout_shared.storage import S3Client, create_s3_client
 RUN_TABLES: tuple[Any, ...] = (
     Follow,
     Trigger,
+    TriggerEvaluation,
     HypePoint,
     ChatWindow,
     AudioEnergy,
