@@ -2,6 +2,7 @@
 
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import { CircleUserRound } from "lucide-react";
+import Link from "next/link";
 import { startTransition } from "react";
 
 export function AccountMenu({
@@ -30,6 +31,12 @@ export function AccountMenu({
               <Menu.Separator className="my-1 h-px bg-border" />
             </>
           )}
+          <Menu.Item
+            asChild
+            className="block cursor-pointer rounded-sm px-2 py-1.5 text-sm outline-none data-highlighted:bg-accent"
+          >
+            <Link href="/settings">Settings</Link>
+          </Menu.Item>
           <Menu.Item
             onSelect={() => startTransition(signOutAction)}
             className="cursor-pointer rounded-sm px-2 py-1.5 text-sm outline-none data-highlighted:bg-accent"

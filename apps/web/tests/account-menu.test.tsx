@@ -15,3 +15,13 @@ test("opens by keyboard, shows who is signed in and signs out", async () => {
   fireEvent.keyDown(screen.getByRole("menuitem", { name: "Sign out" }), { key: "Enter" });
   await waitFor(() => expect(signOut).toHaveBeenCalledOnce());
 });
+
+test("links to the settings", async () => {
+  render(<AccountMenu email={null} signOutAction={async () => {}} />);
+
+  fireEvent.keyDown(screen.getByRole("button", { name: "Account" }), { key: "Enter" });
+
+  expect((await screen.findByRole("menuitem", { name: "Settings" })).getAttribute("href")).toBe(
+    "/settings",
+  );
+});

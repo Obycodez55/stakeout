@@ -22,6 +22,8 @@ export const env = {
   EMAIL__SMTP_URL: process.env.EMAIL__SMTP_URL ?? "smtp://localhost:1025",
   EMAIL__FROM: "Stakeout <signin@stakeout.localhost>",
   MODELS__PROFILE: "local",
+  // Only the link is built here; nothing talks to Telegram.
+  TELEGRAM__BOT_USERNAME: "stakeout_e2e_bot",
   NEXT_TELEMETRY_DISABLED: "1",
 };
 
