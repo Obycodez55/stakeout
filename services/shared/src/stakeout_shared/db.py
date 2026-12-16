@@ -40,6 +40,8 @@ TRIGGER_PAUSED = "paused"
 TRIGGER_EXPIRED = "expired"
 TRIGGER_DELETED = "deleted"
 TRIGGER_REPEATING = "repeating"
+# Active and paused triggers one user may have on one stream.
+MAX_SAVED_TRIGGERS = 10
 
 ALERT_TRIGGER = "trigger"
 ALERT_AUTOMATIC = "automatic"
@@ -139,6 +141,16 @@ class AuthVerificationToken(Base):
     identifier: Mapped[str] = mapped_column(Text, primary_key=True)
     token: Mapped[str] = mapped_column(Text, primary_key=True)
     expires_at: Mapped[datetime] = _timestamp()
+
+
+class TelegramLinkCode(Base):
+    __tablename__ = "telegram_link_codes"
+
+    code_hash: Mapped[str] = mapped_column(Text, primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    expires_at: Mapped[datetime] = _timestamp()
+    used_at: Mapped[datetime | None] = _timestamp()
+    created_at: Mapped[datetime] = _timestamp(server_default=func.now())
 
 
 class Follow(Base):
