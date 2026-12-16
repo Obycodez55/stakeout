@@ -13,7 +13,6 @@ from stakeout_api.events import router as events_router
 from stakeout_api.follows import router as follows_router
 from stakeout_api.health import router as health_router
 from stakeout_api.internal_auth import router as internal_auth_router
-from stakeout_api.push import dev_router as push_dev_router
 from stakeout_api.push import router as push_router
 from stakeout_api.streams import Resolve
 from stakeout_api.streams import router as streams_router
@@ -72,6 +71,4 @@ def create_app(
     app.include_router(alerts_router)
     app.include_router(push_router)
     app.include_router(telegram_router)
-    if settings.push.dev_page:
-        app.include_router(push_dev_router)
     return app

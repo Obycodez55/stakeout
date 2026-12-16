@@ -1,11 +1,9 @@
 import base64
 import uuid
-from pathlib import Path
 from typing import Annotated
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Request, Response
-from fastapi.responses import FileResponse
 from pydantic import AfterValidator, BaseModel
 from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.postgresql import insert
@@ -17,9 +15,7 @@ from stakeout_shared.db import PushSubscription
 from stakeout_shared.settings import Settings
 
 router = APIRouter(prefix="/v1/push")
-dev_router = APIRouter(prefix="/dev", include_in_schema=False)
 
-_STATIC = Path(__file__).parent
 # We post to whatever endpoint is stored, so only the browsers' own push services are accepted.
 PUSH_HOSTS = ("fcm.googleapis.com", "updates.push.services.mozilla.com")
 PUSH_HOST_SUFFIXES = (".push.services.mozilla.com", ".push.apple.com", ".notify.windows.com")
@@ -130,14 +126,3 @@ async def unsubscribe(body: SubscriptionRef, request: Request, user: CurrentUser
             )
         )
     return Response(status_code=204)
-
-
-@dev_router.get("/push")
-async def dev_page() -> FileResponse:
-    return FileResponse(_STATIC / "dev_push.html", media_type="text/html")
-
-
-# Served from /dev/ and not /dev/push/, so that its scope covers the page.
-@dev_router.get("/push-sw.js")
-async def dev_service_worker() -> FileResponse:
-    return FileResponse(_STATIC / "dev_push_sw.js", media_type="text/javascript")

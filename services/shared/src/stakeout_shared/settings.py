@@ -197,7 +197,6 @@ class PushSettings(BaseModel):
     vapid_public_key: str | None = None
     vapid_private_key: SecretStr | None = None
     vapid_subject: str | None = None
-    dev_page: bool = False
 
     @field_validator("vapid_public_key", "vapid_private_key", "vapid_subject", mode="before")
     @classmethod

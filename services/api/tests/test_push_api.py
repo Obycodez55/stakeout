@@ -169,24 +169,6 @@ async def test_subscriptions_need_a_token(settings: Settings, method: str) -> No
     assert response.status_code == 401
 
 
-async def test_the_dev_page_is_absent_unless_enabled(client: AsyncClient) -> None:
-    for path in ("/dev/push", "/dev/push-sw.js"):
-        assert (await client.get(path)).status_code == 404
-
-
-async def test_the_dev_page_serves_a_page_and_its_service_worker(settings: Settings) -> None:
-    settings.push = PushSettings(dev_page=True)
-
-    async with serving(settings) as anonymous:
-        page = await anonymous.get("/dev/push")
-        worker = await anonymous.get("/dev/push-sw.js")
-
-    assert page.headers["content-type"].startswith("text/html")
-    assert "/dev/push-sw.js" in page.text and "/v1/push/subscriptions" in page.text
-    assert worker.headers["content-type"].startswith("text/javascript")
-    assert "notificationclick" in worker.text
-
-
 @pytest.mark.parametrize(
     "endpoint",
     [
