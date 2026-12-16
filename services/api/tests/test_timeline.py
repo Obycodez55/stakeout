@@ -1,3 +1,5 @@
+import base64
+import json
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -10,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from stakeout_api.app import create_app
 from stakeout_shared.auth import mint_token
-from stakeout_shared.db import CaptureSession, FuserRun, Moment, Stream, User
+from stakeout_shared.db import CaptureSession, Feedback, FuserRun, Moment, Stream, User
 from stakeout_shared.settings import Settings
 
 pytestmark = pytest.mark.integration
@@ -32,6 +34,11 @@ async def client(settings: Settings, database: AsyncEngine) -> AsyncIterator[Asy
         ) as c,
     ):
         yield c
+
+
+def decode_token(header: str) -> uuid.UUID:
+    payload = header.split(".")[1]
+    return uuid.UUID(json.loads(base64.urlsafe_b64decode(payload + "==="))["sub"])
 
 
 async def add_stream(
@@ -119,6 +126,7 @@ async def test_the_timeline_lists_moments_with_evidence_and_a_deep_link(
                 "evidence": evidence,
                 "deep_link": "https://www.youtube.com/watch?v=4t4AQ15yj1M&t=95s",
                 "hype": None,
+                "my_rating": None,
             }
         ],
         "next_cursor": None,
@@ -235,3 +243,69 @@ async def test_an_unknown_stream_is_404(client: AsyncClient, database: AsyncEngi
             "details": {"id": str(missing)},
         }
     }
+
+
+async def test_newest_first_pages_follow_the_cursor_downwards(
+    client: AsyncClient, database: AsyncEngine
+) -> None:
+    pk, run = await add_stream(database, "yt:4t4AQ15yj1M")
+    for start in (30.0, 10.0, 20.0, 20.0, 40.0):
+        await add_moment(database, pk, run, start, f"at {start}")
+    url = f"/v1/streams/{pk}/timeline"
+
+    pages = [(await client.get(url, params={"order": "desc", "limit": 2})).json()]
+    while cursor := pages[-1]["next_cursor"]:
+        params = {"order": "desc", "limit": 2, "cursor": cursor}
+        pages.append((await client.get(url, params=params)).json())
+
+    starts = [[i["stream_time_start"] for i in page["items"]] for page in pages]
+    assert starts == [[40.0, 30.0], [20.0, 20.0], [10.0]]
+    tied = [i["id"] for i in pages[1]["items"]]
+    assert tied == sorted(tied, reverse=True)
+
+
+@pytest.mark.parametrize(("order", "expected"), [("desc", [20.0, 10.0]), ("asc", [20.0, 30.0])])
+async def test_a_page_can_start_at_a_stream_time(
+    client: AsyncClient, database: AsyncEngine, order: str, expected: list[float]
+) -> None:
+    pk, run = await add_stream(database, "yt:4t4AQ15yj1M")
+    for start in (10.0, 20.0, 30.0):
+        await add_moment(database, pk, run, start, "x")
+    url = f"/v1/streams/{pk}/timeline"
+
+    page = (await client.get(url, params={"order": order, "start_at": 20})).json()
+
+    assert [i["stream_time_start"] for i in page["items"]] == expected
+
+
+@pytest.mark.parametrize("params", [{"order": "newest"}, {"start_at": "-1"}])
+async def test_a_bad_order_or_start_is_rejected(
+    client: AsyncClient, database: AsyncEngine, params: dict[str, str]
+) -> None:
+    pk, _ = await add_stream(database, "yt:4t4AQ15yj1M")
+    response = await client.get(f"/v1/streams/{pk}/timeline", params=params)
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "REQUEST_INVALID"
+
+
+async def test_items_carry_only_the_callers_own_vote(
+    client: AsyncClient, database: AsyncEngine
+) -> None:
+    pk, run = await add_stream(database, "yt:4t4AQ15yj1M")
+    liked = await add_moment(database, pk, run, 1.0, "liked")
+    disliked = await add_moment(database, pk, run, 2.0, "disliked")
+    theirs = await add_moment(database, pk, run, 3.0, "theirs")
+    caller = decode_token(client.headers["Authorization"])
+    async with database.begin() as conn:
+        other = await conn.scalar(insert(User).returning(User.id))
+        votes = [(caller, liked, 1), (caller, disliked, -1), (other, theirs, 1)]
+        for user_id, moment_id, rating in votes:
+            await conn.execute(
+                insert(Feedback).values(
+                    user_id=user_id, moment_id=moment_id, rating=rating, channel="web"
+                )
+            )
+
+    items = (await client.get(f"/v1/streams/{pk}/timeline")).json()["items"]
+
+    assert [i["my_rating"] for i in items] == [1, -1, None]

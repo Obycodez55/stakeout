@@ -238,6 +238,8 @@ async def test_a_moment_reaches_every_connection_on_its_stream_and_no_other(api:
 
     timeline = await api.http.get(f"/v1/streams/{pk}/timeline", headers=user)
     [item] = timeline.json()["items"]
+    # Everyone watching gets the same event, so it can't carry one viewer's vote.
+    assert item.pop("my_rating") is None
     assert item["hype"] == 88
     assert received == [("moment", item, entry)] * 2
     assert unrelated[0] == "hype"

@@ -749,9 +749,37 @@ export interface components {
         /** Timeline */
         Timeline: {
             /** Items */
-            items: components["schemas"]["MomentOut"][];
+            items: components["schemas"]["TimelineItem"][];
             /** Next Cursor */
             next_cursor: string | null;
+        };
+        /** TimelineItem */
+        TimelineItem: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Kind */
+            kind: string;
+            /** Title */
+            title: string;
+            /** Detail */
+            detail: string;
+            /** Stream Time Start */
+            stream_time_start: number;
+            /** Stream Time End */
+            stream_time_end: number;
+            /** Confidence */
+            confidence: number;
+            /** Evidence */
+            evidence: components["schemas"]["Evidence"][];
+            /** Deep Link */
+            deep_link: string | null;
+            /** Hype */
+            hype: number | null;
+            /** My Rating */
+            my_rating: number | null;
         };
         /** TokenRef */
         TokenRef: {
@@ -1254,6 +1282,8 @@ export interface operations {
     get_timeline_v1_streams__id__timeline_get: {
         parameters: {
             query?: {
+                order?: "asc" | "desc";
+                start_at?: number | null;
                 cursor?: string | null;
                 limit?: number;
             };
