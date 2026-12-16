@@ -67,6 +67,12 @@ cp .env.example .env
 just infra-up
 ```
 
-`just dev` does that and then starts the API under mprocs; check it at `http://localhost:8000/health`. `just infra-down` stops the infrastructure.
+`just db-upgrade` creates or updates the database tables; run it after pulling changes too. `just dev` starts the infrastructure, then the API and every worker under mprocs; check the API at `http://localhost:8000/health`. `just infra-down` stops the infrastructure.
 
-More setup steps will land here as the services are built.
+To create triggers and receive alerts, also set in `.env`:
+
+- `AUTH__JWT_SECRET` (at least 32 bytes), for the authenticated API; `just token <user-id>` mints a token.
+- `TELEGRAM__BOT_TOKEN`, from [@BotFather](https://t.me/BotFather), for the Telegram bot.
+- The `PUSH__VAPID_` settings, for web push; `just vapid-keys` prints a key pair, and `PUSH__DEV_PAGE=true` serves a test page at `/dev/push`.
+
+The `bot` pane exits if the Telegram token or the secret is missing, and `delivery` exits if neither Telegram nor push is set up.
