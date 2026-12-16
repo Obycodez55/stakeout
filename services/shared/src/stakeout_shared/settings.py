@@ -168,6 +168,25 @@ class DeliverySettings(BaseModel):
     max_alert_age_s: float = Field(default=600, gt=0)
 
 
+class PushSettings(BaseModel):
+    vapid_public_key: str | None = None
+    vapid_private_key: SecretStr | None = None
+    vapid_subject: str | None = None
+    dev_page: bool = False
+
+    @field_validator("vapid_public_key", "vapid_private_key", "vapid_subject", mode="before")
+    @classmethod
+    def _blank_is_unset(cls, value: object) -> object:
+        return value or None
+
+    @field_validator("vapid_subject")
+    @classmethod
+    def _mailto(cls, value: str | None) -> str | None:
+        if value is not None and not value.startswith("mailto:"):
+            raise ValueError("must be a mailto: address")
+        return value
+
+
 class _FlatNamesSource(PydanticBaseSettingsSource):
     def get_field_value(self, field: Any, field_name: str) -> tuple[Any, str, bool]:
         raise NotImplementedError
@@ -221,6 +240,7 @@ class Settings(_EnvSettings):
     triggers: TriggersSettings = Field(default_factory=TriggersSettings)
     telegram: TelegramSettings = Field(default_factory=TelegramSettings)
     delivery: DeliverySettings = Field(default_factory=DeliverySettings)
+    push: PushSettings = Field(default_factory=PushSettings)
 
 
 class ModelsOnlySettings(_EnvSettings):

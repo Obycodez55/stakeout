@@ -8,6 +8,8 @@ from stakeout_api.alerts import router as alerts_router
 from stakeout_api.errors import install_error_handlers
 from stakeout_api.follows import router as follows_router
 from stakeout_api.health import router as health_router
+from stakeout_api.push import dev_router as push_dev_router
+from stakeout_api.push import router as push_router
 from stakeout_api.streams import Resolve
 from stakeout_api.streams import router as streams_router
 from stakeout_api.triggers import Compile
@@ -50,4 +52,7 @@ def create_app(
     app.include_router(follows_router)
     app.include_router(triggers_router)
     app.include_router(alerts_router)
+    app.include_router(push_router)
+    if settings.push.dev_page:
+        app.include_router(push_dev_router)
     return app

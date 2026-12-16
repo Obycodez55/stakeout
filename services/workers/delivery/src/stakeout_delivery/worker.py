@@ -58,12 +58,8 @@ def _clock(stream_time: float) -> str:
 
 
 def _text(alert: AlertRow, now: datetime) -> str:
-    age = (now - alert.source_created_at).total_seconds()
-    when = f"at {_clock(alert.stream_time)} · {_ago(age)}"
-    quote = f"“{alert.quote}”" if alert.quote else None
-    return "\n".join(
-        line for line in (alert.title, alert.context, quote, when, alert.deep_link) if line
-    )
+    lines = [alert.title, *message_lines(alert, now), alert.deep_link]
+    return "\n".join(line for line in lines if line)
 
 
 def _vote_buttons(alert_id: uuid.UUID) -> InlineKeyboardMarkup:
@@ -77,6 +73,61 @@ def _vote_buttons(alert_id: uuid.UUID) -> InlineKeyboardMarkup:
     )
 
 
+class DeliveryLog:
+    """One row per alert, channel and target, so a target is sent to at most once."""
+
+    def __init__(self, engine: AsyncEngine, channel: str) -> None:
+        self.engine = engine
+        self.channel = channel
+
+    async def claim(self, alert_id: uuid.UUID, target: str, status: str) -> uuid.UUID | None:
+        statement = (
+            insert(AlertDelivery)
+            .values(alert_id=alert_id, channel=self.channel, target=target, status=status)
+            .on_conflict_do_nothing()
+            .returning(AlertDelivery.id)
+        )
+        async with self.engine.begin() as conn:
+            return await conn.scalar(statement)
+
+    async def release(self, claim: uuid.UUID) -> None:
+        async with self.engine.begin() as conn:
+            await conn.execute(delete(AlertDelivery).where(AlertDelivery.id == claim))
+
+    async def settle_earlier(self, alert_id: uuid.UUID, target: str) -> None:
+        sending = (
+            AlertDelivery.alert_id == alert_id,
+            AlertDelivery.channel == self.channel,
+            AlertDelivery.target == target,
+            AlertDelivery.status == DELIVERY_SENDING,
+        )
+        async with self.engine.begin() as conn:
+            await conn.execute(
+                update(AlertDelivery)
+                .where(*sending, AlertDelivery.created_at < func.now() - ABANDONED_AFTER)
+                .values(status=DELIVERY_UNKNOWN)
+            )
+            if await conn.scalar(select(AlertDelivery.id).where(*sending)) is not None:
+                raise StillSending(f"alert {alert_id} is being sent")
+
+    async def finish(self, claim: uuid.UUID, status: str, error: str | None = None) -> None:
+        sent_at = func.now() if status == DELIVERY_SENT else None
+        async with self.engine.begin() as conn:
+            await conn.execute(
+                update(AlertDelivery)
+                .where(AlertDelivery.id == claim)
+                .values(status=status, error=error, sent_at=sent_at)
+            )
+        log.info("delivery.finished", delivery_id=str(claim), status=status, error=error)
+
+
+def message_lines(alert: AlertRow, now: datetime) -> list[str]:
+    age = (now - alert.source_created_at).total_seconds()
+    when = f"at {_clock(alert.stream_time)} · {_ago(age)}"
+    quote = f"“{alert.quote}”" if alert.quote else None
+    return [line for line in (alert.context, quote, when) if line]
+
+
 class Delivery:
     def __init__(
         self,
@@ -87,6 +138,7 @@ class Delivery:
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self.engine = engine
+        self.log = DeliveryLog(engine, CHANNEL_TELEGRAM)
         self.bot = bot
         self.max_alert_age_s = max_alert_age_s
         self.now = now
@@ -110,11 +162,11 @@ class Delivery:
             await asyncio.sleep(self.not_before.get(chat_id, 0) - time.monotonic())
             now = self.now()
             stale = (now - alert.source_created_at).total_seconds() > self.max_alert_age_s
-            claim = await self._claim(
+            claim = await self.log.claim(
                 alert.id, str(chat_id), DELIVERY_SKIPPED if stale else DELIVERY_SENDING
             )
             if claim is None:
-                await self._settle_earlier(alert.id, str(chat_id))
+                await self.log.settle_earlier(alert.id, str(chat_id))
                 return
             if stale:
                 log.info("delivery.skipped_stale", alert_id=message.alert_id)
@@ -125,12 +177,11 @@ class Delivery:
                 )
             except TelegramRetryAfter as exc:
                 # Telegram refused it, so the claim goes and the wait happens unclaimed.
-                async with self.engine.begin() as conn:
-                    await conn.execute(delete(AlertDelivery).where(AlertDelivery.id == claim))
+                await self.log.release(claim)
                 self.not_before[chat_id] = time.monotonic() + exc.retry_after
                 continue
             except TelegramForbiddenError as exc:
-                await self._finish(claim, DELIVERY_FAILED, exc.message)
+                await self.log.finish(claim, DELIVERY_FAILED, exc.message)
                 async with self.engine.begin() as conn:
                     await conn.execute(
                         update(User)
@@ -139,48 +190,12 @@ class Delivery:
                     )
             except (TelegramNetworkError, TelegramServerError) as exc:
                 # A network error's message can hold the request URL, which holds the bot token.
-                await self._finish(claim, DELIVERY_UNKNOWN, type(exc).__name__)
+                await self.log.finish(claim, DELIVERY_UNKNOWN, type(exc).__name__)
             except TelegramAPIError as exc:
-                await self._finish(claim, DELIVERY_FAILED, exc.message)
+                await self.log.finish(claim, DELIVERY_FAILED, exc.message)
             else:
-                await self._finish(claim, DELIVERY_SENT)
+                await self.log.finish(claim, DELIVERY_SENT)
             return
-
-    async def _claim(self, alert_id: uuid.UUID, target: str, status: str) -> uuid.UUID | None:
-        statement = (
-            insert(AlertDelivery)
-            .values(alert_id=alert_id, channel=CHANNEL_TELEGRAM, target=target, status=status)
-            .on_conflict_do_nothing()
-            .returning(AlertDelivery.id)
-        )
-        async with self.engine.begin() as conn:
-            return await conn.scalar(statement)
-
-    async def _settle_earlier(self, alert_id: uuid.UUID, target: str) -> None:
-        sending = (
-            AlertDelivery.alert_id == alert_id,
-            AlertDelivery.channel == CHANNEL_TELEGRAM,
-            AlertDelivery.target == target,
-            AlertDelivery.status == DELIVERY_SENDING,
-        )
-        async with self.engine.begin() as conn:
-            await conn.execute(
-                update(AlertDelivery)
-                .where(*sending, AlertDelivery.created_at < func.now() - ABANDONED_AFTER)
-                .values(status=DELIVERY_UNKNOWN)
-            )
-            if await conn.scalar(select(AlertDelivery.id).where(*sending)) is not None:
-                raise StillSending(f"alert {alert_id} is being sent")
-
-    async def _finish(self, claim: uuid.UUID, status: str, error: str | None = None) -> None:
-        sent_at = func.now() if status == DELIVERY_SENT else None
-        async with self.engine.begin() as conn:
-            await conn.execute(
-                update(AlertDelivery)
-                .where(AlertDelivery.id == claim)
-                .values(status=status, error=error, sent_at=sent_at)
-            )
-        log.info("delivery.finished", delivery_id=str(claim), status=status, error=error)
 
 
 async def consume_delivery(

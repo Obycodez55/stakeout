@@ -68,7 +68,7 @@ def test_an_unsigned_token_is_refused() -> None:
     now = datetime.now(UTC)
     token = jwt.encode(
         {"sub": str(USER), "iat": now, "exp": now + timedelta(minutes=5), "aud": AUDIENCE},
-        None,
+        "",
         algorithm="none",
     )
 
