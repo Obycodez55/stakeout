@@ -3,11 +3,14 @@ from contextlib import asynccontextmanager
 from functools import partial
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 
 from stakeout_api.alerts import router as alerts_router
+from stakeout_api.auth import router as auth_router
 from stakeout_api.errors import install_error_handlers
 from stakeout_api.follows import router as follows_router
 from stakeout_api.health import router as health_router
+from stakeout_api.internal_auth import router as internal_auth_router
 from stakeout_api.push import dev_router as push_dev_router
 from stakeout_api.push import router as push_router
 from stakeout_api.streams import Resolve
@@ -47,7 +50,15 @@ def create_app(
 
     app = FastAPI(title="Stakeout", lifespan=lifespan)
     install_error_handlers(app)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.api.origins,
+        allow_methods=["GET", "POST", "PATCH", "DELETE"],
+        allow_headers=["Authorization", "Last-Event-ID"],
+    )
     app.include_router(health_router)
+    app.include_router(auth_router)
+    app.include_router(internal_auth_router)
     app.include_router(streams_router)
     app.include_router(follows_router)
     app.include_router(triggers_router)

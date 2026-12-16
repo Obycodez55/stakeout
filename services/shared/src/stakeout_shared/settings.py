@@ -145,6 +145,14 @@ class AuthSettings(BaseModel):
         return value
 
 
+class ApiSettings(BaseModel):
+    cors_origins: str = "http://localhost:3000"
+
+    @property
+    def origins(self) -> list[str]:
+        return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+
 class TriggersSettings(BaseModel):
     verifier_context_s: float = Field(default=30, gt=0)
     max_per_call: int = Field(default=20, ge=1, le=20)
@@ -248,6 +256,7 @@ class Settings(_EnvSettings):
     chat: ChatSettings = Field(default_factory=ChatSettings)
     hype: HypeSettings = Field(default_factory=HypeSettings)
     auth: AuthSettings = Field(default_factory=AuthSettings)
+    api: ApiSettings = Field(default_factory=ApiSettings)
     triggers: TriggersSettings = Field(default_factory=TriggersSettings)
     telegram: TelegramSettings = Field(default_factory=TelegramSettings)
     delivery: DeliverySettings = Field(default_factory=DeliverySettings)

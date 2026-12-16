@@ -184,7 +184,7 @@ async def register_stream(body: StreamRequest, request: Request, response: Respo
     return out
 
 
-@router.get("/{id}")
+@router.get("/{id}", dependencies=[Depends(current_user)])
 async def get_stream(id: uuid.UUID, request: Request) -> StreamOut:
     async with AsyncSession(request.app.state.engine) as db:
         stream = await db.get(Stream, id)
@@ -236,7 +236,7 @@ def decode_cursor(cursor: str) -> tuple[float, uuid.UUID]:
         ) from exc
 
 
-@router.get("/{id}/timeline")
+@router.get("/{id}/timeline", dependencies=[Depends(current_user)])
 async def get_timeline(
     id: uuid.UUID,
     request: Request,
@@ -325,7 +325,7 @@ class HypeSeries(BaseModel):
 MAX_HYPE_POINTS = 2000
 
 
-@router.get("/{id}/hype")
+@router.get("/{id}/hype", dependencies=[Depends(current_user)])
 async def get_hype(
     id: uuid.UUID,
     request: Request,

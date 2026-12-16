@@ -173,3 +173,11 @@ def test_push_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "very-private" not in repr(settings)
     with pytest.raises(ValueError, match="mailto:"):
         PushSettings(vapid_subject="someone@example.com")
+
+
+@pytest.mark.usefixtures("flat_env")
+def test_cors_origins_are_a_comma_separated_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert Settings().api.origins == ["http://localhost:3000"]
+    monkeypatch.setenv("API__CORS_ORIGINS", "https://a.example, https://b.example")
+
+    assert Settings().api.origins == ["https://a.example", "https://b.example"]

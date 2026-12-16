@@ -131,14 +131,20 @@ async def check_groups(redis: Redis, groups: Sequence[tuple[str, str]]) -> None:
         )
 
 
-async def fetch_moments(http: httpx.AsyncClient, stream_pk: str) -> list[MomentRecord]:
+def _bearer(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+async def fetch_moments(http: httpx.AsyncClient, stream_pk: str, token: str) -> list[MomentRecord]:
     records: list[MomentRecord] = []
     cursor: str | None = None
     while True:
         params: dict[str, str | int] = {"limit": TIMELINE_PAGE}
         if cursor:
             params["cursor"] = cursor
-        response = await http.get(f"/v1/streams/{stream_pk}/timeline", params=params)
+        response = await http.get(
+            f"/v1/streams/{stream_pk}/timeline", params=params, headers=_bearer(token)
+        )
         response.raise_for_status()
         page = _Timeline.model_validate(response.json())
         records += [
@@ -159,7 +165,7 @@ async def fetch_moments(http: httpx.AsyncClient, stream_pk: str) -> list[MomentR
 
 
 async def fetch_hype(
-    http: httpx.AsyncClient, stream_pk: str, duration_s: float | None = None
+    http: httpx.AsyncClient, stream_pk: str, token: str, duration_s: float | None = None
 ) -> HypeCollected:
     points: dict[float, HypeRecord] = {}
     span_start = 0.0
@@ -167,7 +173,9 @@ async def fetch_hype(
         params: dict[str, float] = {}
         if duration_s is not None:
             params = {"from": span_start, "to": min(span_start + HYPE_SPAN_S, duration_s)}
-        response = await http.get(f"/v1/streams/{stream_pk}/hype", params=params)
+        response = await http.get(
+            f"/v1/streams/{stream_pk}/hype", params=params, headers=_bearer(token)
+        )
         if response.status_code == 404 and _error_code(response) != "STREAM_NOT_FOUND":
             return HypeCollected(
                 available=False, reason="this API has no /hype endpoint (hype meter not built)"
@@ -233,7 +241,7 @@ async def groups_passed(
 async def create_triggers(
     http: httpx.AsyncClient, stream_pk: str, token: str, labels: Sequence[TriggerLabel]
 ) -> list[TriggerRecord]:
-    headers = {"Authorization": f"Bearer {token}"}
+    headers = _bearer(token)
     records = []
     for label in labels:
         response = await http.post(
@@ -281,9 +289,7 @@ async def fetch_alerts(http: httpx.AsyncClient, stream_pk: str, token: str) -> l
         params: dict[str, str | int] = {"stream_id": stream_pk, "limit": ALERT_PAGE}
         if cursor:
             params["cursor"] = cursor
-        response = await http.get(
-            "/v1/alerts", params=params, headers={"Authorization": f"Bearer {token}"}
-        )
+        response = await http.get("/v1/alerts", params=params, headers=_bearer(token))
         _raise_for_api_error(response)
         page = response.json()
         records += [AlertRecord.model_validate(item) for item in page["items"]]

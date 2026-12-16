@@ -155,8 +155,8 @@ async def _collect(
     )
     if pk is None:
         return collected
-    collected.moments = await fetch_moments(config.http, str(pk))
-    collected.hype = await fetch_hype(config.http, str(pk), duration)
+    collected.moments = await fetch_moments(config.http, str(pk), token)
+    collected.hype = await fetch_hype(config.http, str(pk), token, duration)
     collected.model_calls = await model_usage(config.engine, pk)
     collected.latency_s = await chunk_to_moment_latency(config.engine, pk)
     collected.alerts = await fetch_alerts(config.http, str(pk), token)
@@ -198,7 +198,7 @@ async def run_eval(config: EvalConfig) -> Collected:
         if pk is not None:
             waiting = "the final fuser run"
             if await final_fuser_run_exists(config.engine, pk, config.run_id, last_seq):
-                hype = await fetch_hype(config.http, str(pk), manifest.duration)
+                hype = await fetch_hype(config.http, str(pk), token, manifest.duration)
                 waiting = "the last hype point"
                 if hype_complete(
                     available=hype.available,
