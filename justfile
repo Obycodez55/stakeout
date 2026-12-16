@@ -95,6 +95,9 @@ replay-pull set:
 replay-clean *args:
     uv run stakeout-capture clean {{args}}
 
+sse-load *args:
+    uv run python -m stakeout_api.sse_load {{args}}
+
 capture-worker:
     uv run stakeout-capture worker
 

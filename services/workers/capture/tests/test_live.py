@@ -17,6 +17,7 @@ from sqlalchemy import insert, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from structlog.testing import capture_logs
 
+from stakeout_capture import live as live_module
 from stakeout_capture.live import CaptureWorker, broadcast_live, make_pipeline
 from stakeout_capture.pipeline import CHUNK_BYTES, CapturedFrame
 from stakeout_contracts import CaptureEnded, CaptureRequested, MediaSegment
@@ -454,6 +455,24 @@ async def test_a_broadcast_that_ended_ends_the_stream(
     assert (session.ended_reason, session.last_seq) == ("stream_ended", 0)
     assert await stream_status(database, pk) == "ended"
     assert [e.reason for _, e in await ended(redis)] == ["stream_ended"]
+
+
+async def test_the_stream_reads_ended_by_the_time_capture_ended_is_published(
+    make_worker: MakeWorker, database: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pk = await add_stream(database)
+    seen: list[str] = []
+
+    async def record(*args: Any, **kwargs: Any) -> None:
+        seen.append(await stream_status(database, pk))
+
+    monkeypatch.setattr(live_module, "publish_capture_ended", record)
+    worker = await make_worker(Pipelines(1), live=False)
+
+    await worker.handle_request(request())
+    await eventually(lambda: _no_captures(worker))
+
+    assert seen == ["ended"]
 
 
 async def test_lost_sessions_are_ended_and_live_streams_resume(

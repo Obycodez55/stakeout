@@ -50,7 +50,7 @@ docs/                 # design doc, architecture decision records
 
 ## Local development
 
-Requirements: Docker, Python 3.12 + [uv](https://docs.astral.sh/uv/), Node 22 + [pnpm](https://pnpm.io/), and these command-line tools:
+Requirements: Docker, Python 3.12 + [uv](https://docs.astral.sh/uv/), Node 24 + [pnpm](https://pnpm.io/), and these command-line tools:
 
 ```bash
 brew install just mprocs ffmpeg gitleaks
