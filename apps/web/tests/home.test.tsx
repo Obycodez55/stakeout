@@ -20,6 +20,7 @@ vi.mock("@/lib/server-api", () => ({
 }));
 // Never settles, so what's shown is what the server rendered.
 vi.mock("@/lib/browser-api", () => ({ api: { GET: () => new Promise(() => {}) } }));
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: () => {} }) }));
 
 const follow = (title: string | null, status: string, url = "https://example.com/a.m3u8") => ({
   id: `${title ?? url}-follow`,
@@ -63,6 +64,18 @@ test("lists followed streams with live or ended status, live ones first", async 
     expect.stringMatching(/Broken feed.*Capture failed/),
     expect.stringMatching(/Paused one.*Not capturing/),
   ]);
+});
+
+test("links each followed stream to its page, under a box to add more", async () => {
+  server.userId = "user-1";
+  server.follows = [follow("Cup match", "live")];
+
+  show(await Home());
+
+  expect(screen.getByRole("link", { name: /Cup match/ }).getAttribute("href")).toBe(
+    "/streams/Cup match-stream",
+  );
+  expect(screen.getByRole("textbox", { name: "Stream link" })).toBeTruthy();
 });
 
 test("names a stream without a title by its link", async () => {
