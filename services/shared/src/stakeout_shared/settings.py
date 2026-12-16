@@ -142,6 +142,9 @@ class TriggersSettings(BaseModel):
     verifier_context_s: float = Field(default=30, gt=0)
     max_per_call: int = Field(default=20, ge=1, le=20)
     fire_confidence: float = Field(default=0.85, ge=0, le=1)
+    escalate_confidence: float = Field(default=0.50, ge=0, le=1)
+    confirm_confidence: float = Field(default=0.70, ge=0, le=1)
+    confirmer_context_s: float = Field(default=60, gt=0)
     expiry_grace_s: float = Field(default=60, ge=0)
 
 

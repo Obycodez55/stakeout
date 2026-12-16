@@ -23,7 +23,7 @@ Stakeout is a fixed dataflow, not an agent. Capture → perception → understan
 | Understanding | Segment and stream summaries | `summarizer` | Chained, every ~10 min |
 | Understanding | Transcript embeddings | `embed` | Per transcript chunk |
 | Triggers | Compile a plain-English trigger | `compiler` | Once per trigger, when the user saves it |
-| Triggers | Check a window against triggers | `verifier`, then `summarizer`/strong tier to confirm | Cascade (§4) |
+| Triggers | Check a window against triggers | `verifier`, then `confirmer` for borderline answers | Cascade (§4) |
 | Delivery / app | Catch-up, recap, ask anything | `qa` | Retrieval or tool loop (§7) |
 
 The pipeline owns state, ordering, retries and crash recovery. Model calls are steps inside workers, never the thing that orchestrates them.
@@ -93,7 +93,7 @@ Terms: **zero-shot** is instructions only. **Few-shot** adds worked examples. A 
 | Prompt chaining | Transcript → minute notes → segment summaries → stream summary |
 | Map-reduce summarization | Recaps of long streams: summarize the parts, then the summaries |
 | Model cascade | Non-model prefilter → fast tier → strong tier confirms. Most windows never reach the strong tier |
-| Verification / self-consistency | Strong tier confirms a fast-tier "yes" before an alert. Several samples for borderline cases if evals show it helps |
+| Verification / self-consistency | Strong tier confirms a borderline fast-tier answer before an alert. Several samples for borderline cases if evals show it helps |
 | Reasoning models | Compiler, where correctness beats speed |
 | Multimodal prompts | Frames + transcript + chat stats in one call |
 
