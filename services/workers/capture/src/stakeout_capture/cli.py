@@ -5,6 +5,8 @@ import tempfile
 import uuid
 from pathlib import Path
 
+from botocore.exceptions import BotoCoreError, ClientError
+
 from stakeout_capture.build import build_replay_set
 from stakeout_capture.clean import parse_older_than, run_clean
 from stakeout_capture.ffmpeg import FfmpegMissingError, require_ffmpeg
@@ -21,9 +23,21 @@ from stakeout_capture.replay import (
 )
 from stakeout_capture.synth import generate_source, synth_chat
 from stakeout_shared.logging import configure_logging
-from stakeout_shared.replays import read_manifest
+from stakeout_shared.replays import (
+    ReplayTransferError,
+    check_set_name,
+    pull_media,
+    push_media,
+    read_manifest,
+)
 from stakeout_shared.segments import replay_stream_id
-from stakeout_shared.settings import SettingsError, get_settings
+from stakeout_shared.settings import (
+    ReplayStorageSettings,
+    SettingsError,
+    get_replay_storage_settings,
+    get_settings,
+)
+from stakeout_shared.storage import create_s3_client
 
 SYNTH_NAME = "_synthetic"
 
@@ -54,11 +68,18 @@ def main(argv: list[str] | None = None) -> int:
     clean.add_argument("--set", dest="set_name", help="only runs of this replay set")
     clean.add_argument("--run-id", help="only this run")
     clean.add_argument("--yes", action="store_true", help="delete; the default only lists")
+    for command, text in (
+        ("push", "upload a set's media to the replay bucket"),
+        ("pull", "fetch a set's media from the replay bucket and check it"),
+    ):
+        sub.add_parser(command, help=text).add_argument("name")
     sub.add_parser("worker", help="run the live capture worker")
     args = parser.parse_args(argv)
 
     if args.command == "worker":
         return _worker()
+    if args.command in ("push", "pull"):
+        return _transfer(args.command, args.replays_dir, args.name)
     if args.command == "replay":
         return _replay(args.replays_dir / args.name, args.pace, args.run_id, args.register_only)
     if args.command == "clean":
@@ -88,6 +109,27 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     print(set_dir)
+    return 0
+
+
+def _transfer(command: str, replays_dir: Path, name: str) -> int:
+    move = push_media if command == "push" else pull_media
+
+    async def run(storage: ReplayStorageSettings, set_dir: Path) -> int:
+        manifest = read_manifest(set_dir)
+        async with create_s3_client(storage) as client:
+            return await move(client, storage.bucket, set_dir, manifest)
+
+    try:
+        set_dir = replays_dir / check_set_name(name)
+        count = asyncio.run(run(get_replay_storage_settings(), set_dir))
+    except ClientError as exc:
+        print(f"error: the replay bucket refused the request: {exc}", file=sys.stderr)
+        return 1
+    except (SettingsError, ReplayTransferError, ValueError, OSError, BotoCoreError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    print(f"{command}ed {count} files of {name}")
     return 0
 
 

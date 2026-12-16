@@ -138,13 +138,49 @@ just replay-clean --set my-set --yes
 
 `eval-score` reuses the run's alerts, so a changed trigger text or a new trigger needs a fresh `just eval`. The run fails below 0.80 precision or 0.70 recall across its triggers, or above 8 s engine latency (p90). The report in `evals/results/<set>/<run-id>.json` holds each trigger's compiled form, to tell a compiler miss from a cascade miss. Use the default realtime pace for numbers you keep: with `--pace fast` there is no moment-to-alert time, latency includes queueing, and triggers can expire before a slow model catches up.
 
+### Trigger evals on GitHub
+
+The **Trigger evals** workflow (`trigger-evals.yml`) scores committed sets with the cloud profile. It is started by hand, takes each set's media from a private R2 bucket, and fails when a set misses a threshold. It refuses a set without trigger labels, and more than 60 minutes of sets in total without `allow_long`. The job summary shows the cost from `model_calls`. The compiler samples aren't part of it (`just eval-compiler`).
+
+**One-time setup** (owner):
+
+1. In Cloudflare, enable R2 and create the bucket `stakeout-replays`. Leave public access off: no `r2.dev` URL and no custom domain.
+2. Under R2 → Manage API tokens, create two tokens, each limited to that bucket only: **Object Read only** for GitHub, and **Object Read & Write** for your machine. Each gives an access key ID and a secret access key, shown once. The endpoint is `https://<account-id>.r2.cloudflarestorage.com` (a bucket with a jurisdiction has its own, shown on the same page).
+3. Set the repository secrets, typing each value at the prompt. The two R2 keys are the read-only token's.
+
+   ```bash
+   gh secret set REPLAYS_ENDPOINT
+   gh secret set REPLAYS_ACCESS_KEY
+   gh secret set REPLAYS_SECRET_KEY
+   gh secret set ANTHROPIC_API_KEY
+   gh secret set GROQ_API_KEY
+   ```
+
+4. Only if the bucket has another name: `gh variable set REPLAYS_BUCKET`.
+
+**Publish a set:** put the read and write token in `.env` as `REPLAYS__ENDPOINT`, `REPLAYS__ACCESS_KEY` and `REPLAYS__SECRET_KEY` (see `.env.example`), then:
+
+```bash
+just replay-push my-set
+```
+
+It uploads the media only if every file matches the manifest. Commit the set's `manifest.json` and `labels.json`, never `media/`. After rebuilding or re-recording a set, push it again. `just replay-pull my-set` fetches it on another machine and rejects anything that doesn't match the manifest's sha256.
+
+**Start a run.** GitHub only offers a hand-started workflow once its file is on the default branch. The sets are read from the branch the run uses (`--ref`).
+
+```bash
+gh workflow run trigger-evals.yml -f sets="my-set other-set"
+```
+
+Add `-f allow_long=true` for over 60 minutes in total; `gh run watch` follows the run.
+
 ## CI
 
 - Path filters run only the jobs a change affects (Python, TypeScript, contracts, docs-only). A contracts change runs both languages' jobs.
 - One workflow, `ci.yml`, on every PR and every push to `main`. Its final job, **`ci`**, is the required check: it depends on the others and fails if any of them failed, so jobs can be split or renamed without touching branch protection.
 - Jobs: secret scan (gitleaks, full history) · lint + type-check (both languages) · unit + integration tests · contract drift check · migration drift check *(when it lands)* · synthetic replay check · Docker build *(when it lands)*.
 - `nightly.yml`: contract tests, dependency audit.
-- `trigger-evals.yml`: real replay evals, started by hand (`workflow_dispatch`), with media from the private R2 bucket ([RFC 0003](rfcs/0003-m4-triggers-alerts.md) §9).
+- `trigger-evals.yml`: real replay evals, started by hand (`workflow_dispatch`), with media from the private R2 bucket ([how to run it](#trigger-evals-on-github)).
 - **Every job sets `timeout-minutes`.** Concurrency groups cancel superseded runs on the same PR.
 - The `ci` gate fails if any job failed or was cancelled; a job skipped by its path filter counts as passing. Path filters use `dorny/paths-filter`; the secret scan always runs.
 - Third-party actions are pinned to a full commit SHA with the version in a comment. Runners are pinned (`ubuntu-24.04`, never `-latest`); ffmpeg comes from that image's apt repository and the job prints `ffmpeg -version`. Gitleaks runs as its pinned binary.

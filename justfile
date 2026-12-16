@@ -55,6 +55,12 @@ replay-record stream name *args:
 replay name *args:
     uv run stakeout-capture replay {{name}} {{args}}
 
+replay-push set:
+    uv run stakeout-capture push {{set}}
+
+replay-pull set:
+    uv run stakeout-capture pull {{set}}
+
 replay-clean *args:
     uv run stakeout-capture clean {{args}}
 

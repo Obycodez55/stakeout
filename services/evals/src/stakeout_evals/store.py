@@ -39,7 +39,7 @@ async def final_fuser_run_exists(
     return found is not None
 
 
-async def model_usage(engine: AsyncEngine, pk: uuid.UUID) -> list[ModelUsage]:
+async def model_usage(engine: AsyncEngine, pk: uuid.UUID | None = None) -> list[ModelUsage]:
     query = (
         select(
             ModelCall.role,
@@ -52,10 +52,11 @@ async def model_usage(engine: AsyncEngine, pk: uuid.UUID) -> list[ModelUsage]:
             func.coalesce(func.sum(ModelCall.input_tokens), 0).label("tokens_in"),
             func.coalesce(func.sum(ModelCall.output_tokens), 0).label("tokens_out"),
         )
-        .where(ModelCall.stream_id == pk)
         .group_by(ModelCall.role, ModelCall.provider, ModelCall.model)
         .order_by(ModelCall.role, ModelCall.provider, ModelCall.model)
     )
+    if pk is not None:
+        query = query.where(ModelCall.stream_id == pk)
     async with engine.connect() as conn:
         rows = (await conn.execute(query)).all()
     return [

@@ -43,6 +43,7 @@ jobs:
               - '.python-version'
               - 'justfile'
               - '.github/workflows/ci.yml'
+              - '.github/workflows/trigger-evals.yml'
             contracts:
               - 'packages/contracts/**'
               - 'pyproject.toml'
