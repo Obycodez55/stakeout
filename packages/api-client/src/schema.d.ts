@@ -333,6 +333,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/moments/{moment_id}/feedback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Rate Moment */
+        post: operations["rate_moment_v1_moments__moment_id__feedback_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/push/key": {
         parameters: {
             query?: never;
@@ -624,6 +641,24 @@ export interface components {
             email: string | null;
             /** Telegram Connected */
             telegram_connected: boolean;
+        };
+        /** MomentFeedbackIn */
+        MomentFeedbackIn: {
+            /**
+             * Rating
+             * @enum {integer}
+             */
+            rating: 1 | -1 | 0;
+        };
+        /** MomentFeedbackOut */
+        MomentFeedbackOut: {
+            /**
+             * Moment Id
+             * Format: uuid
+             */
+            moment_id: string;
+            /** Rating */
+            rating: number | null;
         };
         /** MomentOut */
         MomentOut: {
@@ -1684,6 +1719,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FeedbackOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    rate_moment_v1_moments__moment_id__feedback_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                moment_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MomentFeedbackIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MomentFeedbackOut"];
                 };
             };
             /** @description Validation Error */

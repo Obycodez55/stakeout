@@ -9,13 +9,14 @@ const live = vi.hoisted(() => ({
   onMoment: (() => {}) as (moment: unknown) => void,
   onReload: () => {},
   get: vi.fn(),
+  post: vi.fn(),
 }));
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: () => {} }) }));
 vi.mock("@/lib/use-stream-events", () => ({
   useStreamEvents: (_: string, handlers: typeof live) => Object.assign(live, handlers),
 }));
-vi.mock("@/lib/browser-api", () => ({ api: { GET: live.get } }));
+vi.mock("@/lib/browser-api", () => ({ api: { GET: live.get, POST: live.post } }));
 
 const CARD = 100;
 let scrolled = 0;
@@ -32,6 +33,7 @@ const top = (element: Element) => {
 beforeEach(() => {
   scrolled = 0;
   live.get.mockReset();
+  live.post.mockReset();
   vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
     const y = top(this);
     return { top: y, bottom: y + CARD } as DOMRect;
@@ -181,4 +183,56 @@ test("says so when there are no moments yet", () => {
   show([]);
 
   expect(screen.getByText("No moments yet.")).toBeTruthy();
+});
+
+const up = () => screen.getByRole("button", { name: "Good moment" });
+const voted = () => up().getAttribute("aria-pressed");
+const saved = (rating: number | null) => ({ data: { moment_id: "a", rating } });
+
+test("a vote shows at once, is sent, and survives an update to the moment", async () => {
+  live.post.mockResolvedValue(saved(1));
+  show([moment("a", 10)]);
+
+  await settle(() => up().click());
+  const update: Partial<Item> = moment("a", 10, { stream_time_end: 40, title: "Longer" });
+  delete update.my_rating;
+  await arrive(update as Item);
+
+  expect(live.post).toHaveBeenCalledWith("/v1/moments/{moment_id}/feedback", {
+    params: { path: { moment_id: "a" } },
+    body: { rating: 1 },
+  });
+  expect(titles()).toEqual(["Longer"]);
+  expect(voted()).toBe("true");
+});
+
+test("a vote that can't be saved is taken back", async () => {
+  live.post.mockResolvedValue({ error: {} });
+  show([moment("a", 10)]);
+
+  await settle(() => up().click());
+
+  expect(voted()).toBe("false");
+  expect(screen.getByRole("alert").textContent).toBe("Couldn't save your vote.");
+});
+
+test("a reload that was read before the vote doesn't undo it", async () => {
+  const page = (my_rating: number | null) => ({
+    data: { items: [moment("a", 10, { my_rating })], next_cursor: null },
+    response: { status: 200 },
+  });
+  let arriveLate = () => {};
+  live.get
+    .mockImplementationOnce(
+      () => new Promise((resolve) => (arriveLate = () => resolve(page(null)))),
+    )
+    .mockResolvedValue(page(1));
+  live.post.mockResolvedValue(saved(1));
+  show([moment("a", 10)]);
+
+  await settle(() => live.onReload());
+  await settle(() => up().click());
+  await settle(() => arriveLate());
+
+  expect(voted()).toBe("true");
 });

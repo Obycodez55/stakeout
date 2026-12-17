@@ -33,6 +33,11 @@ export function applyMoment(timeline: Timeline, moment: MomentEvent): Timeline {
   return unloaded ? timeline : mergeItems(timeline, [moment]);
 }
 
+export function setRating(timeline: Timeline, id: string, rating: number | null): Timeline {
+  const items = timeline.items.map((i) => (i.id === id ? { ...i, my_rating: rating } : i));
+  return { ...timeline, items };
+}
+
 /** Reads newest pages until they meet what's already loaded, so nothing is skipped over. */
 export async function catchUp(
   read: () => Timeline | undefined,
