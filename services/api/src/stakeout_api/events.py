@@ -13,6 +13,7 @@ from fastapi.responses import StreamingResponse
 from fastapi.sse import format_sse_event
 from pydantic import BaseModel
 from redis.asyncio import Redis
+from redis.exceptions import RedisError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from starlette.types import Receive, Scope, Send
@@ -90,6 +91,14 @@ def _frame(name: str, data: BaseModel | None, entry_id: str) -> bytes:
     )
 
 
+def _log_failure(error: Exception) -> None:
+    # Rendering a traceback blocks the loop, and an outage fails here every second.
+    if isinstance(error, RedisError):
+        log.warning("events.reader_failed", error=str(error))
+    else:
+        log.exception("events.reader_failed")
+
+
 class Hub:
     """One per process: reads the bus once and feeds every connection from memory."""
 
@@ -104,8 +113,8 @@ class Hub:
     async def start(self) -> None:
         try:
             await self._find_positions()
-        except Exception:
-            log.exception("events.reader_failed")
+        except Exception as error:
+            _log_failure(error)
         self.task = asyncio.create_task(self._read())
 
     async def stop(self) -> None:
@@ -155,8 +164,8 @@ class Hub:
                     for entry_id, fields in entries:
                         await self._deliver(stream, _text(entry_id), fields)
                         self.positions[stream] = _text(entry_id)
-            except Exception:
-                log.exception("events.reader_failed")
+            except Exception as error:
+                _log_failure(error)
                 await asyncio.sleep(1)
 
     async def _deliver(self, stream: str, entry_id: str, fields: dict[bytes, bytes]) -> None:
