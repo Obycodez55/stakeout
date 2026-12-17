@@ -5,6 +5,8 @@ import { CircleUserRound } from "lucide-react";
 import Link from "next/link";
 import { startTransition } from "react";
 
+import { signOutHere } from "@/lib/push";
+
 export function AccountMenu({
   email,
   signOutAction,
@@ -38,7 +40,7 @@ export function AccountMenu({
             <Link href="/settings">Settings</Link>
           </Menu.Item>
           <Menu.Item
-            onSelect={() => startTransition(signOutAction)}
+            onSelect={() => startTransition(() => signOutHere(signOutAction))}
             className="cursor-pointer rounded-sm px-2 py-1.5 text-sm outline-none data-highlighted:bg-accent"
           >
             Sign out

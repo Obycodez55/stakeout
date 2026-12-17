@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 
 import { auth, signOut } from "@/auth";
 import { PushSwitch } from "@/components/push-settings";
+import { SignOutButton } from "@/components/sign-out-button";
 import { TelegramSettings } from "@/components/telegram-settings";
 import { serverApi } from "@/lib/server-api";
 
@@ -31,11 +32,7 @@ export default async function Settings() {
       <Section title="Telegram">
         <TelegramSettings initial={me} />
       </Section>
-      <form action={leave}>
-        <button type="submit" className="min-h-11 cursor-pointer rounded-md border px-4">
-          Sign out
-        </button>
-      </form>
+      <SignOutButton signOutAction={leave} />
     </div>
   );
 }

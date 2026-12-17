@@ -76,3 +76,20 @@ function bytes(base64url: string) {
   const base64 = base64url.replace(/-/g, "+").replace(/_/g, "/");
   return Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
 }
+
+// Otherwise the next person at this browser keeps getting these alerts.
+async function dropSubscription() {
+  if (!supported()) return;
+  // Not `ready`, which never resolves without a service worker.
+  const registration = await navigator.serviceWorker.getRegistration();
+  const subscription = await registration?.pushManager.getSubscription();
+  if (!subscription) return;
+  await subscription.unsubscribe();
+  await api.DELETE("/v1/push/subscriptions", { body: { endpoint: subscription.endpoint } });
+}
+
+export async function signOutHere(signOut: () => Promise<void>) {
+  // The server drops a dead subscription by itself, so a failure here mustn't block signing out.
+  await dropSubscription().catch(() => {});
+  await signOut();
+}
