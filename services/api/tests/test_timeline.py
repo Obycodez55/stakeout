@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import insert
+from sqlalchemy import insert, select
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from stakeout_api.app import create_app
@@ -309,3 +309,85 @@ async def test_items_carry_only_the_callers_own_vote(
     items = (await client.get(f"/v1/streams/{pk}/timeline")).json()["items"]
 
     assert [i["my_rating"] for i in items] == [1, -1, None]
+
+
+async def moment_votes(database: AsyncEngine) -> set[tuple[uuid.UUID | None, uuid.UUID, int, str]]:
+    async with database.connect() as conn:
+        rows = await conn.execute(
+            select(Feedback.moment_id, Feedback.user_id, Feedback.rating, Feedback.channel)
+        )
+        return {(row[0], row[1], row[2], row[3]) for row in rows}
+
+
+async def test_a_vote_on_a_moment_is_stored_changed_and_cleared(
+    client: AsyncClient, database: AsyncEngine
+) -> None:
+    pk, run = await add_stream(database, "yt:4t4AQ15yj1M")
+    moment_id = await add_moment(database, pk, run, 1.0, "x")
+    caller = decode_token(client.headers["Authorization"])
+
+    async def vote(rating: int) -> Any:
+        response = await client.post(f"/v1/moments/{moment_id}/feedback", json={"rating": rating})
+        assert response.status_code == 200
+        [item] = (await client.get(f"/v1/streams/{pk}/timeline")).json()["items"]
+        assert response.json() == {"moment_id": str(moment_id), "rating": item["my_rating"]}
+        return item["my_rating"]
+
+    assert await vote(1) == 1
+    assert await moment_votes(database) == {(moment_id, caller, 1, "web")}
+    assert await vote(-1) == -1
+    assert await vote(-1) == -1
+    assert await moment_votes(database) == {(moment_id, caller, -1, "web")}
+    assert await vote(0) is None
+    assert await vote(0) is None
+    assert await moment_votes(database) == set()
+
+
+async def test_voting_leaves_other_users_votes_alone(
+    client: AsyncClient, database: AsyncEngine
+) -> None:
+    pk, run = await add_stream(database, "yt:4t4AQ15yj1M")
+    moment_id = await add_moment(database, pk, run, 1.0, "x")
+    caller = decode_token(client.headers["Authorization"])
+    async with database.begin() as conn:
+        other = await conn.scalar(insert(User).returning(User.id))
+        await conn.execute(
+            insert(Feedback).values(user_id=other, moment_id=moment_id, rating=1, channel="web")
+        )
+    url = f"/v1/moments/{moment_id}/feedback"
+
+    await client.post(url, json={"rating": -1})
+    assert await moment_votes(database) == {
+        (moment_id, other, 1, "web"),
+        (moment_id, caller, -1, "web"),
+    }
+
+    await client.post(url, json={"rating": 0})
+    assert await moment_votes(database) == {(moment_id, other, 1, "web")}
+
+
+@pytest.mark.parametrize("rating", [1, 0])
+async def test_a_vote_on_an_unknown_moment_is_404(client: AsyncClient, rating: int) -> None:
+    missing = uuid.uuid4()
+    response = await client.post(f"/v1/moments/{missing}/feedback", json={"rating": rating})
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "MOMENT_NOT_FOUND"
+
+
+@pytest.mark.parametrize("body", [{"rating": 2}, {}])
+async def test_a_rating_other_than_up_down_or_clear_is_rejected(
+    client: AsyncClient, database: AsyncEngine, body: dict[str, int]
+) -> None:
+    pk, run = await add_stream(database, "yt:4t4AQ15yj1M")
+    moment_id = await add_moment(database, pk, run, 1.0, "x")
+    response = await client.post(f"/v1/moments/{moment_id}/feedback", json=body)
+    assert response.status_code == 422
+    assert await moment_votes(database) == set()
+
+
+async def test_voting_needs_a_token(client: AsyncClient, database: AsyncEngine) -> None:
+    pk, run = await add_stream(database, "yt:4t4AQ15yj1M")
+    moment_id = await add_moment(database, pk, run, 1.0, "x")
+    del client.headers["Authorization"]
+    response = await client.post(f"/v1/moments/{moment_id}/feedback", json={"rating": 1})
+    assert response.status_code == 401

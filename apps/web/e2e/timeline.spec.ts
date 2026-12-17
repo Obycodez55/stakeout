@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { env } from "../playwright.config";
 import { freshEmail, signIn } from "./sign-in";
@@ -95,4 +95,43 @@ test("moments appear, extend and arrive late without the reader losing their pla
     await expect(card(page, "Seeded 0")).toBeInViewport({ timeout: 100 });
   }).toPass();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+});
+
+test("a vote survives a reload, changes, clears and stays private", async ({ page, browser }) => {
+  await signIn(page, freshEmail());
+  await expect(page.getByRole("button", { name: "Account" })).toBeVisible();
+  const streamId = await followStream(page);
+  store(streamId, moment("Rate me", 100));
+  await page.goto(`/streams/${streamId}`);
+  const up = (on: Page) => card(on, "Rate me").getByRole("button", { name: "Good moment" });
+  const down = (on: Page) => card(on, "Rate me").getByRole("button", { name: "Bad moment" });
+  async function tap(button: Locator) {
+    const stored = page.waitForResponse(
+      (r) => r.url().endsWith("/feedback") && r.request().method() === "POST",
+    );
+    await button.click();
+    expect((await stored).status()).toBe(200);
+  }
+  async function expectAfterReload(liked: boolean, disliked: boolean) {
+    await page.reload();
+    await expect(up(page)).toHaveAttribute("aria-pressed", String(liked));
+    await expect(down(page)).toHaveAttribute("aria-pressed", String(disliked));
+  }
+
+  await tap(up(page));
+  await expectAfterReload(true, false);
+
+  const context = await browser.newContext();
+  const other = await context.newPage();
+  await signIn(other, freshEmail());
+  await expect(other.getByRole("button", { name: "Account" })).toBeVisible();
+  await other.goto(`/streams/${streamId}`);
+  await expect(up(other)).toHaveAttribute("aria-pressed", "false");
+  await expect(down(other)).toHaveAttribute("aria-pressed", "false");
+  await context.close();
+
+  await tap(down(page));
+  await expectAfterReload(false, true);
+  await tap(down(page));
+  await expectAfterReload(false, false);
 });

@@ -10,7 +10,13 @@ afterEach(() => {
 });
 
 const card = (fields = {}, startedAt: string | null = null) =>
-  render(<MomentCard moment={moment("a", 3733, fields)} broadcastStartedAt={startedAt} />);
+  render(
+    <MomentCard
+      moment={moment("a", 3733, fields)}
+      broadcastStartedAt={startedAt}
+      onRate={vi.fn()}
+    />,
+  );
 
 test("shows the stream time, kind, title, detail, first quote and hype", () => {
   const quote = (text: string) => ({
@@ -74,7 +80,9 @@ test("an HLS card has no link", () => {
 
 test("an extension highlights the card for a moment", () => {
   vi.useFakeTimers();
-  const { rerender } = render(<MomentCard moment={moment("a", 10)} broadcastStartedAt={null} />);
+  const { rerender } = render(
+    <MomentCard moment={moment("a", 10)} broadcastStartedAt={null} onRate={vi.fn()} />,
+  );
   const highlighted = () => screen.getByRole("article").hasAttribute("data-updated");
   expect(highlighted()).toBe(false);
 
@@ -82,10 +90,77 @@ test("an extension highlights the card for a moment", () => {
     <MomentCard
       moment={moment("a", 10, { stream_time_end: 40, title: "Longer" })}
       broadcastStartedAt={null}
+      onRate={vi.fn()}
     />,
   );
 
   expect(highlighted()).toBe(true);
   act(() => vi.advanceTimersByTime(3000));
   expect(highlighted()).toBe(false);
+});
+
+const up = () => screen.getByRole("button", { name: "Good moment" });
+const down = () => screen.getByRole("button", { name: "Bad moment" });
+const pressed = () => [up(), down()].map((button) => button.getAttribute("aria-pressed"));
+
+function votable(my_rating: number | null, onRate = vi.fn(() => Promise.resolve())) {
+  render(
+    <MomentCard
+      moment={moment("a", 10, { my_rating })}
+      broadcastStartedAt={null}
+      onRate={onRate}
+    />,
+  );
+  return onRate;
+}
+
+test.each([
+  [null, ["false", "false"]],
+  [1, ["true", "false"]],
+  [-1, ["false", "true"]],
+])("a rating of %s shows as pressed buttons %s", (rating, expected) => {
+  votable(rating);
+
+  expect(pressed()).toEqual(expected);
+});
+
+test.each([
+  [null, up, 1],
+  [null, down, -1],
+  [1, down, -1],
+  [1, up, 0],
+  [-1, down, 0],
+])("from %s, a tap sends the new rating", async (rating, button, sent) => {
+  const onRate = votable(rating);
+
+  await act(async () => button().click());
+
+  expect(onRate).toHaveBeenCalledWith(sent);
+});
+
+test("a second tap waits for the first to be saved", async () => {
+  let saved = () => {};
+  const onRate = votable(
+    null,
+    vi.fn(() => new Promise<void>((resolve) => (saved = resolve))),
+  );
+
+  await act(async () => up().click());
+  await act(async () => down().click());
+  expect(onRate).toHaveBeenCalledTimes(1);
+
+  await act(async () => saved());
+  await act(async () => down().click());
+  expect(onRate).toHaveBeenCalledTimes(2);
+});
+
+test("says when a vote couldn't be saved", async () => {
+  votable(
+    null,
+    vi.fn(() => Promise.reject(new Error("offline"))),
+  );
+
+  await act(async () => up().click());
+
+  expect(screen.getByRole("alert").textContent).toBe("Couldn't save your vote.");
 });

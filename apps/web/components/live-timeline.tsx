@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
-import { MomentCard } from "@/components/moment-card";
+import { MomentCard, type Rating } from "@/components/moment-card";
 import { scrolledPast, ScrollAnchor } from "@/components/scroll-anchor";
 import { api } from "@/lib/browser-api";
 import {
@@ -12,6 +12,7 @@ import {
   catchUp,
   compareMoments,
   mergeItems,
+  setRating,
   type Timeline,
   type TimelineMoment,
 } from "@/lib/timeline";
@@ -54,6 +55,26 @@ export function LiveTimeline({ streamId, broadcastStartedAt, initial }: Props) {
     // The header is rendered on the server.
     onStatus: () => router.refresh(),
   });
+
+  async function rate(momentId: string, rating: Rating) {
+    const before = read()?.items.find((item) => item.id === momentId)?.my_rating ?? null;
+    const show = (value: number | null) =>
+      client.setQueryData<Timeline>(queryKey, (old) => old && setRating(old, momentId, value));
+    show(rating || null);
+    const { data } = await api
+      .POST("/v1/moments/{moment_id}/feedback", {
+        params: { path: { moment_id: momentId } },
+        body: { rating },
+      })
+      .catch(() => ({ data: undefined }));
+    if (!data) {
+      show(before);
+      throw new Error("Couldn't save the vote");
+    }
+    // A reload still under way may have been read before the vote was stored, so start it over.
+    if (client.isFetching({ queryKey })) void refetch();
+    show(data.rating);
+  }
 
   const older = useMutation({
     mutationFn: async (cursor: string) => {
@@ -105,7 +126,11 @@ export function LiveTimeline({ streamId, broadcastStartedAt, initial }: Props) {
           <ol className="space-y-3">
             {data.items.map((moment) => (
               <li key={moment.id}>
-                <MomentCard moment={moment} broadcastStartedAt={broadcastStartedAt} />
+                <MomentCard
+                  moment={moment}
+                  broadcastStartedAt={broadcastStartedAt}
+                  onRate={(rating) => rate(moment.id, rating)}
+                />
               </li>
             ))}
           </ol>

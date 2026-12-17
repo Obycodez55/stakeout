@@ -1,5 +1,6 @@
 "use client";
 
+import { ThumbsDown, ThumbsUp } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { formatStreamTime, type TimelineMoment } from "@/lib/timeline";
@@ -7,12 +8,16 @@ import { cn } from "@/lib/utils";
 
 const HIGHLIGHT_MS = 2000;
 
+export type Rating = 1 | -1 | 0;
+
 interface Props {
   moment: TimelineMoment;
   broadcastStartedAt: string | null;
+  /** Rejects when the vote wasn't saved. */
+  onRate: (rating: Rating) => Promise<void>;
 }
 
-export function MomentCard({ moment, broadcastStartedAt }: Props) {
+export function MomentCard({ moment, broadcastStartedAt, onRate }: Props) {
   const version = `${moment.stream_time_end} ${moment.title}`;
   const [shown, setShown] = useState(version);
   const [updated, setUpdated] = useState(false);
@@ -52,12 +57,64 @@ export function MomentCard({ moment, broadcastStartedAt }: Props) {
           {quote}
         </blockquote>
       )}
-      <WatchLink moment={moment} broadcastStartedAt={broadcastStartedAt} />
+      <div className="flex flex-wrap items-center gap-2">
+        <WatchLink moment={moment} broadcastStartedAt={broadcastStartedAt} />
+        <Votes rating={moment.my_rating} onRate={onRate} />
+      </div>
     </article>
   );
 }
 
-function WatchLink({ moment, broadcastStartedAt }: Props) {
+const VOTES = [
+  { value: 1, label: "Good moment", Icon: ThumbsUp },
+  { value: -1, label: "Bad moment", Icon: ThumbsDown },
+] as const;
+
+function Votes({ rating, onRate }: { rating: number | null; onRate: Props["onRate"] }) {
+  const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  async function vote(value: 1 | -1) {
+    // Two requests in flight could be stored in either order.
+    if (saving) return;
+    setSaving(true);
+    setFailed(false);
+    try {
+      await onRate(rating === value ? 0 : value);
+    } catch {
+      setFailed(true);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="ml-auto flex items-center gap-1">
+      {failed && (
+        <p role="alert" className="text-sm text-destructive">
+          Couldn&apos;t save your vote.
+        </p>
+      )}
+      {VOTES.map(({ value, label, Icon }) => (
+        <button
+          key={value}
+          type="button"
+          aria-label={label}
+          aria-pressed={rating === value}
+          onClick={() => void vote(value)}
+          className={cn(
+            "flex size-10 items-center justify-center rounded-md text-muted-foreground hover:bg-muted",
+            rating === value && "bg-muted text-foreground",
+          )}
+        >
+          <Icon aria-hidden className={cn("size-4", rating === value && "fill-current")} />
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function WatchLink({ moment, broadcastStartedAt }: Pick<Props, "moment" | "broadcastStartedAt">) {
   if (!moment.deep_link) return null;
   return (
     <a
