@@ -1,50 +1,13 @@
-import { execFileSync } from "node:child_process";
-
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-import { env } from "../playwright.config";
 import { freshEmail, signIn } from "./sign-in";
+import { card, followStream, moment, seed } from "./stream";
 
-const apiUrl = env.NEXT_PUBLIC_API_URL;
-
-const moment = (title: string, start: number, fields: { id?: string; end?: number } = {}) => ({
-  id: crypto.randomUUID(),
-  title,
-  start,
-  end: start + 5,
-  publish: false,
-  ...fields,
-});
-
-function store(streamId: string, ...moments: ReturnType<typeof moment>[]) {
-  execFileSync(
-    "uv",
-    ["run", "python", "apps/web/e2e/moments.py", streamId, JSON.stringify(moments)],
-    {
-      cwd: "../..",
-      env: { ...process.env, ...env },
-      stdio: ["ignore", "ignore", "inherit"],
-    },
-  );
-}
+const store = (streamId: string, ...moments: ReturnType<typeof moment>[]) =>
+  seed("moments.py", streamId, moments);
 
 const announce = (streamId: string, ...moments: ReturnType<typeof moment>[]) =>
   store(streamId, ...moments.map((m) => ({ ...m, publish: true })));
-
-async function followStream(page: Page): Promise<string> {
-  const { token } = await (await page.request.get("/api/token")).json();
-  const followed = await page.request.post(`${apiUrl}/v1/follows`, {
-    headers: { Authorization: `Bearer ${token}` },
-    data: { url: `https://example.com/${crypto.randomUUID()}.m3u8` },
-  });
-  expect(followed.status()).toBe(201);
-  return (await followed.json()).stream.id;
-}
-
-const card = (page: Page, title: string) =>
-  page
-    .getByRole("article")
-    .filter({ has: page.getByRole("heading", { name: title, exact: true }) });
 
 test("moments appear, extend and arrive late without the reader losing their place", async ({
   page,

@@ -202,3 +202,52 @@ async def test_a_moment_touching_a_window_edge_only_gets_the_window_it_is_in(
     moment = await add_moment(database, pk, run, 4.0, 10.0)
     items: Any = (await client.get(f"/v1/streams/{pk}/timeline")).json()["items"]
     assert {i["id"]: i["hype"] for i in items} == {str(moment): 20}
+
+
+async def test_hype_buckets_carry_the_highest_score_and_the_bucket_bounds(
+    client: AsyncClient, database: AsyncEngine
+) -> None:
+    pk, _ = await add_stream(database, "yt:a")
+    await add_points(database, pk, {0: 10, 10: 90, 20: 40, 30: 5, 70: 60})
+
+    response = await client.get(f"/v1/streams/{pk}/hype", params={"bucket": 30})
+
+    assert response.json() == {
+        "items": [
+            {"window_start": 0, "window_end": 30, "score": 90},
+            {"window_start": 30, "window_end": 60, "score": 5},
+            {"window_start": 60, "window_end": 90, "score": 60},
+        ]
+    }
+
+
+async def test_a_twelve_hour_stream_fits_in_one_bucketed_request(
+    client: AsyncClient, database: AsyncEngine
+) -> None:
+    pk, _ = await add_stream(database, "yt:a")
+    await add_points(database, pk, {i * 10: i % 100 for i in range(12 * 360)})
+
+    response = await client.get(f"/v1/streams/{pk}/hype", params={"bucket": 50})
+
+    assert response.status_code == 200
+    assert len(response.json()["items"]) == 864
+
+
+@pytest.mark.parametrize("bucket", [0, 5, 15, 610])
+async def test_hype_refuses_a_bucket_that_is_not_a_step_of_ten_up_to_ten_minutes(
+    client: AsyncClient, database: AsyncEngine, bucket: int
+) -> None:
+    pk, _ = await add_stream(database, "yt:a")
+    response = await client.get(f"/v1/streams/{pk}/hype", params={"bucket": bucket})
+    assert response.status_code == 422
+
+
+async def test_a_stream_says_where_its_hype_ends(
+    client: AsyncClient, database: AsyncEngine
+) -> None:
+    pk, _ = await add_stream(database, "yt:a")
+    assert (await client.get(f"/v1/streams/{pk}")).json()["hype_end"] is None
+
+    await add_points(database, pk, {0: 10, 500: 20})
+
+    assert (await client.get(f"/v1/streams/{pk}")).json()["hype_end"] == 510

@@ -725,6 +725,8 @@ export interface components {
              */
             updated_at: string;
             capture: components["schemas"]["Capture"];
+            /** Hype End */
+            hype_end?: number | null;
         };
         /** StreamPreview */
         StreamPreview: {
@@ -1355,6 +1357,7 @@ export interface operations {
             query?: {
                 from?: number | null;
                 to?: number | null;
+                bucket?: number | null;
             };
             header?: never;
             path: {

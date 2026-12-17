@@ -5,6 +5,7 @@ import { useEffect, useEffectEvent } from "react";
 
 import { apiUrl } from "./api-url";
 import { tokens } from "./browser-api";
+import type { HypePoint } from "./hype";
 import type { MomentEvent } from "./timeline";
 
 export function retryDelay(failures: number, random = Math.random()): number {
@@ -14,13 +15,16 @@ export function retryDelay(failures: number, random = Math.random()): number {
 
 interface Handlers {
   onMoment: (moment: MomentEvent) => void;
+  onHype: (point: HypePoint) => void;
   /** Events may have been missed: read the stream's data again over REST. */
   onReload: () => void;
   onStatus: () => void;
 }
 
-export function useStreamEvents(streamId: string, { onMoment, onReload, onStatus }: Handlers) {
+export function useStreamEvents(streamId: string, handlers: Handlers) {
+  const { onMoment, onHype, onReload, onStatus } = handlers;
   const moment = useEffectEvent(onMoment);
+  const hype = useEffectEvent(onHype);
   const reload = useEffectEvent(onReload);
   const status = useEffectEvent(onStatus);
 
@@ -51,8 +55,7 @@ export function useStreamEvents(streamId: string, { onMoment, onReload, onStatus
       on("moment", (data) => moment(JSON.parse(data)));
       on("reset", () => reload());
       on("status", () => status());
-      // Nothing shows this yet, but resuming from it keeps a quiet timeline resumable.
-      on("hype");
+      on("hype", (data) => hype(JSON.parse(data)));
       // Its own retry is a fixed wait; a new source lets the wait grow.
       source.onerror = () => {
         source.close();

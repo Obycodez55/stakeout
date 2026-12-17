@@ -19,6 +19,7 @@ vi.mock("@/lib/use-stream-events", () => ({
   useStreamEvents: (_: string, handlers: typeof live) => Object.assign(live, handlers),
 }));
 
+vi.mock("@/components/hype-graph", () => ({ HypeGraph: () => null }));
 vi.mock("@/auth", () => ({
   auth: async () => server.userId && { user: { id: server.userId } },
 }));
@@ -27,7 +28,7 @@ vi.mock("@/lib/server-api", () => ({
     GET: async (path: string) =>
       path === "/v1/follows"
         ? { data: { items: server.follows }, response: { status: 200 } }
-        : path.endsWith("/timeline")
+        : path.endsWith("/timeline") || path.endsWith("/hype")
           ? { data: { items: [], next_cursor: null }, response: { status: 200 } }
           : {
               data: server.status === 200 ? server.stream : undefined,

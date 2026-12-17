@@ -36,7 +36,7 @@ const tick = (ms = 0) => act(() => vi.advanceTimersByTimeAsync(ms));
 const event = (name: string, data: unknown, id: string) =>
   `event: ${name}\nid: ${id}\ndata: ${JSON.stringify(data)}\n\n`;
 
-const handlers = { onMoment: vi.fn(), onReload: vi.fn(), onStatus: vi.fn() };
+const handlers = { onMoment: vi.fn(), onHype: vi.fn(), onReload: vi.fn(), onStatus: vi.fn() };
 const listen = () => renderHook(() => useStreamEvents("stream-1", handlers));
 
 beforeEach(() => {
@@ -47,6 +47,7 @@ beforeEach(() => {
   handlers.onMoment.mockClear();
   handlers.onReload.mockClear();
   handlers.onStatus.mockClear();
+  handlers.onHype.mockClear();
 });
 afterEach(() => {
   cleanup();
@@ -146,4 +147,15 @@ test("says when the stream's status changes", async () => {
   await tick();
 
   expect(handlers.onStatus).toHaveBeenCalledTimes(1);
+});
+
+test("hands over hype points", async () => {
+  listen();
+  await tick();
+  const point = { window_start: 10, window_end: 20, score: 70 };
+
+  send(event("hype", point, "102-0"));
+  await tick();
+
+  expect(handlers.onHype).toHaveBeenCalledWith(point);
 });

@@ -4,18 +4,22 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
+import { HypeGraph } from "@/components/hype-graph";
 import { MomentCard, type Rating } from "@/components/moment-card";
 import { scrolledPast, ScrollAnchor } from "@/components/scroll-anchor";
 import { api } from "@/lib/browser-api";
+import { foldPoint, hypeKey, type HypeSeries } from "@/lib/hype";
 import {
   applyMoment,
   catchUp,
   compareMoments,
+  formatStreamTime,
   mergeItems,
   setRating,
   type Timeline,
   type TimelineMoment,
 } from "@/lib/timeline";
+import { useMomentJump } from "@/lib/use-moment-jump";
 import { useStreamEvents } from "@/lib/use-stream-events";
 
 const PAGE_SIZE = 20;
@@ -25,9 +29,17 @@ interface Props {
   broadcastStartedAt: string | null;
   /** The server's first page, newest first. */
   initial?: Timeline;
+  initialHype?: HypeSeries;
+  hypeEnd?: number | null;
 }
 
-export function LiveTimeline({ streamId, broadcastStartedAt, initial }: Props) {
+export function LiveTimeline({
+  streamId,
+  broadcastStartedAt,
+  initial,
+  initialHype,
+  hypeEnd = null,
+}: Props) {
   const client = useQueryClient();
   const router = useRouter();
   const queryKey = ["timeline", streamId];
@@ -51,7 +63,12 @@ export function LiveTimeline({ streamId, broadcastStartedAt, initial }: Props) {
   useStreamEvents(streamId, {
     onMoment: (moment) =>
       client.setQueryData<Timeline>(queryKey, (old) => old && applyMoment(old, moment)),
-    onReload: () => void refetch(),
+    onHype: (point) =>
+      client.setQueryData<HypeSeries>(hypeKey(streamId), (old) => old && foldPoint(old, point)),
+    onReload: () => {
+      void refetch();
+      void client.refetchQueries({ queryKey: hypeKey(streamId) });
+    },
     // The header is rendered on the server.
     onStatus: () => router.refresh(),
   });
@@ -101,6 +118,8 @@ export function LiveTimeline({ streamId, broadcastStartedAt, initial }: Props) {
 
   const list = useRef<HTMLDivElement>(null);
   const unseen = useUnseen(list, data?.items ?? []);
+  const { selection, jumpTo, showNearest } = useMomentJump(streamId, data?.items);
+  const selected = new Set(selection?.ids);
 
   if (!data) {
     return isError ? (
@@ -116,20 +135,31 @@ export function LiveTimeline({ streamId, broadcastStartedAt, initial }: Props) {
         <button
           type="button"
           onClick={() => list.current?.scrollIntoView()}
-          className="fixed top-[calc(env(safe-area-inset-top)+0.75rem)] left-1/2 z-10 -translate-x-1/2 rounded-full bg-primary px-4 py-2 text-sm font-medium text-primary-foreground shadow-lg"
+          // Below the hype strip that sticks to the top of a phone.
+          className="fixed top-[calc(env(safe-area-inset-top)+0.75rem)] left-1/2 z-10 -translate-x-1/2 rounded-full bg-primary px-4 py-2 text-sm font-medium text-primary-foreground shadow-lg max-sm:top-[calc(env(safe-area-inset-top)+9.5rem)]"
         >
           {unseen} new {unseen === 1 ? "moment" : "moments"}
         </button>
       )}
+      <HypeGraph
+        streamId={streamId}
+        streamEnd={hypeEnd}
+        initial={initialHype}
+        selected={selection?.time ?? null}
+        onSelect={jumpTo}
+      >
+        <JumpNotice selection={selection} onNearest={showNearest} />
+      </HypeGraph>
       <ScrollAnchor listRef={list}>
         {data.items.length ? (
           <ol className="space-y-3">
             {data.items.map((moment) => (
-              <li key={moment.id}>
+              <li key={moment.id} className="scroll-mt-44 sm:scroll-mt-4">
                 <MomentCard
                   moment={moment}
                   broadcastStartedAt={broadcastStartedAt}
                   onRate={(rating) => rate(moment.id, rating)}
+                  selected={selected.has(moment.id)}
                 />
               </li>
             ))}
@@ -149,6 +179,37 @@ export function LiveTimeline({ streamId, broadcastStartedAt, initial }: Props) {
         </button>
       )}
     </section>
+  );
+}
+
+function JumpNotice({
+  selection,
+  onNearest,
+}: {
+  selection: ReturnType<typeof useMomentJump>["selection"];
+  onNearest: () => void;
+}) {
+  if (!selection || selection.ids.length || selection.status === "loading") return null;
+  if (selection.status === "failed") {
+    return (
+      <p role="alert" className="text-sm text-destructive">
+        Couldn&apos;t load those moments. Tap again to retry.
+      </p>
+    );
+  }
+  return (
+    <p role="status" className="text-sm text-muted-foreground">
+      No moments here.{" "}
+      {selection.nearest && (
+        <button
+          type="button"
+          onClick={onNearest}
+          className="cursor-pointer font-medium text-foreground underline underline-offset-4"
+        >
+          Show the nearest, at {formatStreamTime(selection.nearest.stream_time_start)}
+        </button>
+      )}
+    </p>
   );
 }
 

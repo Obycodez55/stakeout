@@ -15,9 +15,11 @@ interface Props {
   broadcastStartedAt: string | null;
   /** Rejects when the vote wasn't saved. */
   onRate: (rating: Rating) => Promise<void>;
+  /** One of the moments picked on the hype graph. */
+  selected?: boolean;
 }
 
-export function MomentCard({ moment, broadcastStartedAt, onRate }: Props) {
+export function MomentCard({ moment, broadcastStartedAt, onRate, selected }: Props) {
   const version = `${moment.stream_time_end} ${moment.title}`;
   const [shown, setShown] = useState(version);
   const [updated, setUpdated] = useState(false);
@@ -36,9 +38,11 @@ export function MomentCard({ moment, broadcastStartedAt, onRate }: Props) {
     <article
       data-moment-id={moment.id}
       data-updated={updated || undefined}
+      data-selected={selected || undefined}
       className={cn(
         "space-y-2 rounded-lg border bg-card p-4 transition-colors duration-700",
         updated && "border-signal",
+        selected && "border-signal ring-1 ring-signal",
       )}
     >
       <p className="flex items-center gap-2 text-sm text-muted-foreground">
