@@ -100,7 +100,7 @@ function PreviewCard({ url, preview }: { url: string; preview: Preview }) {
     },
     onSuccess: ({ stream }) => {
       void queries.invalidateQueries({ queryKey: ["follows"] });
-      router.push(`/streams/${stream.id}`);
+      router.push(`/streams/${stream.id}#new-trigger`);
     },
   });
 

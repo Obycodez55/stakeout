@@ -27,14 +27,6 @@ export const env = {
   NEXT_TELEMETRY_DISABLED: "1",
 };
 
-// `just dev` serves the API on a fixed port, so it's started here through the app factory.
-const serveApi = [
-  "import uvicorn",
-  "from stakeout_api.app import create_app",
-  "from stakeout_shared.settings import get_settings",
-  `uvicorn.run(create_app(get_settings()), port=${apiPort}, timeout_graceful_shutdown=1)`,
-].join("; ");
-
 export default defineConfig({
   testDir: "./e2e",
   forbidOnly: !!process.env.CI,
@@ -42,7 +34,8 @@ export default defineConfig({
   projects: [{ name: "chromium", use: devices["Desktop Chrome"] }],
   webServer: [
     {
-      command: `uv run python -c '${serveApi}'`,
+      // `just dev` serves the API on a fixed port and compiles triggers with a model.
+      command: `uv run python apps/web/e2e/serve_api.py ${apiPort}`,
       url: `${api}/health`,
       cwd: "../..",
       env,

@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 
 import { platformName, Status } from "@/components/stream-status";
+import { triggersQuery } from "@/lib/account-queries";
 import { errorMessage } from "@/lib/api-error";
 import { api } from "@/lib/browser-api";
 
@@ -15,6 +16,7 @@ export function StreamHeader({ stream, followed }: { stream: Stream; followed: b
   const router = useRouter();
   const queries = useQueryClient();
   const [following, setFollowing] = useState(followed);
+  const [losing, setLosing] = useState(0);
   const toggle = useMutation({
     mutationFn: async () => {
       const failed = `Couldn't ${following ? "unfollow" : "follow"} that stream. Try again in a moment.`;
@@ -31,11 +33,33 @@ export function StreamHeader({ stream, followed }: { stream: Stream; followed: b
       return !following;
     },
     onSuccess: (now) => {
+      setLosing(0);
       setFollowing(now);
       void queries.invalidateQueries({ queryKey: ["follows"] });
+      void queries.invalidateQueries({ queryKey: ["triggers", stream.id] });
       router.refresh();
     },
   });
+
+  // Unfollowing deletes the triggers, so they're counted afresh before it happens.
+  const count = useMutation({
+    mutationFn: async () => {
+      const { items } = await queries
+        .fetchQuery({ ...triggersQuery(stream.id), staleTime: 0, retry: false })
+        .catch(() => {
+          throw new Error("Couldn't unfollow that stream. Try again in a moment.");
+        });
+      return items.length;
+    },
+    onSuccess: (triggers) => (triggers ? setLosing(triggers) : toggle.mutate()),
+  });
+  const failed = toggle.error ?? count.error;
+
+  function press() {
+    toggle.reset();
+    if (following) count.mutate();
+    else toggle.mutate();
+  }
 
   return (
     <section aria-label="Stream" className="space-y-2">
@@ -49,16 +73,38 @@ export function StreamHeader({ stream, followed }: { stream: Stream; followed: b
         </div>
         <button
           type="button"
-          onClick={() => toggle.mutate()}
-          disabled={toggle.isPending}
+          onClick={press}
+          disabled={toggle.isPending || count.isPending || losing > 0}
           className="shrink-0 cursor-pointer rounded-md border border-input px-3 py-1.5 text-sm font-medium hover:bg-accent disabled:cursor-default disabled:opacity-50"
         >
           {following ? "Unfollow" : "Follow"}
         </button>
       </div>
-      {toggle.isError && (
+      {losing > 0 && (
+        <div role="group" aria-label="Confirm unfollow" className="space-y-2 text-sm">
+          <p>Unfollowing deletes your {losing === 1 ? "1 trigger" : `${losing} triggers`}.</p>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => toggle.mutate()}
+              disabled={toggle.isPending}
+              className="min-h-11 cursor-pointer rounded-md border border-destructive px-3 font-medium text-destructive disabled:cursor-default disabled:opacity-50"
+            >
+              Unfollow and delete
+            </button>
+            <button
+              type="button"
+              onClick={() => setLosing(0)}
+              className="min-h-11 cursor-pointer rounded-md border border-input px-3 font-medium hover:bg-accent"
+            >
+              Keep following
+            </button>
+          </div>
+        </div>
+      )}
+      {failed && (
         <p role="alert" className="text-sm text-destructive">
-          {toggle.error.message}
+          {failed.message}
         </p>
       )}
     </section>
