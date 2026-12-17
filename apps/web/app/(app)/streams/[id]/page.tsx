@@ -5,6 +5,7 @@ import { LiveTimeline } from "@/components/live-timeline";
 import { PushOffer } from "@/components/push-settings";
 import { StreamHeader } from "@/components/stream-header";
 import { StreamSettings } from "@/components/stream-settings";
+import { bucketFor } from "@/lib/hype";
 import { serverApi } from "@/lib/server-api";
 
 export default async function StreamPage({ params }: PageProps<"/streams/[id]">) {
@@ -12,13 +13,25 @@ export default async function StreamPage({ params }: PageProps<"/streams/[id]">)
   if (!userId) redirect("/signin");
   const { id } = await params;
   const api = serverApi(userId);
-  const [{ data: stream, response }, { data: follows }, { data: timeline }] = await Promise.all([
-    api.GET("/v1/streams/{id}", { params: { path: { id } } }),
-    api.GET("/v1/follows"),
-    api.GET("/v1/streams/{id}/timeline", {
-      params: { path: { id }, query: { order: "desc" } },
-    }),
-  ]);
+  const streamRequest = api.GET("/v1/streams/{id}", { params: { path: { id } } });
+  // How long the stream's hype is decides how coarsely to ask for it.
+  const hypeRequest = streamRequest.then(async ({ data }) => {
+    if (!data) return undefined;
+    const bucket = bucketFor(data.hype_end ?? 0);
+    const hype = await api.GET("/v1/streams/{id}/hype", {
+      params: { path: { id }, query: { bucket } },
+    });
+    return hype.data && { bucket, items: hype.data.items };
+  });
+  const [{ data: stream, response }, { data: follows }, { data: timeline }, hype] =
+    await Promise.all([
+      streamRequest,
+      api.GET("/v1/follows"),
+      api.GET("/v1/streams/{id}/timeline", {
+        params: { path: { id }, query: { order: "desc" } },
+      }),
+      hypeRequest,
+    ]);
   // A malformed id is refused as invalid rather than missing.
   if (response.status === 404 || response.status === 422) notFound();
   if (!stream || !follows) throw new Error(`Couldn't load the stream (${response.status})`);
@@ -36,6 +49,8 @@ export default async function StreamPage({ params }: PageProps<"/streams/[id]">)
         streamId={stream.id}
         broadcastStartedAt={stream.broadcast_started_at}
         initial={timeline}
+        initialHype={hype}
+        hypeEnd={stream.hype_end}
       />
     </div>
   );

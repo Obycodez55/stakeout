@@ -10,9 +10,11 @@ const HIGHLIGHT_MS = 2000;
 interface Props {
   moment: TimelineMoment;
   broadcastStartedAt: string | null;
+  /** One of the moments picked on the hype graph. */
+  selected?: boolean;
 }
 
-export function MomentCard({ moment, broadcastStartedAt }: Props) {
+export function MomentCard({ moment, broadcastStartedAt, selected }: Props) {
   const version = `${moment.stream_time_end} ${moment.title}`;
   const [shown, setShown] = useState(version);
   const [updated, setUpdated] = useState(false);
@@ -31,9 +33,11 @@ export function MomentCard({ moment, broadcastStartedAt }: Props) {
     <article
       data-moment-id={moment.id}
       data-updated={updated || undefined}
+      data-selected={selected || undefined}
       className={cn(
         "space-y-2 rounded-lg border bg-card p-4 transition-colors duration-700",
         updated && "border-signal",
+        selected && "border-signal ring-1 ring-signal",
       )}
     >
       <p className="flex items-center gap-2 text-sm text-muted-foreground">

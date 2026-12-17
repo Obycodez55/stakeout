@@ -9,7 +9,7 @@ from typing import Literal
 import structlog
 from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import BaseModel
-from sqlalchemy import func, select, tuple_, update
+from sqlalchemy import func, literal_column, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
@@ -70,6 +70,7 @@ class StreamOut(BaseModel):
     created_at: datetime
     updated_at: datetime
     capture: Capture
+    hype_end: int | None = None
 
 
 def capture_state(
@@ -89,6 +90,13 @@ async def stream_out(db: AsyncSession, stream: Stream) -> StreamOut:
         )
     )
     state, capture_id, heartbeat = capture_state(session, datetime.now(UTC))
+    # By `window_start`, so the unique index answers it however long the stream is.
+    hype_end = await db.scalar(
+        select(HypePoint.window_end)
+        .where(HypePoint.stream_id == stream.id)
+        .order_by(HypePoint.window_start.desc())
+        .limit(1)
+    )
     return StreamOut(
         id=stream.id,
         stream_id=stream.stream_id,
@@ -102,6 +110,7 @@ async def stream_out(db: AsyncSession, stream: Stream) -> StreamOut:
         created_at=stream.created_at,
         updated_at=stream.updated_at,
         capture=Capture(state=state, capture_id=capture_id, last_heartbeat_at=heartbeat),
+        hype_end=hype_end,
     )
 
 
@@ -452,18 +461,26 @@ async def get_hype(
     request: Request,
     from_: float | None = Query(None, alias="from", ge=0),
     to: float | None = Query(None, ge=0),
+    bucket: int | None = Query(None, ge=10, le=600, multiple_of=10),
 ) -> HypeSeries:
     async with AsyncSession(request.app.state.engine) as db:
         if await db.get(Stream, id) is None:
             raise stream_not_found(id)
-        query = select(HypePoint).where(HypePoint.stream_id == id)
+        if bucket is None:
+            query = select(HypePoint.window_start, HypePoint.window_end, HypePoint.score)
+        else:
+            start = HypePoint.window_start // bucket * bucket
+            # Grouped by position: a repeated expression gets new bind parameters.
+            query = select(start, start + bucket, func.max(HypePoint.score)).group_by(
+                literal_column("1"), literal_column("2")
+            )
+        query = query.where(HypePoint.stream_id == id)
         if from_ is not None:
             query = query.where(HypePoint.window_end > from_)
         if to is not None:
             query = query.where(HypePoint.window_start < to)
-        points = list(
-            await db.scalars(query.order_by(HypePoint.window_start).limit(MAX_HYPE_POINTS + 1))
-        )
+        rows = await db.execute(query.order_by(literal_column("1")).limit(MAX_HYPE_POINTS + 1))
+        points = rows.all()
     if len(points) > MAX_HYPE_POINTS:
         raise ApiError(
             422,
@@ -473,7 +490,7 @@ async def get_hype(
         )
     return HypeSeries(
         items=[
-            HypePointOut(window_start=p.window_start, window_end=p.window_end, score=p.score)
-            for p in points
+            HypePointOut(window_start=start, window_end=end, score=score)
+            for start, end, score in points
         ]
     )

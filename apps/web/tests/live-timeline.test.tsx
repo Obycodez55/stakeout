@@ -11,6 +11,7 @@ const live = vi.hoisted(() => ({
   get: vi.fn(),
 }));
 
+vi.mock("@/components/hype-graph", () => ({ HypeGraph: () => null }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: () => {} }) }));
 vi.mock("@/lib/use-stream-events", () => ({
   useStreamEvents: (_: string, handlers: typeof live) => Object.assign(live, handlers),
