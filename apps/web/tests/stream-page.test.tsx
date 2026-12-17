@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import StreamPage from "../app/(app)/streams/[id]/page";
@@ -9,6 +9,7 @@ const server = vi.hoisted(() => ({
   status: 200,
   stream: {} as Record<string, unknown>,
   follows: [] as unknown[],
+  triggers: [] as unknown[],
 }));
 const api = vi.hoisted(() => ({ GET: vi.fn(), POST: vi.fn(), DELETE: vi.fn() }));
 const live = vi.hoisted(() => ({ onStatus: () => {} }));
@@ -67,8 +68,14 @@ beforeEach(() => {
     status: "live",
   };
   server.follows = [];
+  server.triggers = [];
   api.GET.mockImplementation(async (path: string) => ({
-    data: path === "/v1/follows" ? { items: server.follows } : { telegram_connected: false },
+    data:
+      path === "/v1/follows"
+        ? { items: server.follows }
+        : path.endsWith("/triggers")
+          ? { items: server.triggers }
+          : { telegram_connected: false },
     response: { ok: true, status: 200 },
   }));
 });
@@ -88,8 +95,9 @@ test("unfollows a followed stream, then follows it again", async () => {
   api.POST.mockResolvedValue({ data: {}, response: { ok: true, status: 201 } });
   await open();
 
-  fireEvent.click(screen.getByRole("button", { name: "Unfollow" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Follow" }));
+  const header = within(screen.getByRole("region", { name: "Stream" }));
+  fireEvent.click(header.getByRole("button", { name: "Unfollow" }));
+  fireEvent.click(await header.findByRole("button", { name: "Follow" }));
 
   expect(await screen.findByRole("button", { name: "Unfollow" })).toBeTruthy();
   expect(api.DELETE).toHaveBeenCalledWith("/v1/follows/{stream_uuid}", {
@@ -98,6 +106,39 @@ test("unfollows a followed stream, then follows it again", async () => {
   expect(api.POST).toHaveBeenCalledWith("/v1/follows", {
     body: { url: "https://twitch.tv/ada" },
   });
+});
+
+test("asks before unfollowing when there are triggers to lose", async () => {
+  server.follows = [{ id: "f1", stream: { id: "s1" } }];
+  server.triggers = [
+    { id: "t1", text: "goals", compiled: {}, status: "active" },
+    { id: "t2", text: "red cards", compiled: {}, status: "paused" },
+  ];
+  api.DELETE.mockResolvedValue({ response: { ok: true, status: 204 } });
+  await open();
+  const header = within(screen.getByRole("region", { name: "Stream" }));
+
+  fireEvent.click(header.getByRole("button", { name: "Unfollow" }));
+  expect((await header.findByRole("group")).textContent).toContain("deletes your 2 triggers");
+  fireEvent.click(header.getByRole("button", { name: "Keep following" }));
+  expect(api.DELETE).not.toHaveBeenCalled();
+
+  fireEvent.click(header.getByRole("button", { name: "Unfollow" }));
+  fireEvent.click(await header.findByRole("button", { name: "Unfollow and delete" }));
+
+  expect(await header.findByRole("button", { name: "Follow" })).toBeTruthy();
+  expect(api.DELETE).toHaveBeenCalledTimes(1);
+});
+
+test("doesn't unfollow when it can't tell whether there are triggers", async () => {
+  server.follows = [{ id: "f1", stream: { id: "s1" } }];
+  api.GET.mockImplementation(async () => ({ response: { ok: false, status: 500 } }));
+  await open();
+
+  fireEvent.click(screen.getByRole("button", { name: "Unfollow" }));
+
+  expect((await screen.findByRole("alert")).textContent).toContain("Couldn't unfollow");
+  expect(api.DELETE).not.toHaveBeenCalled();
 });
 
 test("a refused follow says why", async () => {

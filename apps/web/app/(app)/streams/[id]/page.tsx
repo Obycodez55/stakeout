@@ -5,6 +5,7 @@ import { LiveTimeline } from "@/components/live-timeline";
 import { PushOffer } from "@/components/push-settings";
 import { StreamHeader } from "@/components/stream-header";
 import { StreamSettings } from "@/components/stream-settings";
+import { TriggersPanel } from "@/components/triggers-panel";
 import { serverApi } from "@/lib/server-api";
 
 export default async function StreamPage({ params }: PageProps<"/streams/[id]">) {
@@ -32,6 +33,7 @@ export default async function StreamPage({ params }: PageProps<"/streams/[id]">)
       />
       <StreamSettings streamId={stream.id} />
       <PushOffer streamId={stream.id} />
+      <TriggersPanel streamId={stream.id} />
       <LiveTimeline
         streamId={stream.id}
         broadcastStartedAt={stream.broadcast_started_at}

@@ -88,7 +88,7 @@ test("follow opens the stream page", async () => {
 
   fireEvent.click(followButton()!);
 
-  await waitFor(() => expect(router.push).toHaveBeenCalledWith("/streams/s9"));
+  await waitFor(() => expect(router.push).toHaveBeenCalledWith("/streams/s9#new-trigger"));
   expect(api.POST).toHaveBeenLastCalledWith("/v1/follows", {
     body: { url: "https://youtu.be/abc" },
   });
