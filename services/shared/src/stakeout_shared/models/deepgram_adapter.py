@@ -6,6 +6,9 @@ BASE_URL = "https://api.deepgram.com"
 CONFIG_STATUSES = {400, 401, 402, 403, 404}
 DEFAULT_LANGUAGE = "en"
 MULTILINGUAL = "multi"
+# Deepgram closes a connection after 5 s idle, which is also httpx's default and how often a
+# stream sends a chunk, so without a shorter limit a request can go out as the connection closes.
+KEEPALIVE_SECONDS = 3.0
 
 
 class DeepgramAdapter:
@@ -16,6 +19,7 @@ class DeepgramAdapter:
                 headers={"Authorization": f"Token {api_key}"},
                 transport=transport,
                 timeout=30,
+                limits=httpx.Limits(keepalive_expiry=KEEPALIVE_SECONDS),
             )
             if api_key
             else None
