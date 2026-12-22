@@ -32,6 +32,8 @@ test("the graph grows live, and a peak leads to its moments", async ({ page }) =
   const graph = page.getByRole("region", { name: "Hype graph" });
   const peaks = graph.getByRole("button", { name: /^Peak at/ });
   await expect(peaks).toHaveCount(2);
+  const triggers = page.getByRole("region", { name: "Triggers" });
+  expect((await graph.boundingBox())!.y).toBeLessThan((await triggers.boundingBox())!.y);
 
   seed("hype.py", streamId, [{ start: 8000, score: 90, publish: true }]);
   await expect(peaks).toHaveCount(3, { timeout: 5000 });

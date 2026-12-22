@@ -46,14 +46,15 @@ export default async function StreamPage({ params }: PageProps<"/streams/[id]">)
       />
       <StreamSettings streamId={stream.id} />
       <PushOffer streamId={stream.id} />
-      <TriggersPanel streamId={stream.id} />
       <LiveTimeline
         streamId={stream.id}
         broadcastStartedAt={stream.broadcast_started_at}
         initial={timeline}
         initialHype={hype}
         hypeEnd={stream.hype_end}
-      />
+      >
+        <TriggersPanel streamId={stream.id} />
+      </LiveTimeline>
     </div>
   );
 }

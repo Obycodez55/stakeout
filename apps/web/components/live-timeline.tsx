@@ -2,7 +2,7 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
 
 import { HypeGraph } from "@/components/hype-graph";
 import { MomentCard, type Rating } from "@/components/moment-card";
@@ -31,6 +31,8 @@ interface Props {
   initial?: Timeline;
   initialHype?: HypeSeries;
   hypeEnd?: number | null;
+  /** Sits between the hype graph and the moments. */
+  children?: ReactNode;
 }
 
 export function LiveTimeline({
@@ -39,6 +41,7 @@ export function LiveTimeline({
   initial,
   initialHype,
   hypeEnd = null,
+  children,
 }: Props) {
   const client = useQueryClient();
   const router = useRouter();
@@ -122,10 +125,13 @@ export function LiveTimeline({
   const selected = new Set(selection?.ids);
 
   if (!data) {
-    return isError ? (
-      <p className="text-muted-foreground">Can&apos;t load the timeline.</p>
-    ) : (
-      <p className="text-muted-foreground">Loading moments…</p>
+    return (
+      <>
+        {children}
+        <p className="text-muted-foreground">
+          {isError ? "Can't load the timeline." : "Loading moments…"}
+        </p>
+      </>
     );
   }
 
@@ -150,6 +156,7 @@ export function LiveTimeline({
       >
         <JumpNotice selection={selection} onNearest={showNearest} />
       </HypeGraph>
+      {children && <div className="mb-6">{children}</div>}
       <ScrollAnchor listRef={list}>
         {data.items.length ? (
           <ol className="space-y-3">
