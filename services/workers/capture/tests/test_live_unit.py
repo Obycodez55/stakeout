@@ -128,6 +128,12 @@ def test_youtube_goes_through_streamlink_at_720p_or_below() -> None:
     assert command[-2:] == ["https://www.youtube.com/watch?v=abc", "720p60,720p,480p60,480p,best"]
 
 
+@pytest.mark.parametrize("platform", ["youtube", "twitch", "hls"])
+def test_segments_are_fetched_in_parallel(platform: str) -> None:
+    command = source_command(platform, "https://example.com/live")
+    assert int(command[command.index("--stream-segment-threads") + 1]) > 1
+
+
 def test_an_unknown_platform_has_no_pipeline() -> None:
     with pytest.raises(ValueError, match="kick"):
         source_command("kick", "https://kick.com/x")

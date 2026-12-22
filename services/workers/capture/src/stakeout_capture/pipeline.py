@@ -48,6 +48,7 @@ FRAME_SELECT = (
     f"select='isnan(prev_selected_t)+gt(floor(t/{_SECONDS}),floor(prev_selected_t/{_SECONDS}))'"
 )
 
+SEGMENT_THREADS = "4"
 YOUTUBE_QUALITY = "720p60,720p,480p60,480p,best"
 STREAMLINK_MAX_QUALITY = ">=1080p"
 
@@ -77,6 +78,8 @@ def find_tool(name: str) -> str:
 
 def source_command(platform: str, media_url: str) -> list[str]:
     streamlink = [find_tool("streamlink"), "--stdout", "--loglevel", "warning"]
+    # Low-latency streams send one-second segments, which take longer than that to fetch one by one.
+    streamlink += ["--stream-segment-threads", SEGMENT_THREADS]
     if platform == "youtube":
         return [*streamlink, media_url, YOUTUBE_QUALITY]
     if platform in ("twitch", "hls"):
