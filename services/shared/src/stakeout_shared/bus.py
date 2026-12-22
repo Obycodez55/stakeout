@@ -12,7 +12,9 @@ from typing import Any
 import structlog
 from pydantic import BaseModel, ValidationError
 from redis.asyncio import Redis
+from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import ResponseError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from stakeout_shared.redis import create_redis
 from stakeout_shared.settings import BusSettings, get_settings
@@ -33,6 +35,7 @@ MAX_BLOCK_MS = 1000
 MAX_ERROR_LENGTH = 1000
 HELD_PER_SLOT = 4
 HISTORY_PAGE = 1000
+RECONNECT_SECONDS = 1.0
 
 log = structlog.get_logger("stakeout.bus")
 
@@ -182,18 +185,29 @@ class _Consumer[M: BaseModel]:
             await self._ensure_group()
             next_lag_log = time.monotonic()
             while not self.stop.is_set():
-                if time.monotonic() >= next_lag_log:
-                    await self._log_lag()
-                    next_lag_log = time.monotonic() + self.bus.lag_log_interval_seconds
-                await self._keep_held()
-                await self._reclaim()
-                if self.stop.is_set():
-                    break
-                free = self.max_held - len(self.held) if self.key else BATCH_SIZE
-                if free > 0:
-                    await self._read_new(min(BATCH_SIZE, free))
-                else:
-                    await self._wait_for_room()
+                try:
+                    if time.monotonic() >= next_lag_log:
+                        await self._log_lag()
+                        next_lag_log = time.monotonic() + self.bus.lag_log_interval_seconds
+                    await self._keep_held()
+                    await self._reclaim()
+                    if self.stop.is_set():
+                        break
+                    free = self.max_held - len(self.held) if self.key else BATCH_SIZE
+                    if free > 0:
+                        await self._read_new(min(BATCH_SIZE, free))
+                    else:
+                        await self._wait_for_room()
+                except (RedisConnectionError, RedisTimeoutError) as exc:
+                    # Anything Redis handed over but we never received stays pending, so a later
+                    # reclaim picks it up.
+                    log.warning(
+                        "bus.redis_unavailable",
+                        stage=self.stage,
+                        stream=self.stream,
+                        error=f"{type(exc).__name__}: {exc}",
+                    )
+                    await asyncio.wait({self.stop_wait}, timeout=RECONNECT_SECONDS)
         finally:
             # A task that ends here would otherwise start the next queued message, in a task
             # that nothing waits for or cancels.

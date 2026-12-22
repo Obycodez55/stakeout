@@ -9,6 +9,8 @@ from typing import Any
 import pytest
 import structlog
 from pydantic import BaseModel
+from redis.asyncio import Redis
+from structlog.testing import capture_logs
 
 from stakeout_contracts import MediaSegment
 from stakeout_shared.bus import (
@@ -287,6 +289,32 @@ async def test_message_left_by_a_crashed_consumer_is_reclaimed_and_processed_onc
     assert seen[0][1]["deliveries"] == 2
     assert await pending(redis) == 0
     assert await redis.exists(dlq_stream(STAGE)) == 0
+
+
+@pytest.mark.parametrize("max_in_flight", [None, 2])
+async def test_a_redis_stall_longer_than_the_socket_timeout_does_not_end_the_loop(
+    redis: Any, settings: Settings, max_in_flight: int | None
+) -> None:
+    impatient = Redis.from_url(settings.redis.url.get_secret_value(), socket_timeout=0.5)
+    seen: list[int] = []
+
+    async def handler(msg: Ping) -> None:
+        seen.append(msg.n)
+
+    try:
+        with capture_logs() as logs:
+            async with running(impatient, handler, max_in_flight=max_in_flight):
+                await publish(redis, STREAM, "Ping", "m1", {"stream_id": "s", "n": 1}, FAST)
+                await wait_for(lambda: _done(seen))
+                await redis.client_pause(1500)
+                await publish(redis, STREAM, "Ping", "m2", {"stream_id": "s", "n": 2}, FAST)
+                await wait_for(lambda: _done(seen, 2))
+                await wait_for(lambda: _pending_is(redis, 0))
+    finally:
+        await impatient.aclose()
+
+    assert set(seen) == {1, 2}
+    assert "bus.redis_unavailable" in {entry["event"] for entry in logs}
 
 
 async def test_whole_stale_backlog_is_reclaimed_before_new_messages(redis: Any) -> None:
