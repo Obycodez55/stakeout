@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from stakeout_api import events
 from stakeout_api.app import create_app
-from stakeout_api.streams import moment_items
+from stakeout_api.timeline import moment_items
 from stakeout_contracts import CaptureEnded
 from stakeout_contracts import HypePoint as HypeMessage
 from stakeout_contracts import Moment as MomentMessage
@@ -349,6 +349,9 @@ async def test_an_eleventh_connection_closes_the_users_oldest(api: Api) -> None:
     theirs = await open_one(await api.user())
     mine.append(await open_one(user))
 
+    # Told why, so it doesn't reconnect at once and close the next one.
+    assert await mine[0].next() == {"retry": "3000"}
+    assert await mine[0].next() == {"event": "evicted", "data": "{}"}
     await mine[0].ended()
     await api.publish_hype("yt:4t4AQ15yj1M", 0)
     for frames in [*mine[1:], theirs]:
@@ -417,6 +420,25 @@ async def test_a_bad_message_does_not_stop_the_reader(api: Api) -> None:
         name, data, _ = await frames.event()
 
     assert (name, data["window_start"]) == ("hype", 10)
+
+
+async def test_a_message_that_cannot_be_rendered_is_skipped_on_resume(api: Api) -> None:
+    pk = await api.stream("yt:4t4AQ15yj1M")
+    user = await api.user()
+    moment_id = await api.moment(pk, 10.0)
+    first = await api.publish_moment("yt:4t4AQ15yj1M", moment_id)
+    entries: Any = await api.redis.xrange(UNDERSTANDING_MOMENT)
+    fields: dict[bytes, bytes] = entries[0][1]
+    broken: Any = {
+        key: value.replace(str(moment_id).encode(), b"not-a-uuid") for key, value in fields.items()
+    }
+    await api.redis.xadd(UNDERSTANDING_MOMENT, broken)
+    later = await api.publish_hype("yt:4t4AQ15yj1M", 10)
+
+    async with api.events(pk, user, last_event_id=first) as frames:
+        replayed = [await frames.event() for _ in range(2)]
+
+    assert [(name, entry) for name, _, entry in replayed] == [("moment", first), ("hype", later)]
 
 
 async def test_the_reader_carries_on_after_an_error(

@@ -8,6 +8,7 @@ export const metadata: Metadata = { title: "Sign in · Stakeout" };
 
 const ERRORS: Record<string, string> = {
   Verification: "That sign-in link has expired or was already used. Ask for a new one.",
+  TooManyLinks: "Too many sign-in links were asked for. Wait 15 minutes and try again.",
   AccessDenied: "Google hasn't verified that email address. Sign in with an email link instead.",
 };
 

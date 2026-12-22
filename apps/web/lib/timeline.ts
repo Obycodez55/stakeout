@@ -22,6 +22,15 @@ export function mergeItems(timeline: Timeline, incoming: (MomentEvent | Timeline
   return { ...timeline, items: [...byId.values()].sort(compareMoments) };
 }
 
+export const timelineKey = (streamId: string) => ["timeline", streamId];
+
+/** Adds the page that `cursor` asked for to the older end. */
+export function appendPage(timeline: Timeline, cursor: string, page: Timeline): Timeline {
+  // A reload may have started the list over, and this page no longer follows it.
+  if (timeline.next_cursor !== cursor) return timeline;
+  return { ...mergeItems(timeline, page.items), next_cursor: page.next_cursor };
+}
+
 export function applyMoment(timeline: Timeline, moment: MomentEvent): Timeline {
   const oldest = timeline.items.at(-1);
   // Showing it now would put it ahead of newer moments that haven't been loaded.

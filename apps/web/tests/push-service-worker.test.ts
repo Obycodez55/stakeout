@@ -96,3 +96,12 @@ test("clicking focuses a window already showing the page", async () => {
   expect(windows[0].focus).not.toHaveBeenCalled();
   expect(opened).toEqual([]);
 });
+
+test("clicking focuses a stream page opened at one of its sections", async () => {
+  windows = [{ url: `${ORIGIN}/streams/stream-1#new-trigger`, focus: vi.fn() }];
+
+  await click({ url: null, stream_id: "stream-1" });
+
+  expect(windows[0].focus).toHaveBeenCalledOnce();
+  expect(opened).toEqual([]);
+});

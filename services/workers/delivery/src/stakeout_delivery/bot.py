@@ -17,6 +17,7 @@ from aiogram.types import (
     TelegramObject,
 )
 from pydantic import SecretStr
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from stakeout_shared.auth import mint_token
@@ -27,7 +28,12 @@ from stakeout_shared.db import (
     find_telegram_user,
     upsert_telegram_user,
 )
-from stakeout_shared.telegram_link import LinkOutcome, LinkResult, link_telegram
+from stakeout_shared.telegram_link import (
+    LinkOutcome,
+    LinkResult,
+    link_telegram,
+    offer_telegram_link,
+)
 
 TOKEN_TTL = timedelta(minutes=5)
 FOLLOW_FIRST = "Follow a stream first: /follow <link>"
@@ -100,6 +106,18 @@ def _link_reply(linked: LinkResult) -> str:
         moved = f"{_count(linked.streams, 'stream')} and {_count(linked.triggers, 'alert')}"
         return f"Connected. {moved} moved to your account."
     return LINK_REPLIES[linked.outcome]
+
+
+def _link_question(offer: LinkResult) -> str:
+    if offer.outcome is LinkOutcome.MERGED:
+        moved = f"{_count(offer.streams, 'stream')} and {_count(offer.triggers, 'alert')}"
+        effect = f"Your {moved} will move to it, and this can't be undone."
+    else:
+        effect = "Its alerts will come here."
+    return (
+        f"Connect this chat to the Stakeout account {offer.account}? {effect} "
+        "Only press Connect if that account is yours."
+    )
 
 
 def _keyboard(*rows: list[tuple[str, str]]) -> InlineKeyboardMarkup:
@@ -215,11 +233,31 @@ def create_router(engine: AsyncEngine, api: Api) -> Router:
         assert message.from_user is not None
         user, chat = message.from_user.id, message.chat.id
         if command.args:
-            linked = await link_telegram(engine, command.args, user, chat)
-            await message.answer(_link_reply(linked))
+            offer = await offer_telegram_link(engine, command.args, user)
+            if offer.outcome in (LinkOutcome.CONNECTED, LinkOutcome.MERGED):
+                button = _keyboard([("Connect", f"link:{command.args}")])
+                await message.answer(_link_question(offer), reply_markup=button)
+                return
+            if offer.outcome is LinkOutcome.ALREADY_CONNECTED:
+                # Alerts start again if the chat was dropped for having blocked the bot.
+                await upsert_telegram_user(engine, user, chat)
+            await message.answer(_link_reply(offer))
             return
         await upsert_telegram_user(engine, user, chat)
         await message.answer(HELP)
+
+    @router.callback_query(F.data.startswith("link:"))
+    async def link(query: CallbackQuery) -> None:
+        assert query.data is not None
+        message = await _shown(query)
+        code = query.data.removeprefix("link:")
+        try:
+            linked = await link_telegram(engine, code, query.from_user.id, message.chat.id)
+        except SQLAlchemyError:
+            log.exception("bot.link_failed")
+            await message.answer("That didn't work. Press Connect again.")
+            return
+        await message.edit_text(_link_reply(linked))
 
     @router.message(Command("follow"))
     async def follow(message: Message, command: CommandObject) -> None:

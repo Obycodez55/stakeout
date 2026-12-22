@@ -1,3 +1,4 @@
+import asyncio
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -10,6 +11,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import insert, select
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from stakeout_api import streams
 from stakeout_api.app import create_app
 from stakeout_shared.auth import mint_token
 from stakeout_shared.bus import CAPTURE_REQUESTED
@@ -230,3 +232,18 @@ async def test_previewing_needs_a_token(client: AsyncClient) -> None:
 
     assert response.status_code == 401
     assert response.json()["error"]["code"] == "UNAUTHENTICATED"
+
+
+@pytest.mark.parametrize("path", ["/v1/streams/preview", "/v1/follows"])
+async def test_a_platform_that_does_not_answer_is_given_up_on(
+    make_client: Callable[..., Any], monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    async def silent(url: str) -> Any:
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(streams, "RESOLVE_TIMEOUT_SECONDS", 0.1)
+    async with make_client(silent) as client, asyncio.timeout(5):
+        response = await client.post(path, json={"url": URL})
+
+    assert response.status_code == 504
+    assert response.json()["error"]["code"] == "PLATFORM_TIMEOUT"

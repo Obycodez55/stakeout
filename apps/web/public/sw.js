@@ -37,9 +37,10 @@ self.addEventListener("notificationclick", (event) => {
   const { url, stream_id } = event.notification.data;
   // A stream with no deep link to offer still has its own page.
   const target = url || new URL(`/streams/${stream_id}`, self.location.origin).href;
+  const page = (address) => address.split("#")[0];
   event.waitUntil(
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((windows) => {
-      const open = windows.find((window) => window.url === target);
+      const open = windows.find((window) => page(window.url) === page(target));
       return open ? open.focus() : self.clients.openWindow(target);
     }),
   );

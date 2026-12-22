@@ -5,6 +5,12 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { authConfig } from "../lib/auth-config";
 import { fakeInternalApi } from "./internal-api";
 
+const forwardedFor = vi.hoisted(() => ({ value: null as string | null }));
+vi.mock("next/headers", () => ({
+  headers: async () =>
+    new Headers(forwardedFor.value ? { "x-forwarded-for": forwardedFor.value } : {}),
+}));
+
 const secret = "a-test-secret-of-at-least-32-bytes!!";
 const origin = "http://localhost:3000";
 const clientId = "google-client-id";
@@ -48,6 +54,7 @@ beforeEach(() => {
   api = fakeInternalApi(secret);
   links = [];
   nonce = null;
+  forwardedFor.value = null;
   vi.stubEnv("AUTH__JWT_SECRET", secret);
   vi.stubEnv("NEXT_PUBLIC_API_URL", "http://api.test");
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -199,4 +206,33 @@ test("the session lasts 30 days", async () => {
 
   const days = (Date.parse(expires) - Date.now()) / 86_400_000;
   expect(Math.round(days)).toBe(30);
+});
+
+test("asks whether a link may be sent, naming the address and the nearest proxy's caller", async () => {
+  forwardedFor.value = "198.51.100.1, 203.0.113.7";
+
+  await browser().requestLink("Ada@Example.com");
+
+  expect(api.linkRequests).toEqual([{ email: "ada@example.com", client_ip: "203.0.113.7" }]);
+});
+
+test("sends no link past the limit, whether or not the address has an account", async () => {
+  await browser().visit(await browser().requestLink("ada@example.com"));
+  api.limit.reached = true;
+  links = [];
+
+  const refused = [];
+  for (const email of ["ada@example.com", "nobody@example.com"]) {
+    const response = await browser().visit("/api/auth/signin/nodemailer", {
+      email,
+      callbackUrl: origin,
+    });
+    refused.push(response.headers.get("Location"));
+  }
+
+  expect(links).toEqual([]);
+  expect(refused).toEqual([
+    `${origin}/signin?error=TooManyLinks`,
+    `${origin}/signin?error=TooManyLinks`,
+  ]);
 });

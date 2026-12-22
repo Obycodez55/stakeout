@@ -6,12 +6,14 @@ from datetime import datetime, timedelta
 from enum import Enum, auto
 
 from sqlalchemy import and_, delete, exists, func, insert, or_, select, update
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from sqlalchemy.orm import aliased
 
 from stakeout_shared.db import (
     ALERT_AUTOMATIC,
     ALERT_HYPE,
+    DELIVERY_SKIPPED,
     MAX_SAVED_TRIGGERS,
     TRIGGER_ACTIVE,
     TRIGGER_DELETED,
@@ -29,6 +31,9 @@ from stakeout_shared.db import (
 )
 
 CODE_TTL = timedelta(minutes=10)
+LINK_ATTEMPTS = 3
+# Another write got in between: deadlock, serialisation failure, or a row added for the old user.
+_RETRYABLE = {"40001", "40P01", "23503", "23505"}
 
 
 class LinkOutcome(Enum):
@@ -42,9 +47,11 @@ class LinkOutcome(Enum):
 @dataclass(frozen=True)
 class LinkResult:
     outcome: LinkOutcome
-    # What a merge brought over.
+    # What a merge brings over.
     streams: int = 0
     triggers: int = 0
+    # The web account an offer would connect to.
+    account: str | None = None
 
 
 def _hashed(code: str) -> str:
@@ -91,14 +98,30 @@ async def _drop_duplicates(db: AsyncSession, old: uuid.UUID, web: uuid.UUID) -> 
             mine.hype_window_start == Alert.hype_window_start,
         ),
     )
-    duplicates = list(
-        await db.scalars(
-            select(Alert.id).where(
-                Alert.user_id == old,
-                exists().where(mine.user_id == web, mine.kind == Alert.kind, same_event),
-            )
+    pairs = (
+        await db.execute(
+            select(Alert.id, mine.id)
+            .join(mine, and_(mine.user_id == web, mine.kind == Alert.kind, same_event))
+            .where(Alert.user_id == old)
         )
-    )
+    ).all()
+    duplicates = [duplicate for duplicate, _ in pairs]
+    other = aliased(AlertDelivery)
+    for duplicate, kept in pairs:
+        # What was already sent stays on record, so the kept alert isn't sent there again.
+        await db.execute(
+            update(AlertDelivery)
+            .where(
+                AlertDelivery.alert_id == duplicate,
+                AlertDelivery.status != DELIVERY_SKIPPED,
+                ~exists().where(
+                    other.alert_id == kept,
+                    other.channel == AlertDelivery.channel,
+                    other.target == AlertDelivery.target,
+                ),
+            )
+            .values(alert_id=kept)
+        )
     for table in (AlertDelivery, Feedback):
         await db.execute(delete(table).where(table.alert_id.in_(duplicates)))
     await db.execute(delete(Alert).where(Alert.id.in_(duplicates)))
@@ -106,6 +129,21 @@ async def _drop_duplicates(db: AsyncSession, old: uuid.UUID, web: uuid.UUID) -> 
         Feedback.user_id == web, Feedback.moment_id.is_not(None)
     )
     await db.execute(delete(Feedback).where(Feedback.user_id == old, Feedback.moment_id.in_(rated)))
+
+
+async def _moving(db: AsyncSession, old: uuid.UUID) -> tuple[int, int]:
+    streams = await db.scalar(select(func.count()).select_from(Follow).where(Follow.user_id == old))
+    triggers = await db.scalar(
+        select(func.count())
+        .select_from(Trigger)
+        .where(Trigger.user_id == old, Trigger.status != TRIGGER_DELETED)
+    )
+    return streams or 0, triggers or 0
+
+
+async def _signs_in(db: AsyncSession, user: User) -> bool:
+    identity = select(AuthIdentity.id).where(AuthIdentity.user_id == user.id).limit(1)
+    return user.email is not None or await db.scalar(identity) is not None
 
 
 async def _merge(db: AsyncSession, old: User, web: User) -> LinkResult:
@@ -117,13 +155,8 @@ async def _merge(db: AsyncSession, old: User, web: User) -> LinkResult:
             .with_for_update()
         )
     )
-    theirs = [follow for follow in follows if follow.user_id == old.id]
+    streams, triggers = await _moving(db, old.id)
     ours = {follow.stream_id for follow in follows if follow.user_id == web.id}
-    triggers = await db.scalar(
-        select(func.count())
-        .select_from(Trigger)
-        .where(Trigger.user_id == old.id, Trigger.status != TRIGGER_DELETED)
-    )
     await _draft_over_limit(db, old.id, web.id)
     await _drop_duplicates(db, old.id, web.id)
     await db.execute(delete(Follow).where(Follow.user_id == old.id, Follow.stream_id.in_(ours)))
@@ -131,12 +164,58 @@ async def _merge(db: AsyncSession, old: User, web: User) -> LinkResult:
         await db.execute(update(table).where(table.user_id == old.id).values(user_id=web.id))
     await db.execute(delete(TelegramLinkCode).where(TelegramLinkCode.user_id == old.id))
     await db.execute(delete(User).where(User.id == old.id))
-    return LinkResult(LinkOutcome.MERGED, streams=len(theirs), triggers=triggers or 0)
+    return LinkResult(LinkOutcome.MERGED, streams=streams, triggers=triggers)
+
+
+async def _used(db: AsyncSession, code: str, telegram_user_id: int) -> LinkResult:
+    connected = await db.scalar(
+        select(User.id)
+        .join(TelegramLinkCode, TelegramLinkCode.user_id == User.id)
+        .where(
+            TelegramLinkCode.code_hash == _hashed(code), User.telegram_user_id == telegram_user_id
+        )
+    )
+    return LinkResult(LinkOutcome.EXPIRED if connected is None else LinkOutcome.ALREADY_CONNECTED)
+
+
+async def offer_telegram_link(engine: AsyncEngine, code: str, telegram_user_id: int) -> LinkResult:
+    """What `link_telegram` would do, without doing it."""
+    async with AsyncSession(engine) as db:
+        web = await db.scalar(
+            select(User)
+            .join(TelegramLinkCode, TelegramLinkCode.user_id == User.id)
+            .where(
+                TelegramLinkCode.code_hash == _hashed(code),
+                TelegramLinkCode.used_at.is_(None),
+                TelegramLinkCode.expires_at > func.now(),
+            )
+        )
+        if web is None or web.telegram_user_id == telegram_user_id:
+            return await _used(db, code, telegram_user_id)
+        owner = await db.scalar(select(User).where(User.telegram_user_id == telegram_user_id))
+        if owner is None:
+            return LinkResult(LinkOutcome.CONNECTED, account=web.email)
+        if await _signs_in(db, owner):
+            return LinkResult(LinkOutcome.TAKEN)
+        streams, triggers = await _moving(db, owner.id)
+        return LinkResult(LinkOutcome.MERGED, streams, triggers, web.email)
 
 
 async def link_telegram(
     engine: AsyncEngine, code: str, telegram_user_id: int, chat_id: int
 ) -> LinkResult:
+    attempt = 1
+    while True:
+        try:
+            return await _link(engine, code, telegram_user_id, chat_id)
+        except DBAPIError as exc:
+            state = getattr(exc.orig, "sqlstate", None)
+            if attempt == LINK_ATTEMPTS or state not in _RETRYABLE:
+                raise
+            attempt += 1
+
+
+async def _link(engine: AsyncEngine, code: str, telegram_user_id: int, chat_id: int) -> LinkResult:
     async with AsyncSession(engine) as db, db.begin():
         # The update takes the row lock, so two taps of one link can't both use the code.
         web_id = await db.scalar(
@@ -150,14 +229,21 @@ async def link_telegram(
             .returning(TelegramLinkCode.user_id)
         )
         if web_id is None:
-            return LinkResult(LinkOutcome.EXPIRED)
+            return await _used(db, code, telegram_user_id)
+        involved = or_(User.id == web_id, User.telegram_user_id == telegram_user_id)
+        ids = list(await db.scalars(select(User.id).where(involved)))
+        if len(ids) > 1:
+            # Alert writers lock a follow or a trigger and then, through the alert's foreign key,
+            # its user, so a merge has to lock in that order too.
+            for table in (Follow, Trigger):
+                await db.execute(
+                    select(table.id)
+                    .where(table.user_id.in_(ids))
+                    .order_by(table.id)
+                    .with_for_update()
+                )
         users = list(
-            await db.scalars(
-                select(User)
-                .where(or_(User.id == web_id, User.telegram_user_id == telegram_user_id))
-                .order_by(User.id)
-                .with_for_update()
-            )
+            await db.scalars(select(User).where(involved).order_by(User.id).with_for_update())
         )
         web = next(user for user in users if user.id == web_id)
         owner = next((user for user in users if user.telegram_user_id == telegram_user_id), None)
@@ -165,8 +251,7 @@ async def link_telegram(
         if owner is web:
             result = LinkResult(LinkOutcome.ALREADY_CONNECTED)
         elif owner is not None:
-            identity = select(AuthIdentity.id).where(AuthIdentity.user_id == owner.id).limit(1)
-            if owner.email is not None or await db.scalar(identity) is not None:
+            if await _signs_in(db, owner):
                 return LinkResult(LinkOutcome.TAKEN)
             result = await _merge(db, owner, web)
         web.telegram_user_id = telegram_user_id

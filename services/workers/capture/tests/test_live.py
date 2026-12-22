@@ -595,7 +595,8 @@ async def test_a_local_hls_stream_is_captured_until_it_ends(
     redis: Any,
     local_hls: Callable[..., str],
 ) -> None:
-    url = local_hls(18)
+    # Capture joins at the live edge, so a slow start on a busy machine eats into the length.
+    url = local_hls(28)
     await eventually(lambda: _playlist_ready(url))
     pk = await add_stream(database, stream_id="hls:0123456789abcdef", platform="hls", url=url)
     async with create_s3_client(settings.storage) as s3:

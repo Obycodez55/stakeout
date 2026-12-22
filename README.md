@@ -56,7 +56,7 @@ Requirements: Docker, Python 3.12 + [uv](https://docs.astral.sh/uv/), Node 24 + 
 brew install just mprocs ffmpeg gitleaks
 ```
 
-Every command runs through `just`: `just lint`, `just fmt`, `just typecheck`, `just test`, `just test-unit`. Install the Python workspace with `uv sync`, and the TypeScript one with `pnpm install` (Node 24; `corepack enable` provides the pinned pnpm). `just gen-api-client` regenerates the web app's API types after an API change. `just web-e2e` runs the browser tests (once: `pnpm --filter web exec playwright install chromium`; then `just infra-up` and `just db-upgrade`).
+Every command runs through `just`: `just lint`, `just fmt`, `just typecheck`, `just test`, `just test-unit`. Install the Python workspace with `uv sync`, and the TypeScript one with `pnpm install` (Node 24; `corepack enable` provides the pinned pnpm). `just gen-api-client` regenerates the web app's API types after an API change. `just web-e2e` runs the browser tests (once: `just web-e2e-install`; then `just infra-up` and `just db-upgrade`).
 
 Optional: run Ruff, ESLint, Prettier and a gitleaks scan on every commit with [pre-commit](https://pre-commit.com/) (`uv tool install pre-commit && pre-commit install`).
 

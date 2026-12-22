@@ -4,12 +4,14 @@ import type { components } from "@stakeout/api-client";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 
-import { errorMessage } from "@/lib/api-error";
+import { errorMessage, unwrap } from "@/lib/api-error";
 import { api } from "@/lib/browser-api";
 
 type Trigger = components["schemas"]["TriggerOut"];
 type Changes = components["schemas"]["TriggerPatch"];
 export type TriggerList = components["schemas"]["TriggerList"];
+
+export const MAX_TRIGGER_LENGTH = 300;
 
 export const buttonStyle =
   "min-h-11 cursor-pointer rounded-md border border-input px-3 text-sm font-medium hover:bg-accent disabled:cursor-default disabled:opacity-50";
@@ -33,15 +35,8 @@ export function TriggerItem({ streamId, trigger }: { streamId: string; trigger: 
   const reload = () => queries.invalidateQueries({ queryKey: ["triggers", streamId] });
 
   const change = useMutation({
-    mutationFn: async (changes: Changes) => {
-      const { data, error } = await api
-        .PATCH("/v1/triggers/{trigger_id}", { params: { path }, body: changes })
-        .catch(() => {
-          throw new Error(FAILED);
-        });
-      if (!data) throw new Error(errorMessage(error, FAILED));
-      return data;
-    },
+    mutationFn: (changes: Changes) =>
+      unwrap(api.PATCH("/v1/triggers/{trigger_id}", { params: { path }, body: changes }), FAILED),
     onSuccess: (changed) => {
       setEditing(null);
       setKind(changed.kind);
@@ -94,7 +89,7 @@ export function TriggerItem({ streamId, trigger }: { streamId: string; trigger: 
         <form onSubmit={update} className="flex flex-wrap gap-2">
           <input
             aria-label="Trigger text"
-            maxLength={300}
+            maxLength={MAX_TRIGGER_LENGTH}
             autoFocus
             value={editing}
             onChange={(event) => setEditing(event.target.value)}

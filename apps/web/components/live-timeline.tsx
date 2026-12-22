@@ -1,6 +1,7 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useRouter } from "next/navigation";
 import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
 
@@ -10,16 +11,17 @@ import { scrolledPast, ScrollAnchor } from "@/components/scroll-anchor";
 import { api } from "@/lib/browser-api";
 import { foldPoint, hypeKey, type HypeSeries } from "@/lib/hype";
 import {
+  appendPage,
   applyMoment,
   catchUp,
   compareMoments,
   formatStreamTime,
-  mergeItems,
   setRating,
+  timelineKey,
   type Timeline,
   type TimelineMoment,
 } from "@/lib/timeline";
-import { useMomentJump } from "@/lib/use-moment-jump";
+import { fetchTimeline, useMomentJump } from "@/lib/use-moment-jump";
 import { useStreamEvents } from "@/lib/use-stream-events";
 
 const PAGE_SIZE = 20;
@@ -45,16 +47,11 @@ export function LiveTimeline({
 }: Props) {
   const client = useQueryClient();
   const router = useRouter();
-  const queryKey = ["timeline", streamId];
+  const queryKey = timelineKey(streamId);
   const read = () => client.getQueryData<Timeline>(queryKey);
 
-  async function fetchPage(cursor?: string) {
-    const { data, response } = await api.GET("/v1/streams/{id}/timeline", {
-      params: { path: { id: streamId }, query: { order: "desc", limit: PAGE_SIZE, cursor } },
-    });
-    if (!data) throw new Error(`Couldn't load the timeline (${response.status})`);
-    return data;
-  }
+  const fetchPage = (cursor?: string) =>
+    fetchTimeline(streamId, { order: "desc", limit: PAGE_SIZE, cursor });
 
   const { data, isError, refetch } = useQuery({
     queryKey,
@@ -99,12 +96,7 @@ export function LiveTimeline({
   const older = useMutation({
     mutationFn: async (cursor: string) => {
       const page = await fetchPage(cursor);
-      client.setQueryData<Timeline>(queryKey, (old) =>
-        // A reload may have started the list over, and this page no longer follows it.
-        old?.next_cursor === cursor
-          ? { ...mergeItems(old, page.items), next_cursor: page.next_cursor }
-          : old,
-      );
+      client.setQueryData<Timeline>(queryKey, (old) => old && appendPage(old, cursor, page));
     },
   });
   const cursor = data?.next_cursor ?? null;
@@ -122,6 +114,7 @@ export function LiveTimeline({
   const list = useRef<HTMLDivElement>(null);
   const unseen = useUnseen(list, data?.items ?? []);
   const { selection, jumpTo, showNearest } = useMomentJump(streamId, data?.items);
+  const reducedMotion = useReducedMotion();
   const selected = new Set(selection?.ids);
 
   if (!data) {
@@ -140,7 +133,7 @@ export function LiveTimeline({
       {unseen > 0 && (
         <button
           type="button"
-          onClick={() => list.current?.scrollIntoView()}
+          onClick={() => list.current?.querySelector("li")?.scrollIntoView()}
           // Below the hype strip that sticks to the top of a phone.
           className="fixed top-[calc(env(safe-area-inset-top)+0.75rem)] left-1/2 z-10 -translate-x-1/2 rounded-full bg-primary px-4 py-2 text-sm font-medium text-primary-foreground shadow-lg max-sm:top-[calc(env(safe-area-inset-top)+9.5rem)]"
         >
@@ -160,16 +153,25 @@ export function LiveTimeline({
       <ScrollAnchor listRef={list}>
         {data.items.length ? (
           <ol className="space-y-3">
-            {data.items.map((moment) => (
-              <li key={moment.id} className="scroll-mt-44 sm:scroll-mt-4">
-                <MomentCard
-                  moment={moment}
-                  broadcastStartedAt={broadcastStartedAt}
-                  onRate={(rating) => rate(moment.id, rating)}
-                  selected={selected.has(moment.id)}
-                />
-              </li>
-            ))}
+            {/* Cards already there on the first render don't fade in. */}
+            <AnimatePresence initial={false}>
+              {data.items.map((moment) => (
+                // Opacity only: a transform would move what ScrollAnchor measures.
+                <motion.li
+                  key={moment.id}
+                  initial={reducedMotion ? false : { opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  className="scroll-mt-44 sm:scroll-mt-4"
+                >
+                  <MomentCard
+                    moment={moment}
+                    broadcastStartedAt={broadcastStartedAt}
+                    onRate={(rating) => rate(moment.id, rating)}
+                    selected={selected.has(moment.id)}
+                  />
+                </motion.li>
+              ))}
+            </AnimatePresence>
           </ol>
         ) : (
           <p className="text-muted-foreground">No moments yet.</p>

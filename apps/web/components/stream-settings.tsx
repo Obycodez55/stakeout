@@ -1,5 +1,6 @@
 "use client";
 
+import type { components } from "@stakeout/api-client";
 import Link from "next/link";
 import { useId, useRef } from "react";
 
@@ -8,11 +9,17 @@ import { useFollows, useMe, useUpdateFollow } from "@/lib/account-queries";
 
 const AUTO = { "no-triggers": null, on: true, off: false } as const;
 
+interface Props {
+  streamId: string;
+  /** The server's read, so nothing waits for the browser's. */
+  follows?: components["schemas"]["FollowList"];
+}
+
 /** The alert settings of a followed stream; nothing while it isn't followed. */
-export function StreamSettings({ streamId }: { streamId: string }) {
+export function StreamSettings({ streamId, follows }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const title = useId();
-  const follow = useFollows().data?.items.find((item) => item.stream.id === streamId);
+  const follow = useFollows(follows).data?.items.find((item) => item.stream.id === streamId);
   const connected = useMe().data?.telegram_connected;
   const save = useUpdateFollow(streamId);
 

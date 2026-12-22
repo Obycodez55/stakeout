@@ -1,3 +1,4 @@
+import hashlib
 import uuid
 from datetime import UTC, datetime
 from typing import Annotated
@@ -11,6 +12,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from stakeout_api.auth import internal_caller
 from stakeout_api.errors import ApiError
 from stakeout_shared.db import AuthIdentity, AuthVerificationToken, User, upsert_email_user
+
+LINK_WINDOW_SECONDS = 15 * 60
+MAX_LINKS_PER_EMAIL = 5
+MAX_LINKS_PER_IP = 30
 
 router = APIRouter(prefix="/internal/auth", dependencies=[Depends(internal_caller)])
 
@@ -39,6 +44,11 @@ class Identity(BaseModel):
     provider_account_id: NonEmpty
 
 
+class LinkRequest(BaseModel):
+    email: Email
+    client_ip: str | None
+
+
 class TokenRef(BaseModel):
     identifier: NonEmpty
     token: NonEmpty
@@ -54,6 +64,24 @@ def _no_user() -> ApiError:
 
 def _user_out(user: User) -> UserOut:
     return UserOut(id=user.id, email=user.email, email_verified_at=user.email_verified_at)
+
+
+async def _count_link(request: Request, of: str, value: str, limit: int) -> None:
+    key = f"stakeout:sign-in-links:{of}:{hashlib.sha256(value.encode()).hexdigest()}"
+    async with request.app.state.redis.pipeline() as pipe:
+        pipe.set(key, 0, ex=LINK_WINDOW_SECONDS, nx=True)
+        pipe.incr(key)
+        _, asked = await pipe.execute()
+    if asked > limit:
+        raise ApiError(429, "SIGN_IN_LINK_LIMIT", "Too many sign-in links. Try again later.")
+
+
+@router.post("/magic-links", status_code=204)
+async def allow_magic_link(body: LinkRequest, request: Request) -> None:
+    # The IP first, so a caller already refused can't use up an address's allowance.
+    if body.client_ip:
+        await _count_link(request, "ip", body.client_ip, MAX_LINKS_PER_IP)
+    await _count_link(request, "email", body.email, MAX_LINKS_PER_EMAIL)
 
 
 @router.post("/users", status_code=201)

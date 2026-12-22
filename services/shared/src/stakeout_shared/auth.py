@@ -65,7 +65,7 @@ def parse_ttl(text: str) -> timedelta:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(prog="python -m stakeout_shared.auth")
+    parser = argparse.ArgumentParser(prog="just token")
     parser.add_argument("user_id", type=uuid.UUID)
     parser.add_argument("--ttl", default="1h")
     args = parser.parse_args()

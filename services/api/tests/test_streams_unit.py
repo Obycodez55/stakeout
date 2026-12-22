@@ -4,7 +4,8 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from stakeout_api.errors import ApiError
-from stakeout_api.streams import capture_state, decode_cursor, encode_cursor
+from stakeout_api.streams import capture_state
+from stakeout_api.timeline import decode_cursor, encode_cursor
 from stakeout_shared.db import CaptureSession
 
 NOW = datetime(2026, 12, 8, 12, 0, 0, tzinfo=UTC)

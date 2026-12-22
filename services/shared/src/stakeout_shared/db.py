@@ -137,16 +137,19 @@ class AuthIdentity(Base):
 
 class AuthVerificationToken(Base):
     __tablename__ = "auth_verification_tokens"
+    __table_args__ = (UniqueConstraint("identifier", "token"),)
 
-    identifier: Mapped[str] = mapped_column(Text, primary_key=True)
-    token: Mapped[str] = mapped_column(Text, primary_key=True)
+    id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True, default=uuid7)
+    identifier: Mapped[str] = mapped_column(Text)
+    token: Mapped[str] = mapped_column(Text)
     expires_at: Mapped[datetime] = _timestamp()
 
 
 class TelegramLinkCode(Base):
     __tablename__ = "telegram_link_codes"
 
-    code_hash: Mapped[str] = mapped_column(Text, primary_key=True)
+    id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True, default=uuid7)
+    code_hash: Mapped[str] = mapped_column(Text, unique=True)
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), index=True)
     expires_at: Mapped[datetime] = _timestamp()
     used_at: Mapped[datetime | None] = _timestamp()

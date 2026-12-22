@@ -159,3 +159,18 @@ test("hands over hype points", async () => {
 
   expect(handlers.onHype).toHaveBeenCalledWith(point);
 });
+
+test("stops when told a newer connection took its place, until the tab is used again", async () => {
+  listen();
+  await tick();
+  send(event("moment", moment("a", 10), "100-0") + "event: evicted\ndata: {}\n\n");
+  end();
+  await tick(60_000);
+  expect(server.requests).toHaveLength(1);
+
+  document.dispatchEvent(new Event("visibilitychange"));
+  await tick();
+
+  expect(server.requests).toHaveLength(2);
+  expect(server.requests[1].headers.get("Last-Event-ID")).toBe("100-0");
+});

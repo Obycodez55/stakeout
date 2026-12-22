@@ -14,6 +14,7 @@ const server = vi.hoisted(() => ({
 const api = vi.hoisted(() => ({ GET: vi.fn(), POST: vi.fn(), DELETE: vi.fn() }));
 const live = vi.hoisted(() => ({ onStatus: () => {} }));
 const refresh = vi.hoisted(() => vi.fn());
+const push = vi.hoisted(() => vi.fn());
 
 vi.mock("@/lib/use-stream-events", () => ({
   useStreamEvents: (_: string, handlers: typeof live) => Object.assign(live, handlers),
@@ -38,7 +39,7 @@ vi.mock("@/lib/server-api", () => ({
 }));
 vi.mock("@/lib/browser-api", () => ({ api }));
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({ refresh }),
+  useRouter: () => ({ refresh, push }),
   notFound: () => {
     throw new Error("NOT_FOUND");
   },
@@ -93,7 +94,10 @@ test("the header shows title, platform and status", async () => {
 test("unfollows a followed stream, then follows it again", async () => {
   server.follows = [{ id: "f1", stream: { id: "s1" } }];
   api.DELETE.mockResolvedValue({ response: { ok: true, status: 204 } });
-  api.POST.mockResolvedValue({ data: {}, response: { ok: true, status: 201 } });
+  api.POST.mockResolvedValue({
+    data: { stream: { id: "s1" } },
+    response: { ok: true, status: 201 },
+  });
   await open();
 
   const header = within(screen.getByRole("region", { name: "Stream" }));
@@ -107,6 +111,19 @@ test("unfollows a followed stream, then follows it again", async () => {
   expect(api.POST).toHaveBeenCalledWith("/v1/follows", {
     body: { url: "https://twitch.tv/ada" },
   });
+});
+
+test("following from an old broadcast's page goes to the one now being followed", async () => {
+  api.POST.mockResolvedValue({
+    data: { stream: { id: "s2" } },
+    response: { ok: true, status: 201 },
+  });
+  await open();
+
+  fireEvent.click(screen.getByRole("button", { name: "Follow" }));
+
+  await vi.waitFor(() => expect(push).toHaveBeenCalledWith("/streams/s2"));
+  expect(screen.getByRole("button", { name: "Follow" })).toBeTruthy();
 });
 
 test("asks before unfollowing when there are triggers to lose", async () => {
@@ -181,4 +198,15 @@ test("asks a signed-out visitor to sign in", async () => {
   server.userId = null;
 
   await expect(open()).rejects.toThrow("REDIRECT /signin");
+});
+
+test("a followed stream's settings and triggers don't wait for the browser to read follows", async () => {
+  server.follows = [
+    { id: "f1", stream: { id: "s1" }, auto_alerts: null, hype_alerts: true, push: true },
+  ];
+  api.GET.mockImplementation(() => new Promise(() => {}));
+
+  await open();
+
+  expect(screen.getByRole("heading", { name: "Triggers" })).toBeTruthy();
 });

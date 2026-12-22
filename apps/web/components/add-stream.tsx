@@ -7,7 +7,7 @@ import { useRouter } from "next/navigation";
 import { useState, type FormEvent, type ReactNode } from "react";
 
 import { platformName, Status } from "@/components/stream-status";
-import { errorMessage } from "@/lib/api-error";
+import { unwrap } from "@/lib/api-error";
 import { api } from "@/lib/browser-api";
 
 type Preview = components["schemas"]["StreamPreview"];
@@ -20,15 +20,8 @@ const button =
 export function AddStream() {
   const [url, setUrl] = useState("");
   const preview = useMutation({
-    mutationFn: async (link: string) => {
-      const { data, error } = await api
-        .POST("/v1/streams/preview", { body: { url: link } })
-        .catch(() => {
-          throw new Error(UNCHECKED);
-        });
-      if (!data) throw new Error(errorMessage(error, UNCHECKED));
-      return data;
-    },
+    mutationFn: (link: string) =>
+      unwrap(api.POST("/v1/streams/preview", { body: { url: link } }), UNCHECKED),
   });
 
   function check(link: string) {
@@ -90,14 +83,11 @@ function PreviewCard({ url, preview }: { url: string; preview: Preview }) {
   const router = useRouter();
   const queries = useQueryClient();
   const follow = useMutation({
-    mutationFn: async () => {
-      const failed = "Couldn't follow that stream. Try again in a moment.";
-      const { data, error } = await api.POST("/v1/follows", { body: { url } }).catch(() => {
-        throw new Error(failed);
-      });
-      if (!data) throw new Error(errorMessage(error, failed));
-      return data;
-    },
+    mutationFn: () =>
+      unwrap(
+        api.POST("/v1/follows", { body: { url } }),
+        "Couldn't follow that stream. Try again in a moment.",
+      ),
     onSuccess: ({ stream }) => {
       void queries.invalidateQueries({ queryKey: ["follows"] });
       router.push(`/streams/${stream.id}#new-trigger`);

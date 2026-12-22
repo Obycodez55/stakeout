@@ -38,6 +38,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/internal/auth/magic-links": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Allow Magic Link */
+        post: operations["allow_magic_link_internal_auth_magic_links_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/internal/auth/users": {
         parameters: {
             query?: never;
@@ -630,6 +647,13 @@ export interface components {
             /** Following */
             following: boolean;
         };
+        /** LinkRequest */
+        LinkRequest: {
+            /** Email */
+            email: string;
+            /** Client Ip */
+            client_ip: string | null;
+        };
         /** Me */
         Me: {
             /**
@@ -984,6 +1008,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Me"];
+                };
+            };
+        };
+    };
+    allow_magic_link_internal_auth_magic_links_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LinkRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -1400,7 +1455,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Server-sent events: `moment` (MomentOut), `hype` (HypePointOut), `status` (StreamOut), and `reset` (an empty object) when the client has to reload. */
+            /** @description Server-sent events: `moment` (MomentOut), `hype` (HypePointOut), `status` (StreamOut), `reset` (an empty object) when the client has to reload, and `evicted` (an empty object) when a newer connection took this one's place. */
             200: {
                 headers: {
                     [name: string]: unknown;

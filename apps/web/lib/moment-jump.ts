@@ -1,4 +1,4 @@
-import { mergeItems, type MomentEvent, type Timeline } from "./timeline";
+import { appendPage, type MomentEvent, type Timeline } from "./timeline";
 
 export const SELECTION_REACH = 60;
 
@@ -49,12 +49,7 @@ export async function loadThrough(time: number, { read, write, fetchPage }: Time
   while (!covers(read(), time)) {
     const cursor = read().next_cursor!;
     const page = await fetchPage({ order: "desc", cursor, limit: 100 });
-    write((old) =>
-      // A reload may have started the list over, and this page no longer follows it.
-      old.next_cursor === cursor
-        ? { ...mergeItems(old, page.items), next_cursor: page.next_cursor }
-        : old,
-    );
+    write((old) => appendPage(old, cursor, page));
   }
 }
 

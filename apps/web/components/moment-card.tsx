@@ -1,6 +1,7 @@
 "use client";
 
 import { ThumbsDown, ThumbsUp } from "lucide-react";
+import { useAnimate, useReducedMotion } from "motion/react";
 import { useEffect, useState } from "react";
 
 import { formatStreamTime, type TimelineMoment } from "@/lib/timeline";
@@ -27,21 +28,25 @@ export function MomentCard({ moment, broadcastStartedAt, onRate, selected }: Pro
     setShown(version);
     setUpdated(true);
   }
+  const [article, animate] = useAnimate<HTMLElement>();
+  const reducedMotion = useReducedMotion();
   useEffect(() => {
     if (!updated) return;
+    if (!reducedMotion) animate(article.current, { opacity: [0.4, 1] }, { duration: 0.6 });
     const timer = setTimeout(() => setUpdated(false), HIGHLIGHT_MS);
     return () => clearTimeout(timer);
-  }, [updated, version]);
+  }, [updated, version, reducedMotion, animate, article]);
 
   const quote = moment.evidence[0]?.quote;
   return (
     <article
+      ref={article}
       data-moment-id={moment.id}
       data-updated={updated || undefined}
       data-selected={selected || undefined}
       className={cn(
-        "space-y-2 rounded-lg border bg-card p-4 transition-colors duration-700",
-        updated && "border-signal",
+        "space-y-2 rounded-lg border bg-card p-4 transition-colors duration-700 motion-reduce:transition-none",
+        updated && "border-foreground/50",
         selected && "border-signal ring-1 ring-signal",
       )}
     >

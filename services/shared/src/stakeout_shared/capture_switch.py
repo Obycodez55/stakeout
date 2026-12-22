@@ -63,7 +63,7 @@ async def _set_configured(platform: str, state: str) -> dict[str, bool]:
 
 def main() -> None:
     if len(sys.argv) != 3:
-        sys.exit("usage: python -m stakeout_shared.capture_switch <platform> on|off|clear")
+        sys.exit("usage: just capture-switch <platform> on|off|clear")
     try:
         states = asyncio.run(_set_configured(sys.argv[1], sys.argv[2]))
     except ValueError as exc:

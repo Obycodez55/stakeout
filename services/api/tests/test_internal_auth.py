@@ -251,3 +251,38 @@ async def test_an_internal_token_is_refused_on_user_routes(client: AsyncClient) 
 
     assert response.status_code == 401
     assert response.json()["error"]["code"] == "UNAUTHENTICATED"
+
+
+async def ask(client: AsyncClient, email: str, ip: str | None) -> int:
+    body = {"email": email, "client_ip": ip}
+    response = await client.post("/internal/auth/magic-links", json=body)
+    return response.status_code
+
+
+def address() -> str:
+    return f"{uuid.uuid4().hex}@example.com"
+
+
+async def test_an_address_gets_five_sign_in_links_in_a_quarter_hour(client: AsyncClient) -> None:
+    email = address()
+
+    allowed = [await ask(client, email, f"ip-{uuid.uuid4()}") for _ in range(5)]
+    sixth = await client.post(
+        "/internal/auth/magic-links", json={"email": email.upper(), "client_ip": None}
+    )
+
+    assert allowed == [204] * 5
+    assert sixth.status_code == 429
+    assert sixth.json()["error"]["code"] == "SIGN_IN_LINK_LIMIT"
+
+
+async def test_one_ip_gets_thirty_sign_in_links_in_a_quarter_hour(client: AsyncClient) -> None:
+    ip, victim = f"ip-{uuid.uuid4()}", address()
+
+    allowed = [await ask(client, address(), ip) for _ in range(30)]
+    refused = [await ask(client, victim, ip) for _ in range(6)]
+
+    assert allowed == [204] * 30
+    assert refused == [429] * 6
+    # A refused caller doesn't use up the address's own allowance.
+    assert await ask(client, victim, f"ip-{uuid.uuid4()}") == 204

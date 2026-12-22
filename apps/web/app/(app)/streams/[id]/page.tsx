@@ -44,7 +44,7 @@ export default async function StreamPage({ params }: PageProps<"/streams/[id]">)
         stream={stream}
         followed={follows.items.some((follow) => follow.stream.id === stream.id)}
       />
-      <StreamSettings streamId={stream.id} />
+      <StreamSettings streamId={stream.id} follows={follows} />
       <PushOffer streamId={stream.id} />
       <LiveTimeline
         streamId={stream.id}
@@ -53,7 +53,7 @@ export default async function StreamPage({ params }: PageProps<"/streams/[id]">)
         initialHype={hype}
         hypeEnd={stream.hype_end}
       >
-        <TriggersPanel streamId={stream.id} />
+        <TriggersPanel streamId={stream.id} follows={follows} />
       </LiveTimeline>
     </div>
   );

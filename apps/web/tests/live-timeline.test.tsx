@@ -10,6 +10,12 @@ const live = vi.hoisted(() => ({
   onReload: () => {},
   get: vi.fn(),
   post: vi.fn(),
+  reducedMotion: false,
+}));
+
+vi.mock("motion/react", async (original) => ({
+  ...(await original<typeof import("motion/react")>()),
+  useReducedMotion: () => live.reducedMotion,
 }));
 
 vi.mock("@/components/hype-graph", () => ({ HypeGraph: () => null }));
@@ -33,6 +39,7 @@ const top = (element: Element) => {
 
 beforeEach(() => {
   scrolled = 0;
+  live.reducedMotion = false;
   live.get.mockReset();
   live.post.mockReset();
   vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
@@ -110,6 +117,10 @@ test("scrolled down, the list stays put and a pill counts what's new", async () 
   expect(top(reading)).toBe(before);
   fireEvent.click(screen.getByRole("button", { name: "2 new moments" }));
   expect(scrolled).toBe(0);
+  // The newest card's scroll margin is what keeps it clear of the hype strip.
+  expect(vi.mocked(Element.prototype.scrollIntoView).mock.contexts).toEqual([
+    cards()[0].closest("li"),
+  ]);
   expect(screen.queryByRole("button", { name: /new moment/ })).toBeNull();
 });
 
@@ -236,4 +247,18 @@ test("a reload that was read before the vote doesn't undo it", async () => {
   await settle(() => arriveLate());
 
   expect(voted()).toBe("true");
+});
+
+test.each([
+  [false, true],
+  [true, false],
+])("with reduced motion %s, a card that arrives fades in: %s", async (reduced, fades) => {
+  live.reducedMotion = reduced;
+  show([moment("a", 10)]);
+  const opacity = () => Number(cards()[0].closest("li")?.style.opacity || 1);
+  expect(opacity()).toBe(1);
+
+  await arrive(moment("b", 20));
+
+  expect(opacity() < 1).toBe(fades);
 });

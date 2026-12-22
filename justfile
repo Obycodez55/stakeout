@@ -62,9 +62,12 @@ build-web:
 web-e2e *args:
     pnpm --filter web exec playwright test {{args}}
 
+web-e2e-install *args:
+    pnpm --filter web exec playwright install {{args}} chromium
+
 infra-up:
     docker compose -f infra/docker-compose.yml up -d --wait
-    uv run python -m stakeout_shared.storage
+    uv run stakeout-ensure-bucket
 
 infra-down:
     docker compose -f infra/docker-compose.yml down
@@ -100,7 +103,7 @@ replay-clean *args:
     uv run stakeout-capture clean {{args}}
 
 sse-load *args:
-    uv run python -m stakeout_api.sse_load {{args}}
+    uv run stakeout-sse-load {{args}}
 
 capture-worker:
     uv run stakeout-capture worker
@@ -127,7 +130,7 @@ vapid-keys:
     @uv run stakeout-delivery vapid-keys
 
 capture-switch platform state:
-    uv run python -m stakeout_shared.capture_switch {{platform}} {{state}}
+    uv run stakeout-capture-switch {{platform}} {{state}}
 
 eval set *args:
     uv run stakeout-evals run {{set}} {{args}}
@@ -139,13 +142,13 @@ eval-score run_id:
     uv run stakeout-evals score {{run_id}}
 
 token user *args:
-    uv run python -m stakeout_shared.auth {{user}} {{args}}
+    uv run stakeout-token {{user}} {{args}}
 
 dlq *args:
-    uv run python -m stakeout_shared.dlq {{args}}
+    uv run stakeout-dlq {{args}}
 
 bus-tail stream:
-    uv run python -m stakeout_shared.bus {{stream}}
+    uv run stakeout-bus-tail {{stream}}
 
 eval-compiler *args:
     uv run stakeout-evals compiler {{args}}

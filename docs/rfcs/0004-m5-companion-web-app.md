@@ -51,13 +51,14 @@ Python owns every table and the API stays the only writer of `users`. Auth.js ge
 | `getUserByAccount` | `GET /internal/auth/users?provider=&provider_account_id=` |
 | `updateUser` | `PATCH /internal/auth/users/{id} {email_verified_at}` |
 | `linkAccount` | `POST /internal/auth/identities {user_id, provider, provider_account_id}`, idempotent |
+| before a magic link is sent | `POST /internal/auth/magic-links {email, client_ip}`: 204, or 429 once an address has had 5 or an IP 30 in 15 minutes, counted in Redis whether or not an account exists |
 | `createVerificationToken`, `useVerificationToken` | `POST /internal/auth/verification-tokens`, `POST /internal/auth/verification-tokens/use` (one `DELETE … RETURNING`, so a link works once) |
 
 - **Service token:** each internal call carries a JWT minted by the web server: HS256 with `AUTH__JWT_SECRET`, `aud = "stakeout-internal"`, `sub = "web"`, 60 seconds. The internal router accepts only that audience and user routes accept only `stakeout-api`, so neither kind of token works on the other's routes. `stakeout_shared.auth` gains an audience argument (default `stakeout-api`). In production the reverse proxy also keeps `/internal` off the internet.
 - **Tables** (one migration, in the slice that builds them):
   - `users` gains `email` (text, nullable, unique, stored lowercase) and `email_verified_at` (timestamptz, nullable). No names or avatars: the UI shows the email.
   - `auth_identities`: `id`, `user_id`, `provider` (`google`), `provider_account_id`, `created_at`; unique on (`provider`, `provider_account_id`). OAuth access tokens are not stored, since we never call Google's APIs.
-  - `auth_verification_tokens`: `identifier` (the email), `token` (Auth.js hashes it before the adapter sees it), `expires_at`; primary key (`identifier`, `token`). Expired rows are deleted when a new token is created.
+  - `auth_verification_tokens`: `id` (UUIDv7), `identifier` (the email), `token` (Auth.js hashes it before the adapter sees it), `expires_at`; unique (`identifier`, `token`). Expired rows are deleted when a new token is created.
 
 *Alternatives:* the adapter writing Postgres directly from TypeScript (fewer hops, but untyped SQL against a schema Python owns); the stock `@auth/pg-adapter` (its own users, accounts and sessions tables with serial ids and fixed names, mapped onto ours and outside Alembic).
 
@@ -79,7 +80,10 @@ Python owns every table and the API stays the only writer of `users`. Auth.js ge
 One flow, started from the web, which also covers Telegram-first users.
 
 1. Settings → **Connect Telegram** → `POST /v1/telegram/link` → `{url, expires_at}`. The code is 24 random bytes in base64url (32 characters, within Telegram's 64-character `start` limit). It lasts 10 minutes, is single use, and only its SHA-256 is stored. The URL is `https://t.me/<TELEGRAM__BOT_USERNAME>?start=<code>`, so Telegram sends `/start <code>` with one tap.
-2. The bot's `/start <code>` calls a shared function, `link_telegram(code, telegram_user_id, chat_id)`, in `stakeout_shared`. Like user creation, it runs without a user token: the bot holds the only proof of the Telegram identity.
+2. The bot's `/start <code>` changes nothing yet. Anyone can send their own link to someone else, so where linking would connect or merge, the bot names the web account by its email, says what will move, and offers a **Connect** button.
+3. **Connect** calls a shared function, `link_telegram(code, telegram_user_id, chat_id)`, in `stakeout_shared`. Like user creation, it runs without a user token: the bot holds the only proof of the Telegram identity.
+
+The other cases are answered on `/start`, with no button.
 
 | The Telegram identity… | Result | Bot says |
 |---|---|---|
@@ -93,10 +97,10 @@ If W was already linked to a different Telegram account, the new one replaces it
 
 ### The merge
 
-One transaction, locking both `users` rows in id order, then their `follows`:
+One transaction, locking both users' `follows`, then `triggers`, then `users` rows, each in id order. That is the order an alert being written takes them in (it locks its follow or trigger, then its user through the foreign key). A merge that still loses a race is retried.
 
 - **Follows:** T's follows on streams W doesn't follow move to W. Where both follow a stream, W's follow and settings win, and T's triggers move onto it; triggers that would push W past 10 `active` or `paused` triggers on that stream move as `draft`, so they're kept but not evaluated. T's follow is then deleted.
-- **Triggers, alerts, feedback, push subscriptions** move to W. An automatic or hype alert that would collide with one W already has (same moment, or same hype window) is a duplicate of it and is deleted with its deliveries and feedback. A moment rating that collides with W's keeps W's.
+- **Triggers, alerts, feedback, push subscriptions** move to W. An automatic or hype alert that would collide with one W already has (same moment, or same hype window) is a duplicate of it and is deleted with its feedback. Its records of what was sent move to W's alert first, so that alert isn't sent to the same place again. A moment rating that collides with W's keeps W's.
 - **T is deleted**; W gets T's `telegram_user_id` and `telegram_chat_id`.
 - The function returns the counts the bot reports.
 
@@ -131,7 +135,7 @@ One transaction, locking both `users` rows in id order, then their `follows`:
 
 - A keep-alive comment is sent every 15 s, and `retry: 3000` on connect. Responses set `Cache-Control: no-cache` and `X-Accel-Buffering: no`.
 - **Auth:** a bearer token checked at connect. Every connection is closed after **15 minutes**, so the client reconnects with a fresh token, and a token that lapsed or a user signed out can't hold a stream open.
-- **Caps:** at most **10** open connections per user per API process; an 11th closes that user's oldest.
+- **Caps:** at most **10** open connections per user per API process; an 11th closes that user's oldest, which is first sent `evicted` so it doesn't reconnect and close the next one. It reconnects when its tab is used again.
 - The event models are declared in the API so they appear in its OpenAPI schema and in the generated TypeScript client.
 
 ### Fan-out: one shared reader per process
@@ -253,12 +257,12 @@ Done when users control which alerts go where.
 ## Effects on other stages
 
 - **Contracts:** none new. The `Moment`, `HypePoint` and `CaptureEnded` bus messages gain a reader (the API).
-- **Tables:** `users` gains `email` and `email_verified_at`; new `auth_identities`, `auth_verification_tokens` and `telegram_link_codes` (`code_hash`, `user_id`, `expires_at`, `used_at`, `created_at`); `follows` gains `push` and `telegram`. Each lands with the slice that first needs it.
+- **Tables:** `users` gains `email` and `email_verified_at`; new `auth_identities`, `auth_verification_tokens` and `telegram_link_codes` (`id`, unique `code_hash`, `user_id`, `expires_at`, `used_at`, `created_at`); `follows` gains `push` and `telegram`. Each lands with the slice that first needs it.
 - **API:**
   - new: `/internal/auth/*`, `GET /v1/me`, `POST /v1/streams/preview`, `GET /v1/streams/{id}/events`, `POST /v1/moments/{id}/feedback`, `POST` and `DELETE /v1/telegram`;
   - changed: `/timeline` (`order`, `start_at`, `my_rating`), `/hype` (`bucket`), `PATCH /v1/follows` (channels), reads now need a token, CORS;
   - removed: `/dev/push`.
-- **Workers:** the bot's `/start` accepts a code; the delivery worker checks per-stream channels; the push payload gains `stream_id`.
+- **Workers:** the bot's `/start` accepts a code and its Connect button links; the delivery worker checks per-stream channels; the push payload gains `stream_id`.
 - **Settings (new):** `API__CORS_ORIGINS`, `TELEGRAM__BOT_USERNAME`, `EMAIL__*` (web), `AUTH_*` (web); `PUSH__DEV_PAGE` goes.
 - **Processes:** the web app in mprocs; Mailpit in Compose.
 - **Cost:** none per stream. Resend is free at beta volume.

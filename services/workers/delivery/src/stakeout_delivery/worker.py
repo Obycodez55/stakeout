@@ -15,7 +15,7 @@ from aiogram.exceptions import (
 )
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from redis.asyncio import Redis
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import and_, delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
@@ -85,11 +85,15 @@ class DeliveryLog:
 
     async def wanted(self, alert: AlertRow) -> bool:
         """False when the channel is off for this stream, or it has been unfollowed."""
+        # Joined from the stored alert: an account merge can move it after it was read.
+        same_follow = and_(
+            AlertRow.user_id == Follow.user_id, AlertRow.stream_id == Follow.stream_id
+        )
         async with self.engine.connect() as conn:
             switch = await conn.scalar(
-                select(CHANNEL_SWITCHES[self.channel]).where(
-                    Follow.user_id == alert.user_id, Follow.stream_id == alert.stream_id
-                )
+                select(CHANNEL_SWITCHES[self.channel])
+                .join(AlertRow, same_follow)
+                .where(AlertRow.id == alert.id)
             )
         return bool(switch)
 

@@ -19,14 +19,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from starlette.types import Receive, Scope, Send
 
 from stakeout_api.auth import CurrentUser
-from stakeout_api.streams import (
-    HypePointOut,
-    MomentOut,
-    StreamOut,
-    moment_items,
-    stream_not_found,
-    stream_out,
-)
+from stakeout_api.streams import StreamOut, stream_not_found, stream_out
+from stakeout_api.timeline import HypePointOut, MomentOut, moment_items
 from stakeout_contracts import CaptureEnded
 from stakeout_contracts import HypePoint as HypeMessage
 from stakeout_contracts import Moment as MomentMessage
@@ -74,6 +68,7 @@ class Connection:
     stream_id: str
     queue: asyncio.Queue[bytes]
     closed: asyncio.Event = field(default_factory=asyncio.Event)
+    evicted: bool = False
 
 
 def _text(value: Any) -> str:
@@ -126,6 +121,7 @@ class Hub:
     def connect(self, user: uuid.UUID, stream_id: str) -> Connection:
         mine = self.users.setdefault(user, [])
         while len(mine) >= MAX_PER_USER:
+            mine[0].evicted = True
             self.disconnect(mine[0])
         connection = Connection(user, stream_id, asyncio.Queue(QUEUE_SIZE))
         mine.append(connection)
@@ -207,13 +203,13 @@ class Hub:
         items: dict[str, MomentOut] = {}
         status: StreamOut | None = None
         moment_ids = [uuid.UUID(m.moment_id) for _, m in messages if isinstance(m, MomentMessage)]
-        needs_row = moment_ids or any(isinstance(m, CaptureEnded) for _, m in messages)
-        if needs_row:
+        ended = any(isinstance(m, CaptureEnded) for _, m in messages)
+        if moment_ids or ended:
             async with AsyncSession(self.engine) as db:
                 row = await db.scalar(select(Stream).where(Stream.stream_id == stream_id))
                 if row is None:
                     moment_ids = []
-                elif any(isinstance(m, CaptureEnded) for _, m in messages):
+                elif ended:
                     status = await stream_out(db, row)
                 moments = (
                     list(await db.scalars(select(Moment).where(Moment.id.in_(moment_ids))))
@@ -224,18 +220,18 @@ class Hub:
                 built = await moment_items(self.engine, row, moments)
                 items = {str(item.id): item for item in built}
         for entry_id, message in messages:
-            if isinstance(message, HypeMessage):
-                point = HypePointOut(
-                    window_start=message.window_start,
-                    window_end=message.window_end,
-                    score=message.score,
-                )
-                frames.append(_frame("hype", point, entry_id))
-            elif isinstance(message, CaptureEnded):
-                if status is not None:
+            match message:
+                case HypeMessage():
+                    point = HypePointOut(
+                        window_start=message.window_start,
+                        window_end=message.window_end,
+                        score=message.score,
+                    )
+                    frames.append(_frame("hype", point, entry_id))
+                case CaptureEnded() if status is not None:
                     frames.append(_frame("status", status, entry_id))
-            elif item := items.get(str(uuid.UUID(message.moment_id))):
-                frames.append(_frame("moment", item, entry_id))
+                case MomentMessage() if item := items.get(str(uuid.UUID(message.moment_id))):
+                    frames.append(_frame("moment", item, entry_id))
         return frames
 
     async def replay(self, stream_id: str, last_event_id: str) -> list[bytes]:
@@ -253,7 +249,21 @@ class Hub:
                 if message is not None and message.stream_id == stream_id:
                     missed.append((entry_id, message))
         missed.sort(key=lambda entry: _order(entry[0]))
-        return await self._frames(missed)
+        try:
+            return await self._frames(missed)
+        except ValueError:
+            return await self._renderable(missed)
+
+    async def _renderable(
+        self, messages: Sequence[tuple[str, MomentMessage | HypeMessage | CaptureEnded]]
+    ) -> list[bytes]:
+        frames: list[bytes] = []
+        for entry_id, message in messages:
+            try:
+                frames += await self._frames([(entry_id, message)])
+            except ValueError:
+                log.exception("events.message_skipped", entry_id=entry_id)
+        return frames
 
 
 class EventStream(StreamingResponse):
@@ -303,7 +313,11 @@ class EventStream(StreamingResponse):
             async for chunk in body:
                 await send({"type": "http.response.body", "body": chunk, "more_body": True})
         with anyio.move_on_after(CLOSE_GRACE_SECONDS):
-            await send({"type": "http.response.body", "body": b"", "more_body": False})
+            # Without being told, the client would reconnect and close the next oldest.
+            last = (
+                format_sse_event(event="evicted", data_str="{}") if self.connection.evicted else b""
+            )
+            await send({"type": "http.response.body", "body": last, "more_body": False})
 
 
 @router.get(
@@ -314,7 +328,8 @@ class EventStream(StreamingResponse):
         200: {
             "model": MomentOut | HypePointOut | StreamOut,
             "description": "Server-sent events: `moment` (MomentOut), `hype` (HypePointOut), "
-            "`status` (StreamOut), and `reset` (an empty object) when the client has to reload.",
+            "`status` (StreamOut), `reset` (an empty object) when the client has to reload, and "
+            "`evicted` (an empty object) when a newer connection took this one's place.",
         }
     },
 )

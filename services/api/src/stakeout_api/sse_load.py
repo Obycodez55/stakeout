@@ -270,7 +270,7 @@ async def run(args: argparse.Namespace, settings: Settings) -> bool:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(prog="python -m stakeout_api.sse_load")
+    parser = argparse.ArgumentParser(prog="just sse-load")
     parser.add_argument("--url", default="http://127.0.0.1:8000")
     parser.add_argument("--connections", type=int, default=1000)
     parser.add_argument("--streams", type=int, default=20)

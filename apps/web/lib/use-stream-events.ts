@@ -34,6 +34,16 @@ export function useStreamEvents(streamId: string, handlers: Handlers) {
     let lastEventId = "";
     let failures = 0;
 
+    function comeBack() {
+      if (document.visibilityState !== "visible") return;
+      stopWaiting();
+      connect();
+    }
+    function stopWaiting() {
+      document.removeEventListener("visibilitychange", comeBack);
+      window.removeEventListener("focus", comeBack);
+    }
+
     function connect() {
       source = new EventSource(`${apiUrl()}/v1/streams/${streamId}/events`, {
         fetch: async (url, init) => {
@@ -56,6 +66,12 @@ export function useStreamEvents(streamId: string, handlers: Handlers) {
       on("reset", () => reload());
       on("status", () => status());
       on("hype", (data) => hype(JSON.parse(data)));
+      // Another tab took this one's place, and reconnecting now would take a third one's.
+      source.addEventListener("evicted", () => {
+        source.close();
+        document.addEventListener("visibilitychange", comeBack);
+        window.addEventListener("focus", comeBack);
+      });
       // Its own retry is a fixed wait; a new source lets the wait grow.
       source.onerror = () => {
         source.close();
@@ -66,6 +82,7 @@ export function useStreamEvents(streamId: string, handlers: Handlers) {
     connect();
     return () => {
       clearTimeout(timer);
+      stopWaiting();
       source.close();
     };
   }, [streamId]);

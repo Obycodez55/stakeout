@@ -1,17 +1,28 @@
 "use client";
 
+import type { components } from "@stakeout/api-client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { clsx } from "clsx";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
-import { buttonStyle, TriggerItem, type TriggerList } from "@/components/trigger-item";
+import {
+  buttonStyle,
+  MAX_TRIGGER_LENGTH,
+  TriggerItem,
+  type TriggerList,
+} from "@/components/trigger-item";
 import { triggersQuery, useFollows, useUpdateFollow } from "@/lib/account-queries";
-import { errorMessage } from "@/lib/api-error";
+import { unwrap } from "@/lib/api-error";
 import { api } from "@/lib/browser-api";
 
+interface Props {
+  streamId: string;
+  follows?: components["schemas"]["FollowList"];
+}
+
 /** The triggers of a followed stream; nothing while it isn't followed. */
-export function TriggersPanel({ streamId }: { streamId: string }) {
-  const follow = useFollows().data?.items.find((item) => item.stream.id === streamId);
+export function TriggersPanel({ streamId, follows }: Props) {
+  const follow = useFollows(follows).data?.items.find((item) => item.stream.id === streamId);
   return follow ? <Panel streamId={streamId} hype={follow.hype_alerts} /> : null;
 }
 
@@ -27,18 +38,15 @@ function Panel({ streamId, hype }: { streamId: string; hype: boolean }) {
   }, []);
 
   const add = useMutation({
-    mutationFn: async (wanted: string) => {
-      const { data, error } = await api
-        .POST("/v1/streams/{stream_uuid}/triggers", {
+    mutationFn: (wanted: string) =>
+      unwrap(
+        api.POST("/v1/streams/{stream_uuid}/triggers", {
           params: { path: { stream_uuid: streamId } },
           body: { text: wanted },
-        })
-        .catch(() => {
-          throw new Error("Couldn't add that trigger. Try again in a moment.");
-        });
-      if (!data) throw new Error(errorMessage(error));
-      return data;
-    },
+        }),
+        "Couldn't add that trigger. Try again in a moment.",
+        "Something went wrong.",
+      ),
     onSuccess: (draft) => {
       setText("");
       queries.setQueryData<TriggerList>(["triggers", streamId], (list) => ({
@@ -64,7 +72,7 @@ function Panel({ streamId, hype }: { streamId: string; hype: boolean }) {
           id="new-trigger"
           aria-label="New trigger"
           placeholder="Tell me when…"
-          maxLength={300}
+          maxLength={MAX_TRIGGER_LENGTH}
           value={text}
           onChange={(event) => setText(event.target.value)}
           className="min-w-0 flex-1 rounded-md border border-input bg-transparent px-3 py-2"

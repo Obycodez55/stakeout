@@ -101,7 +101,9 @@ class PushDelivery:
                 return
             subscriptions = list(
                 await db.scalars(
-                    select(PushSubscription).where(PushSubscription.user_id == alert.user_id)
+                    select(PushSubscription)
+                    .join(AlertRow, AlertRow.user_id == PushSubscription.user_id)
+                    .where(AlertRow.id == alert.id)
                 )
             )
         if not subscriptions:

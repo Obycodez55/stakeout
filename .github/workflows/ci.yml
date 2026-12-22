@@ -229,7 +229,7 @@ jobs:
       - run: corepack enable
       - run: uv sync --frozen
       - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter web exec playwright install --with-deps chromium
+      - run: just web-e2e-install --with-deps
       - run: just infra-up
       - run: just db-upgrade
       - run: just web-e2e

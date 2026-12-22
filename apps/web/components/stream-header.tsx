@@ -23,19 +23,25 @@ export function StreamHeader({ stream, followed }: { stream: Stream; followed: b
       const request = following
         ? api.DELETE("/v1/follows/{stream_uuid}", { params: { path: { stream_uuid: stream.id } } })
         : api.POST("/v1/follows", { body: { url: stream.url } });
-      const { error, response } = await request.catch(() => {
+      const { data, error, response } = await request.catch(() => {
         throw new Error(failed);
       });
       // Already unfollowed somewhere else is what was asked for.
       if (!response.ok && !(following && response.status === 404)) {
         throw new Error(errorMessage(error, failed));
       }
-      return !following;
+      // A Twitch link names the channel, which may be on a later broadcast than this page's.
+      const followed = !following && data && "stream" in data ? data.stream.id : stream.id;
+      return { following: !following, streamId: followed };
     },
     onSuccess: (now) => {
       setLosing(0);
-      setFollowing(now);
       void queries.invalidateQueries({ queryKey: ["follows"] });
+      if (now.streamId !== stream.id) {
+        router.push(`/streams/${now.streamId}`);
+        return;
+      }
+      setFollowing(now.following);
       void queries.invalidateQueries({ queryKey: ["triggers", stream.id] });
       router.refresh();
     },
@@ -44,6 +50,8 @@ export function StreamHeader({ stream, followed }: { stream: Stream; followed: b
   // Unfollowing deletes the triggers, so they're counted afresh before it happens.
   const count = useMutation({
     mutationFn: async () => {
+      // Joining a read already under way would take on its retries.
+      await queries.cancelQueries({ queryKey: ["triggers", stream.id] });
       const { items } = await queries
         .fetchQuery({ ...triggersQuery(stream.id), staleTime: 0, retry: false })
         .catch(() => {

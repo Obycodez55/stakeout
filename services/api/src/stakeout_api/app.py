@@ -17,6 +17,7 @@ from stakeout_api.push import router as push_router
 from stakeout_api.streams import Resolve
 from stakeout_api.streams import router as streams_router
 from stakeout_api.telegram import router as telegram_router
+from stakeout_api.timeline import router as timeline_router
 from stakeout_api.triggers import Compile
 from stakeout_api.triggers import router as triggers_router
 from stakeout_shared.compiler import COMPILER_ROLE, compile_trigger
@@ -65,6 +66,7 @@ def create_app(
     app.include_router(auth_router)
     app.include_router(internal_auth_router)
     app.include_router(streams_router)
+    app.include_router(timeline_router)
     app.include_router(events_router)
     app.include_router(follows_router)
     app.include_router(triggers_router)

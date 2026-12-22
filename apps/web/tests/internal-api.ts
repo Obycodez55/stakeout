@@ -17,6 +17,9 @@ export function fakeInternalApi(secret: string) {
   const identities: { user_id: string; provider: string; provider_account_id: string }[] = [];
   const tokens: FakeToken[] = [];
 
+  const linkRequests: { email: string; client_ip: string | null }[] = [];
+  const limit = { reached: false };
+
   const notFound = () => Response.json({ error: { code: "NOT_FOUND" } }, { status: 404 });
 
   async function handle(request: Request): Promise<Response> {
@@ -62,6 +65,10 @@ export function fakeInternalApi(secret: string) {
       identities.push(body);
       return Response.json(body, { status: 201 });
     }
+    if (path === "/magic-links") {
+      linkRequests.push(body);
+      return new Response(null, { status: limit.reached ? 429 : 204 });
+    }
     if (path === "/verification-tokens") {
       tokens.push(body);
       return Response.json(body, { status: 201 });
@@ -75,5 +82,5 @@ export function fakeInternalApi(secret: string) {
     return notFound();
   }
 
-  return { handle, users, identities, tokens };
+  return { handle, users, identities, tokens, linkRequests, limit };
 }

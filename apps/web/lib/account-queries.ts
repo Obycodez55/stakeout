@@ -4,7 +4,9 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { errorMessage } from "./api-error";
 import { api } from "./browser-api";
 
-export function useFollows() {
+type FollowList = components["schemas"]["FollowList"];
+
+export function useFollows(initialData?: FollowList) {
   return useQuery({
     queryKey: ["follows"],
     queryFn: async () => {
@@ -12,6 +14,7 @@ export function useFollows() {
       if (!data) throw new Error(`Couldn't load follows (${response.status})`);
       return data;
     },
+    initialData,
   });
 }
 
@@ -40,7 +43,6 @@ export function triggersQuery(streamId: string) {
   };
 }
 
-type FollowList = components["schemas"]["FollowList"];
 type FollowPatch = components["schemas"]["FollowPatch"];
 // The generated type requires defaulted fields; the API changes only what's sent.
 type FollowChanges = Partial<FollowPatch>;

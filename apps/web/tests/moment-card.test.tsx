@@ -4,7 +4,15 @@ import { afterEach, expect, test, vi } from "vitest";
 import { MomentCard } from "../components/moment-card";
 import { moment } from "./moments";
 
+const motion = vi.hoisted(() => ({ animate: vi.fn() }));
+
+vi.mock("motion/react", async (original) => ({
+  ...(await original<typeof import("motion/react")>()),
+  useAnimate: () => [{ current: null }, motion.animate],
+}));
+
 afterEach(() => {
+  motion.animate.mockClear();
   cleanup();
   vi.useRealTimers();
 });
@@ -163,4 +171,16 @@ test("says when a vote couldn't be saved", async () => {
   await act(async () => up().click());
 
   expect(screen.getByRole("alert").textContent).toBe("Couldn't save your vote.");
+});
+
+test("an updated card is animated, and a new one is not", () => {
+  const show = (title: string) => (
+    <MomentCard moment={moment("a", 10, { title })} broadcastStartedAt={null} onRate={vi.fn()} />
+  );
+  const { rerender } = render(show("First"));
+  expect(motion.animate).not.toHaveBeenCalled();
+
+  rerender(show("Second"));
+
+  expect(motion.animate).toHaveBeenCalledTimes(1);
 });

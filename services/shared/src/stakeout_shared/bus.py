@@ -478,7 +478,7 @@ async def _tail_configured(stream: str) -> None:
 
 def main() -> None:
     if len(sys.argv) != 2:
-        sys.exit("usage: python -m stakeout_shared.bus <stream>")
+        sys.exit("usage: just bus-tail <stream>")
     with contextlib.suppress(KeyboardInterrupt):
         asyncio.run(_tail_configured(sys.argv[1]))
 
