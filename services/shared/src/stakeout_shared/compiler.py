@@ -14,6 +14,9 @@ COOLDOWN_MIN_S = 120
 COOLDOWN_MAX_S = 1800
 COOLDOWN_DEFAULT_S = 300
 MENTION_COOLDOWN_S = 120
+BARE_NUMBER = re.compile(
+    r"\d+|nil|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve"
+)
 MAX_KEYWORDS = 30
 MAX_PATTERNS = 5
 MAX_PATTERN_LENGTH = 200
@@ -82,6 +85,11 @@ def _clean_keywords(keywords: list[str]) -> list[str]:
     return list(seen)[:MAX_KEYWORDS]
 
 
+def _drop_bare_numbers(keywords: list[str]) -> list[str]:
+    worded = [keyword for keyword in keywords if not BARE_NUMBER.fullmatch(keyword)]
+    return worded or keywords
+
+
 def _check_patterns(patterns: list[str]) -> list[str]:
     if len(patterns) > MAX_PATTERNS:
         raise CompileValidationError(f"patterns: at most {MAX_PATTERNS}, got {len(patterns)}")
@@ -124,6 +132,8 @@ def validate_compiled(raw: CompilerOutput | dict[str, Any]) -> CompiledTrigger:
     if out.min_hype is not None and not 0 <= out.min_hype <= 100:
         raise CompileValidationError("min_hype: must be 0 to 100")
     keywords = _clean_keywords(out.keywords)
+    if mode == "event":
+        keywords = _drop_bare_numbers(keywords)
     if not keywords and out.min_hype is None:
         raise CompileValidationError("keywords: empty, and there is no min_hype to rely on")
     cooldown = COOLDOWN_DEFAULT_S if out.cooldown_s is None else out.cooldown_s
