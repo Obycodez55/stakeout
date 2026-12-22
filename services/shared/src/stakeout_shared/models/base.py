@@ -36,9 +36,10 @@ class Completion:
 @dataclass(frozen=True)
 class SpeechSegment:
     text: str
-    no_speech_prob: float
-    avg_logprob: float
-    compression_ratio: float
+    # Whisper's own scores; None from a provider that has no such measure.
+    no_speech_prob: float | None = None
+    avg_logprob: float | None = None
+    compression_ratio: float | None = None
 
 
 @dataclass(frozen=True)

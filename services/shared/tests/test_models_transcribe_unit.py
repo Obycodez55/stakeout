@@ -4,6 +4,7 @@ from collections.abc import MutableMapping
 from decimal import Decimal
 from typing import Any
 
+import httpx
 import pytest
 import structlog
 
@@ -16,8 +17,10 @@ from stakeout_shared.models.base import (
     wav_seconds,
 )
 from stakeout_shared.models.config import Price, cost_usd, load_models_file, resolve_roles
+from stakeout_shared.models.deepgram_adapter import DeepgramAdapter
 from stakeout_shared.models.groq_adapter import LANGUAGE_CODES, GroqAdapter, language_code
 from stakeout_shared.models.layer import is_speech
+from stakeout_shared.settings import ModelsSettings
 
 SPEECH = SpeechSegment(" hello there", no_speech_prob=0.1, avg_logprob=-0.3, compression_ratio=1.2)
 
@@ -217,3 +220,109 @@ def test_groq_language_names_become_iso_codes(reported: str, code: str) -> None:
 def test_a_missing_groq_language_stays_missing() -> None:
     assert language_code(None) is None
     assert all(len(code) in (2, 3) for code in LANGUAGE_CODES.values())
+
+
+def deepgram_reply(transcript: str, **alternative: Any) -> httpx.Response:
+    channel = {"alternatives": [{"transcript": transcript, **alternative}]}
+    return httpx.Response(200, json={"results": {"channels": [channel]}})
+
+
+def deepgram(reply: httpx.Response | Exception) -> tuple[DeepgramAdapter, list[httpx.Request]]:
+    requests: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    return DeepgramAdapter("secret-key", httpx.MockTransport(handle)), requests
+
+
+def deepgram_stt(adapter: DeepgramAdapter, mlx: Any, model: str = "nova-3") -> Models:
+    models_file = load_models_file()
+    override = {"stt": f"deepgram:{model},mlx:whisper-large-v3-turbo"}
+    chains = resolve_roles(models_file, "cloud", override, ["stt"])
+    return Models(chains, models_file, {"deepgram": adapter, "mlx": mlx}, engine=None)
+
+
+@pytest.mark.parametrize(
+    ("model", "language", "reported", "code", "per_minute"),
+    [
+        ("nova-3", "en", {}, "en", 0.0043),
+        ("nova-3/multi", "multi", {"languages": ["fr", "en"]}, "fr", 0.0052),
+        ("nova-3/multi", "multi", {}, None, 0.0052),
+    ],
+)
+async def test_deepgram_sends_the_chunk_opted_out_and_costs_it(
+    model: str, language: str, reported: dict[str, Any], code: str | None, per_minute: float
+) -> None:
+    adapter, requests = deepgram(deepgram_reply("Hello there.", **reported))
+    models = deepgram_stt(adapter, ScriptedSpeech([]), model)
+    audio = wav(5)
+    with structlog.testing.capture_logs() as logs:
+        transcript = await models.transcribe("stt", audio, prompt="earlier words")
+    await models.aclose()
+    assert (transcript.text, transcript.language) == ("Hello there.", code)
+    (request,) = requests
+    assert request.url.path == "/v1/listen"
+    assert dict(request.url.params) == {
+        "model": "nova-3",
+        "language": language,
+        "smart_format": "true",
+        "mip_opt_out": "true",
+    }
+    assert request.headers["Authorization"] == "Token secret-key"
+    assert request.content == audio
+    (ok,) = calls(logs)
+    assert ok["cost_usd"] == pytest.approx(5 * per_minute / 60)
+
+
+async def test_an_empty_deepgram_transcript_has_no_speech() -> None:
+    adapter, _ = deepgram(deepgram_reply(""))
+    transcript = await deepgram_stt(adapter, ScriptedSpeech([])).transcribe("stt", wav(5))
+    assert (transcript.text, transcript.has_speech, transcript.language) == ("", False, None)
+
+
+@pytest.mark.parametrize(
+    ("reply", "config_error"),
+    [
+        (httpx.Response(401, json={"err_code": "INVALID_AUTH"}), True),
+        (httpx.Response(402, json={"err_code": "ASR_PAYMENT_REQUIRED"}), True),
+        (httpx.Response(429, json={"err_code": "TOO_MANY_REQUESTS"}), False),
+        (httpx.Response(503, text="unavailable"), False),
+        (httpx.Response(200, text="not json"), False),
+        (httpx.Response(200, json={"results": {"channels": []}}), False),
+        (httpx.ConnectError("refused"), False),
+    ],
+)
+async def test_a_failing_deepgram_call_falls_back_to_local_whisper(
+    reply: httpx.Response | Exception, config_error: bool
+) -> None:
+    adapter, _ = deepgram(reply)
+    models = deepgram_stt(adapter, ScriptedSpeech([[SPEECH]]))
+    with structlog.testing.capture_logs() as logs:
+        assert (await models.transcribe("stt", wav(5))).text == "hello there"
+    fallback, ok = calls(logs)
+    assert fallback["log_level"] == ("error" if config_error else "warning")
+    assert "secret-key" not in fallback["error"]
+    assert (ok["provider"], ok["outcome"]) == ("mlx", "ok")
+
+
+async def test_deepgram_without_a_key_is_a_config_error() -> None:
+    adapter = DeepgramAdapter(api_key=None)
+    with pytest.raises(ProviderError) as raised:
+        await adapter.transcribe("nova-3", wav(1), None)
+    assert raised.value.config_error
+    await adapter.aclose()
+
+
+async def test_deepgram_is_built_from_settings() -> None:
+    settings = ModelsSettings(roles={"stt": "deepgram:nova-3"}, deepgram_api_key="")
+    assert settings.deepgram_api_key is None
+    models = Models.from_settings(settings, None, roles=["stt"])
+    await models.aclose()
+
+
+def test_a_segment_without_whisper_scores_is_kept() -> None:
+    assert is_speech(SpeechSegment("x"))

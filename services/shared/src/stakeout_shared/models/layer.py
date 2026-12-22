@@ -42,6 +42,7 @@ EXTRA_MODULES = {
     "ollama": "ollama",
     "groq": "groq",
     "mlx": "mlx_whisper",
+    "deepgram": "httpx",
 }
 
 NO_SPEECH_PROB = 0.6
@@ -61,8 +62,14 @@ class InvalidStructuredOutputError(Exception):
 
 
 def is_speech(segment: SpeechSegment) -> bool:
-    silent = segment.no_speech_prob > NO_SPEECH_PROB and segment.avg_logprob < NO_SPEECH_LOGPROB
-    return not silent and segment.compression_ratio <= MAX_COMPRESSION_RATIO
+    silent = (
+        segment.no_speech_prob is not None
+        and segment.avg_logprob is not None
+        and segment.no_speech_prob > NO_SPEECH_PROB
+        and segment.avg_logprob < NO_SPEECH_LOGPROB
+    )
+    ratio = segment.compression_ratio
+    return not silent and (ratio is None or ratio <= MAX_COMPRESSION_RATIO)
 
 
 def _adapter(provider: str, settings: ModelsSettings) -> Adapter:
@@ -76,6 +83,11 @@ def _adapter(provider: str, settings: ModelsSettings) -> Adapter:
 
         groq_key = settings.groq_api_key
         return GroqAdapter(groq_key.get_secret_value() if groq_key else None)
+    if provider == "deepgram":
+        from stakeout_shared.models.deepgram_adapter import DeepgramAdapter
+
+        deepgram_key = settings.deepgram_api_key
+        return DeepgramAdapter(deepgram_key.get_secret_value() if deepgram_key else None)
     if provider == "mlx":
         from stakeout_shared.models.mlx_adapter import MlxAdapter
 

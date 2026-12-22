@@ -28,7 +28,7 @@ dev = [
     "import-linter>=2.1",
     "pytest-asyncio>=0.24",
     "ruff>=0.8",
-    "stakeout-shared[anthropic,ollama,groq,mlx]",
+    "stakeout-shared[anthropic,ollama,groq,mlx,deepgram]",
     "stakeout-testing",
     "stakeout-contracts",
     "datamodel-code-generator==0.108.0",

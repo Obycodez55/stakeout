@@ -128,6 +128,12 @@ async def test_cloud_speech_to_text_against_groq(tmp_path: Path) -> None:
     await _transcribe(_settings("cloud", stt="groq:whisper-large-v3-turbo"), _spoken_wav(tmp_path))
 
 
+async def test_cloud_speech_to_text_against_deepgram(tmp_path: Path) -> None:
+    if _configured().deepgram_api_key is None:
+        pytest.skip("DEEPGRAM_API_KEY isn't set")
+    await _transcribe(_settings("cloud", stt="deepgram:nova-3"), _spoken_wav(tmp_path))
+
+
 async def test_local_speech_to_text_with_mlx(tmp_path: Path) -> None:
     pytest.importorskip("mlx_whisper")
     from huggingface_hub import snapshot_download

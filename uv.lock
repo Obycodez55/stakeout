@@ -3291,7 +3291,7 @@ dev = [
     { name = "stakeout-delivery" },
     { name = "stakeout-evals" },
     { name = "stakeout-perception" },
-    { name = "stakeout-shared", extra = ["anthropic", "groq", "mlx", "ollama"] },
+    { name = "stakeout-shared", extra = ["anthropic", "deepgram", "groq", "mlx", "ollama"] },
     { name = "stakeout-testing" },
     { name = "stakeout-triggers" },
     { name = "stakeout-understanding" },
@@ -3315,7 +3315,7 @@ dev = [
     { name = "stakeout-delivery", editable = "services/workers/delivery" },
     { name = "stakeout-evals", editable = "services/evals" },
     { name = "stakeout-perception", editable = "services/workers/perception" },
-    { name = "stakeout-shared", extras = ["anthropic", "ollama", "groq", "mlx"], editable = "services/shared" },
+    { name = "stakeout-shared", extras = ["anthropic", "ollama", "groq", "mlx", "deepgram"], editable = "services/shared" },
     { name = "stakeout-testing", editable = "packages/testing" },
     { name = "stakeout-triggers", editable = "services/workers/triggers" },
     { name = "stakeout-understanding", editable = "services/workers/understanding" },
@@ -3427,7 +3427,7 @@ dependencies = [
     { name = "httpx" },
     { name = "numpy" },
     { name = "onnxruntime" },
-    { name = "stakeout-shared", extra = ["groq", "mlx"] },
+    { name = "stakeout-shared", extra = ["deepgram", "groq", "mlx"] },
     { name = "structlog" },
 ]
 
@@ -3437,7 +3437,7 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.27" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "onnxruntime", specifier = ">=1.18" },
-    { name = "stakeout-shared", extras = ["groq", "mlx"], editable = "services/shared" },
+    { name = "stakeout-shared", extras = ["deepgram", "groq", "mlx"], editable = "services/shared" },
     { name = "structlog", specifier = ">=24.4" },
 ]
 
@@ -3465,6 +3465,9 @@ dependencies = [
 anthropic = [
     { name = "anthropic" },
 ]
+deepgram = [
+    { name = "httpx" },
+]
 groq = [
     { name = "groq" },
 ]
@@ -3483,6 +3486,7 @@ requires-dist = [
     { name = "asyncpg", specifier = ">=0.30" },
     { name = "google-re2", specifier = ">=1.1.20261208" },
     { name = "groq", marker = "extra == 'groq'", specifier = ">=0.30" },
+    { name = "httpx", marker = "extra == 'deepgram'", specifier = ">=0.27" },
     { name = "mlx-whisper", marker = "platform_machine == 'arm64' and sys_platform == 'darwin' and extra == 'mlx'", specifier = ">=0.4.2" },
     { name = "ollama", marker = "extra == 'ollama'", specifier = ">=0.6.5" },
     { name = "pydantic", specifier = ">=2.9" },
@@ -3495,7 +3499,7 @@ requires-dist = [
     { name = "structlog", specifier = ">=24.4" },
     { name = "yt-dlp", specifier = ">=2026.12.6" },
 ]
-provides-extras = ["anthropic", "ollama", "groq", "mlx"]
+provides-extras = ["anthropic", "ollama", "groq", "deepgram", "mlx"]
 
 [[package]]
 name = "stakeout-testing"
