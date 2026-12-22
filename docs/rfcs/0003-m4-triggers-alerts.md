@@ -78,7 +78,7 @@ A trigger is one plain-English request by one user on one stream they follow. Au
 | `compiled` | JSONB, the compiler's output (below) |
 | `compiler_version` | the prompt version that produced `compiled` |
 | `kind` | `one_shot` or `repeating`; the compiler suggests, the user may override |
-| `cooldown_s` | integer, 120–1800, default 300 |
+| `cooldown_s` | integer, 120–1800, default 300, or 120 for a `mention` trigger |
 | `status` | `draft`, `active`, `fired`, `paused`, `expired`, `deleted` |
 | `last_fired_stream_time` | float, nullable |
 | `created_at`, `updated_at` | |
@@ -115,7 +115,7 @@ Output:
 | `mode` | `event` (something that happens: it counts when it happens or is first reported) or `mention` (any time it is talked about, a retelling included). Missing on older compiled forms: `event` |
 | `verifier_question` | one yes/no question about a transcript excerpt, at most 200 characters. An `event` question asks whether it is happening now or being reported for the first time; a `mention` question asks whether it is being talked about |
 | `kind` | `repeating`, unless the request asks to be told only once ("once", "the first time", "who wins"). "Tell me when X" means every time |
-| `cooldown_s` | clamped to 120–1800 |
+| `cooldown_s` | clamped to 120–1800; a `mention` trigger's 300 becomes 120 |
 | `min_hype` | optional 0–100, for triggers about excitement rather than words ("when it gets wild") |
 
 - **`unsupported`** is a real answer, not a failure: "when they show the slide" (needs vision, M7), "when chat goes crazy about X" (chat isn't in prompts), "when it ends" (lifecycle, M7). The API refuses it with the reason; nothing is saved.

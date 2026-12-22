@@ -65,6 +65,22 @@ def test_a_missing_cooldown_defaults_to_300() -> None:
     assert validate_compiled(raw).cooldown_s == 300
 
 
+@pytest.mark.parametrize(
+    ("mode", "given", "expected"),
+    [
+        ("mention", 300, 120),
+        ("mention", None, 120),
+        ("mention", 900, 900),
+        ("event", 300, 300),
+        ("event", None, 300),
+    ],
+)
+def test_the_usual_wait_is_shorter_for_a_mention_trigger(
+    mode: str, given: int | None, expected: int
+) -> None:
+    assert validate_compiled(ok(mode=mode, cooldown_s=given)).cooldown_s == expected
+
+
 def test_empty_keywords_without_min_hype_are_rejected() -> None:
     with pytest.raises(CompileValidationError, match="keywords"):
         validate_compiled(ok(keywords=[]))
