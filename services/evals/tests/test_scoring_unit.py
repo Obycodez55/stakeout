@@ -216,6 +216,18 @@ def test_overlapping_windows_are_matched_so_neither_occurrence_is_lost() -> None
     assert (score.precision, score.recall) == (1.0, 1.0)
 
 
+def test_an_alert_is_credited_to_the_closest_occurrence_not_the_earliest() -> None:
+    score = score_triggers([trigger("a", 135, 185)], {"a": [186.0]}, duration_s=600)
+    [result] = score.triggers
+    assert [(h.at, h.alert_at) for h in result.hits] == [(185.0, 186.0)]
+    assert result.missed == [135.0]
+
+
+def test_the_closest_occurrence_is_not_taken_at_the_cost_of_a_match() -> None:
+    score = score_triggers([trigger("a", 100, 130)], {"a": [128.0, 185.0]}, duration_s=600)
+    assert [(h.at, h.alert_at) for h in score.triggers[0].hits] == [(100.0, 128.0), (130.0, 185.0)]
+
+
 def test_timing_error_is_alert_time_minus_the_occurrence() -> None:
     score = score_triggers(
         [trigger("a", 100, 200, 300)], {"a": [96.0, 210.0, 320.0]}, duration_s=600

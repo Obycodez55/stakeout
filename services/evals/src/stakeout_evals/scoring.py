@@ -259,22 +259,47 @@ def near_share(labels: Labels, alerts: Sequence[float], within_s: float) -> floa
     return sum(any(abs(t - at) <= within_s for at in marks) for t in alerts) / len(alerts)
 
 
+def _pair(occurrences: Sequence[Occurrence], alerts: Sequence[float]) -> dict[int, int]:
+    """Alert index to occurrence index: as many pairs as possible, earlier alerts first, each as
+    close to its occurrence as that allows."""
+    costs = [
+        {a: abs(t - o.at) for a, t in enumerate(alerts) if _in_window(o, t)} for o in occurrences
+    ]
+    owner: dict[int, int] = {}
+    while True:
+        paths: dict[int, tuple[float, list[tuple[int, int]]]] = {}
+        paired = set(owner.values())
+        steps: list[tuple[float, list[tuple[int, int]], int]] = [
+            (0.0, [], i) for i in range(len(occurrences)) if i not in paired
+        ]
+        while steps:
+            total, path, i = steps.pop(0)
+            for a, cost in costs[i].items():
+                if owner.get(a) == i or (a in paths and paths[a][0] <= total + cost):
+                    continue
+                paths[a] = (total + cost, [*path, (a, i)])
+                if a in owner:
+                    taken = total + cost - costs[owner[a]][a]
+                    steps.append((taken, paths[a][1], owner[a]))
+        free = [a for a in paths if a not in owner]
+        if not free:
+            return owner
+        owner.update(paths[min(free)][1])
+
+
 def _match_alerts(
     occurrences: Sequence[Occurrence], alerts: Sequence[float]
 ) -> tuple[list[AlertHit], list[float], list[Occurrence], list[float]]:
-    # Closing windows first, each taking the earliest alert left, matches as many as possible.
-    left = sorted(alerts)
-    hits: list[AlertHit] = []
-    missed: list[float] = []
-    matched: list[Occurrence] = []
-    for occurrence in sorted(occurrences, key=lambda o: o.at + o.late_s):
-        found = next((t for t in left if _in_window(occurrence, t)), None)
-        if found is None:
-            missed.append(occurrence.at)
-            continue
-        left.remove(found)
-        matched.append(occurrence)
-        hits.append(AlertHit(occurrence.at, found, found - occurrence.at))
+    raised = sorted(alerts)
+    owner = _pair(occurrences, raised)
+    matched = [occurrences[i] for i in owner.values()]
+    hits = [
+        AlertHit(occurrences[i].at, raised[a], raised[a] - occurrences[i].at)
+        for a, i in owner.items()
+    ]
+    paired = set(owner.values())
+    missed = [o.at for i, o in enumerate(occurrences) if i not in paired]
+    left = [t for a, t in enumerate(raised) if a not in owner]
     return sorted(hits, key=lambda h: h.at), sorted(missed), matched, left
 
 
