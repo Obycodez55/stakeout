@@ -1,5 +1,6 @@
 import asyncio
 import io
+import subprocess
 import uuid
 import wave
 from collections import deque
@@ -10,16 +11,21 @@ import pytest
 from structlog.testing import capture_logs
 
 from stakeout_capture.live import (
+    LiveStream,
     backoff_delay,
     capture_lag,
+    make_pipeline,
     media_url_for,
     recent_deaths,
     stall_reason,
 )
 from stakeout_capture.pipeline import (
     CHUNK_BYTES,
+    KEYFRAMES_DIR,
+    SAMPLE_RATE,
     Pipeline,
     ffmpeg_command,
+    find_tool,
     frame_boundary,
     source_command,
     stream_time_offset,
@@ -128,7 +134,7 @@ def test_an_unknown_platform_has_no_pipeline() -> None:
 
 
 def test_ffmpeg_writes_pcm_to_stdout_and_frames_to_the_directory(tmp_path: Path) -> None:
-    command = ffmpeg_command(tmp_path)
+    command = ffmpeg_command(tmp_path, "twitch")
     assert command[command.index("-f") + 1 : command.index("-f") + 3] == ["s16le", "pipe:1"]
     assert str(tmp_path / "%d.jpg") in command
     assert "select=" in command[command.index("-filter_complex") + 1]
@@ -136,7 +142,7 @@ def test_ffmpeg_writes_pcm_to_stdout_and_frames_to_the_directory(tmp_path: Path)
 
 
 async def test_stopping_a_pipeline_twice_at_once_is_safe(ffmpeg: None) -> None:
-    pipeline = Pipeline(["sleep", "30"])
+    pipeline = Pipeline(["sleep", "30"], "twitch")
     await pipeline.start()
 
     await asyncio.gather(pipeline.stop(), pipeline.stop())
@@ -147,7 +153,7 @@ async def test_stopping_a_pipeline_twice_at_once_is_safe(ffmpeg: None) -> None:
 
 
 async def test_a_scene_frame_detected_after_its_chunk_was_taken_is_logged_and_dropped() -> None:
-    pipeline = Pipeline(["true"])
+    pipeline = Pipeline(["true"], "twitch")
     scenes = pipeline.frames_dir / "scenes.txt"
     keyframes = pipeline.frames_dir / "keyframes"
     try:
@@ -170,7 +176,7 @@ async def test_a_scene_frame_detected_after_its_chunk_was_taken_is_logged_and_dr
 
 
 async def test_take_frames_waits_for_scene_detection_to_reach_the_end_of_the_chunk() -> None:
-    pipeline = Pipeline(["true"])
+    pipeline = Pipeline(["true"], "twitch")
     scenes = pipeline.frames_dir / "scenes.txt"
     (pipeline.frames_dir / "keyframes" / "7000.jpg").write_bytes(b"cut")
 
@@ -190,3 +196,92 @@ async def test_take_frames_waits_for_scene_detection_to_reach_the_end_of_the_chu
 
     assert [(f.time_ms, f.reason) for f in frames] == [(7000, "scene_change")]
     assert not [e for e in logs if e["event"] == "capture.scene_frame_late"]
+
+
+@pytest.mark.parametrize("platform", ["youtube", "hls"])
+def test_only_twitch_retimes_its_source(tmp_path: Path, platform: str) -> None:
+    encode = (
+        "scale=w='if(gt(iw,ih),min(1280,iw),-2)':h='if(gt(iw,ih),-2,min(1280,ih))',"
+        "format=yuvj420p,settb=1/1000"
+    )
+    graph = (
+        "[0:v:0]split=3[scheduled][detect][keyframes];"
+        "[scheduled]select='isnan(prev_selected_t)+gt(floor(t/20),floor(prev_selected_t/20))',"
+        f"{encode}[s];"
+        "[detect]scale=320:-2,scdet=threshold=30,"
+        f"metadata=mode=print:file={tmp_path / 'scenes.txt'}:direct=1[d];"
+        f"[keyframes]{encode}[k]"
+    )
+
+    def images(label: str, directory: Path) -> list[str]:
+        return [
+            *("-map", label, "-fps_mode", "vfr", "-enc_time_base:v", "1/1000"),
+            *("-threads:v", "1", "-q:v", "5", "-f", "image2", "-atomic_writing", "1"),
+            *("-frame_pts", "1", str(directory / "%d.jpg")),
+        ]
+
+    assert ffmpeg_command(tmp_path, platform) == [
+        find_tool("ffmpeg"),
+        *("-hide_banner", "-loglevel", "error", "-skip_frame:v", "nokey", "-i", "pipe:0"),
+        *("-filter_complex", graph),
+        *("-map", "0:a:0", "-ac", "1", "-ar", "16000"),
+        *("-f", "s16le", "pipe:1"),
+        *images("[s]", tmp_path),
+        *("-map", "[d]", "-f", "null", "-"),
+        *images("[k]", tmp_path / KEYFRAMES_DIR),
+    ]
+
+
+async def test_the_capture_pipeline_knows_which_platform_it_is_reading() -> None:
+    url = "https://www.twitch.tv/abc"
+    pipeline = make_pipeline(LiveStream(uuid.uuid4(), "twitch:abc/1", "twitch", url, url, None))
+    assert isinstance(pipeline, Pipeline)
+    assert pipeline.platform == "twitch"
+    await pipeline.stop()
+
+
+@pytest.fixture(scope="module")
+def hls_segments(ffmpeg: None, tmp_path_factory: pytest.TempPathFactory) -> list[bytes]:
+    """120 s of fMP4 HLS in 2 s segments, the init segment first."""
+    out = tmp_path_factory.mktemp("hls")
+    subprocess.run(
+        [
+            "ffmpeg",
+            *("-hide_banner", "-loglevel", "error"),
+            *("-f", "lavfi", "-i", "testsrc=size=160x90:rate=10:duration=120,format=yuv420p"),
+            *("-f", "lavfi", "-i", "sine=frequency=440:duration=120"),
+            *("-c:v", "libx264", "-preset", "ultrafast", "-g", "20", "-c:a", "aac"),
+            *("-f", "hls", "-hls_time", "2", "-hls_list_size", "0"),
+            *("-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", "init.mp4"),
+            *("-hls_segment_filename", "%d.m4s", "out.m3u8"),
+        ],
+        cwd=out,
+        check=True,
+    )
+    return [(out / name).read_bytes() for name in ("init.mp4", *(f"{n}.m4s" for n in range(60)))]
+
+
+@pytest.mark.parametrize(
+    ("sent", "seconds"),
+    [
+        pytest.param([*range(5), *range(8, 10)], 20.0, id="short-gap-is-kept"),
+        # ffmpeg itself drops the first 2 s after a step back
+        pytest.param([*range(10), *range(2, 10)], 34.0, id="step-back-adds-no-silence"),
+        pytest.param([*range(5), *range(55, 60)], 20.0, id="long-jump-is-closed-up"),
+    ],
+)
+def test_twitch_audio_and_frames_stay_on_one_timeline_when_the_source_clock_jumps(
+    hls_segments: list[bytes], tmp_path: Path, sent: list[int], seconds: float
+) -> None:
+    (tmp_path / KEYFRAMES_DIR).mkdir()
+
+    result = subprocess.run(
+        ffmpeg_command(tmp_path, "twitch"),
+        input=b"".join([hls_segments[0], *(hls_segments[n + 1] for n in sent)]),
+        capture_output=True,
+        check=True,
+    )
+
+    assert len(result.stdout) / 2 / SAMPLE_RATE == pytest.approx(seconds, abs=0.2)
+    last_keyframe = max(int(p.stem) for p in (tmp_path / KEYFRAMES_DIR).glob("*.jpg"))
+    assert last_keyframe / 1000 == pytest.approx(seconds - 2, abs=0.2)

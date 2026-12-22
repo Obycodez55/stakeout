@@ -101,7 +101,7 @@ CheckLive = Callable[[LiveStream], Awaitable[bool]]
 
 
 def make_pipeline(stream: LiveStream) -> CapturePipeline:
-    return Pipeline(source_command(stream.platform, stream.media_url))
+    return Pipeline(source_command(stream.platform, stream.media_url), stream.platform)
 
 
 async def broadcast_live(stream: LiveStream) -> bool:
