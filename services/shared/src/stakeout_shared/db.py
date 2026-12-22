@@ -64,6 +64,7 @@ ENDED_PIPELINE_ERROR = "pipeline_error"
 ENDED_WORKER_LOST = "worker_lost"
 ENDED_KILL_SWITCH = "kill_switch"
 ENDED_REPLAY_DONE = "replay_done"
+ENDED_NO_FOLLOWERS = "no_followers"
 
 SUMMARY_MINUTE = "minute"
 

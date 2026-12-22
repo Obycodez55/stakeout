@@ -35,6 +35,7 @@ from stakeout_shared.bus import CAPTURE_REQUESTED, consume, log_unknown_value, s
 from stakeout_shared.capture_switch import PLATFORMS, capture_switches
 from stakeout_shared.db import (
     ENDED_KILL_SWITCH,
+    ENDED_NO_FOLLOWERS,
     ENDED_PIPELINE_ERROR,
     ENDED_STREAM_ENDED,
     ENDED_WORKER_LOST,
@@ -44,6 +45,7 @@ from stakeout_shared.db import (
     STREAM_ERROR,
     STREAM_LIVE,
     CaptureSession,
+    Follow,
     Stream,
     create_engine,
     uuid7,
@@ -70,6 +72,7 @@ MAX_DEATHS = 5
 DEATH_WINDOW_SECONDS = 600.0
 STOP_WAIT_SECONDS = 15.0
 LAGGING_SECONDS = 10.0
+UNFOLLOWED_SECONDS = 45.0
 
 log = structlog.get_logger("stakeout.capture.live")
 
@@ -202,6 +205,7 @@ class CaptureWorker:
         self.versions = versions or {}
         self.clock = clock
         self.captures: dict[uuid.UUID, Capture] = {}
+        self.unfollowed_since: dict[uuid.UUID, float] = {}
 
     async def handle_request(self, msg: CaptureRequested) -> None:
         async with AsyncSession(self.engine) as db:
@@ -494,9 +498,31 @@ class CaptureWorker:
             if not switches.get(capture.stream.platform, True) and not capture.stopping:
                 log.info("capture.kill_switch", stream_id=capture.stream.stream_id)
                 await self.stop(capture, ENDED_KILL_SWITCH)
+        await self._stop_unfollowed()
         await self._heartbeat()
         await self._end_stale_sessions()
         await self._resume_live_streams(switches)
+
+    # The wait covers a quick unfollow and refollow, and a follow that is written only after its
+    # capture request has already been published.
+    async def _stop_unfollowed(self) -> None:
+        running = [pk for pk, capture in self.captures.items() if not capture.stopping]
+        async with AsyncSession(self.engine) as db:
+            followed = set(
+                await db.scalars(select(Follow.stream_id).where(Follow.stream_id.in_(running)))
+            )
+        now = self.clock()
+        self.unfollowed_since = {
+            pk: self.unfollowed_since.get(pk, now) for pk in running if pk not in followed
+        }
+        overdue = [
+            capture
+            for pk, since in self.unfollowed_since.items()
+            if now - since >= UNFOLLOWED_SECONDS and (capture := self.captures.get(pk))
+        ]
+        for capture in overdue:
+            log.info("capture.no_followers", stream_id=capture.stream.stream_id)
+        await asyncio.gather(*(self.stop(capture, ENDED_NO_FOLLOWERS) for capture in overdue))
 
     async def _heartbeat(self) -> None:
         async with self.engine.begin() as conn:
@@ -536,6 +562,7 @@ class CaptureWorker:
                     select(Stream).where(
                         Stream.status == STREAM_LIVE,
                         Stream.platform.in_(PLATFORMS),
+                        exists().where(Follow.stream_id == Stream.id),
                         ~open_session,
                     )
                 )

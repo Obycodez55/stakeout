@@ -60,7 +60,7 @@ API, all authenticated:
 - `POST /v1/follows {url}`: resolves and registers the stream through the same code as `POST /v1/streams` (so it starts capture if none is running), then follows it. Idempotent: following again returns the existing follow. Same errors as `POST /v1/streams`.
 - `GET /v1/follows`: the user's follows with stream id, title, platform and status.
 - `PATCH /v1/follows/{stream_uuid} {auto_alerts?, hype_alerts?}`.
-- `DELETE /v1/follows/{stream_uuid}`: also deletes the user's triggers on that stream (soft delete). Capture keeps running when the last follower leaves; stopping it belongs with arbitration (M6) or free-tier limits (M7).
+- `DELETE /v1/follows/{stream_uuid}`: also deletes the user's triggers on that stream (soft delete). When the last follower leaves, the capture worker ends the session (`no_followers`) after a 45 s grace period, and a new follow starts a new one. A stream with no follows is not resumed.
 
 ---
 
