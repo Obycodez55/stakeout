@@ -7,6 +7,7 @@ from stakeout_shared.compiler import (
     COMPILER_VERSION,
     CompiledTrigger,
     CompilerFailedError,
+    CompilerOutput,
     CompileValidationError,
     compile_trigger,
     validate_compiled,
@@ -197,6 +198,11 @@ async def test_compile_fails_when_every_model_fails() -> None:
 
 def test_the_prompt_carries_a_version() -> None:
     assert COMPILER_VERSION
+
+
+def test_the_schema_sent_to_the_model_requires_every_field() -> None:
+    schema = CompilerOutput.model_json_schema()
+    assert set(schema["required"]) == set(schema["properties"])
 
 
 def test_a_form_without_a_mode_or_kind_is_a_repeating_event() -> None:

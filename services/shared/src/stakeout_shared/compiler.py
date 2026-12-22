@@ -5,7 +5,7 @@ from importlib.resources import files
 from typing import Any, Literal
 
 import re2  # type: ignore[import-untyped]
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from stakeout_shared.models import Models, ModelUnavailableError
 
@@ -31,7 +31,14 @@ def _load_prompt() -> tuple[str, str]:
 COMPILER_VERSION, COMPILER_PROMPT = _load_prompt()
 
 
+def _require_every_field(schema: dict[str, Any]) -> None:
+    schema["required"] = list(schema["properties"])
+
+
 class CompilerOutput(BaseModel):
+    # A model may leave out any field its schema calls optional, even one validate_compiled needs.
+    model_config = ConfigDict(json_schema_extra=_require_every_field)
+
     status: Literal["ok", "unsupported"]
     reason: str | None = None
     summary: str | None = None
