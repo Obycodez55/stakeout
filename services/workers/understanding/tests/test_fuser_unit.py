@@ -298,7 +298,7 @@ def test_the_prompt_orders_stable_context_first_and_marks_the_transcript_untrust
     ]
     assert positions == sorted(positions)
     assert "- m2 kind=reaction 0:00:30-0:00:40 'Gasp' (extendable)" in prompt
-    assert "- m1 kind=scene 0:00:00-0:00:10 'Intro'\n" in prompt
+    assert "- m1 kind=scene 0:00:00-0:00:10 'Intro' (finished)\n" in prompt
     assert str(live.id) not in prompt
     assert str(old.id) not in prompt
     assert "extend may end on seq 10 to 14" in prompt
@@ -309,6 +309,18 @@ def test_the_prompt_orders_stable_context_first_and_marks_the_transcript_untrust
     assert "seq 14" not in new
     assert prompt.count('<transcript untrusted="true"') == 2
     assert prompt.endswith("</transcript>")
+
+
+@pytest.mark.parametrize(("start", "extendable"), [(5.0, True), (0.0, False)])
+def test_a_moment_is_extendable_only_while_it_would_stay_within_three_minutes(
+    start: float, extendable: bool
+) -> None:
+    moment = Moment(
+        id=uuid.uuid4(), kind="scene", title="Talk", stream_time_start=start, stream_time_end=170.0
+    )
+    window = [chunk(seq) for seq in (34, 35, 36)]
+    prompt = build_prompt(Stream(title=None, url="https://x"), [moment], None, [], window)
+    assert ("(extendable)" in prompt) is extendable
 
 
 def test_the_allowed_end_seqs_start_at_the_window_without_lookback() -> None:
@@ -330,5 +342,5 @@ def test_the_prompt_without_history() -> None:
 
 
 def test_the_fuser_prompt_is_versioned() -> None:
-    assert FUSER_PROMPT.ref == "fuser@2"
+    assert FUSER_PROMPT.ref == "fuser@3"
     assert "untrusted" in FUSER_PROMPT.system

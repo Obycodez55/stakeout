@@ -39,6 +39,7 @@ WINDOW_SEQS = 3
 LOOKBACK_SEQS = 12
 RECENT_MOMENT_SECONDS = 300.0
 EXTEND_WITHIN_SECONDS = 60.0
+MAX_MOMENT_SECONDS = 180.0
 FUSER_TOKENS = 1500
 KNOWN_KINDS = frozenset({"statement", "announcement", "appearance", "reaction", "scene"})
 
@@ -117,6 +118,14 @@ def moment_aliases(moments: Sequence[Moment]) -> dict[str, Moment]:
     return {f"m{i}": m for i, m in enumerate(moments, 1)}
 
 
+def _extendable(moment: Moment, window_end: float) -> bool:
+    # Measured to the window's end, so that no extension can take a moment past the limit.
+    return (
+        moment.stream_time_end >= window_end - EXTEND_WITHIN_SECONDS
+        and window_end - moment.stream_time_start <= MAX_MOMENT_SECONDS
+    )
+
+
 def build_prompt(
     stream: Stream,
     moments: Sequence[Moment],
@@ -127,8 +136,7 @@ def build_prompt(
     window_end = window[-1].stream_time_end
     recent = [
         f"- {alias} kind={m.kind} {clock(m.stream_time_start)}-{clock(m.stream_time_end)} "
-        f"{m.title!r}"
-        + (" (extendable)" if m.stream_time_end >= window_end - EXTEND_WITHIN_SECONDS else "")
+        f"{m.title!r}" + (" (extendable)" if _extendable(m, window_end) else " (finished)")
         for alias, m in moment_aliases(moments).items()
     ]
     first_seq = (lookback or window)[0].seq
@@ -357,7 +365,7 @@ class Fuser:
                         m.id, m.stream_time_end, m.title, m.detail, list(m.evidence), m.confidence
                     )
                     for alias, m in moment_aliases(moments).items()
-                    if m.stream_time_end >= window_end - EXTEND_WITHIN_SECONDS
+                    if _extendable(m, window_end)
                 }
             result = await self.models.generate_structured(
                 FUSER_ROLE,
