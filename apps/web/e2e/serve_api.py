@@ -13,7 +13,7 @@ from stakeout_shared.compiler import CompiledTrigger
 from stakeout_shared.settings import get_settings
 
 
-async def compile_stub(text: str, *, stream_id: uuid.UUID) -> CompiledTrigger:
+async def compile_stub(text: str, *, title: str | None, stream_id: uuid.UUID) -> CompiledTrigger:
     if "on screen" in text:
         return CompiledTrigger(status="unsupported", reason="We only listen to the stream.")
     return CompiledTrigger(

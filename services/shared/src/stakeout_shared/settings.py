@@ -153,7 +153,13 @@ class ApiSettings(BaseModel):
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
 
 
+# how long after an event is first said an alert for it still counts as right
+LATE_S = 60.0
+
+
 class TriggersSettings(BaseModel):
+    # younger moments and notes may be about the event still being judged
+    context_guard_s: float = Field(default=LATE_S + 30, ge=LATE_S)
     verifier_context_s: float = Field(default=30, gt=0)
     max_per_call: int = Field(default=20, ge=1, le=20)
     fire_confidence: float = Field(default=0.85, ge=0, le=1)

@@ -21,7 +21,7 @@ Rules every part of the codebase follows without re-deciding them each time. The
 - Pre-commit hook: format and lint staged files, then a gitleaks scan of staged changes (skipped if gitleaks isn't installed; CI scans everything anyway).
 - Generated code (contract types) is committed and checked for drift in CI.
 - **Python workspace:** one uv workspace at the root; the root `pyproject.toml` holds only the workspace and shared tool config (Ruff, mypy, pytest). Each member has its own `pyproject.toml` and a `src/` layout, named `stakeout-<name>` / `stakeout_<name>` (`stakeout-shared`, `stakeout-api`, `stakeout-capture`, `stakeout-perception`, `stakeout-understanding`, `stakeout-contracts` at `packages/contracts/python`, and the dev-only `stakeout-testing` at `packages/testing`). Command lines come from `[project.scripts]` and are called by `just` through `uv run`.
-- **Import boundaries are enforced in CI** by import-linter (`lint-imports`, run by `just lint`): services (the API and every worker) import only `stakeout_contracts` and `stakeout_shared`, never each other.
+- **Import boundaries are enforced in CI** by import-linter (`lint-imports`, run by `just lint`): services (the API and every worker) import only `stakeout_contracts` and `stakeout_shared`, never each other. The one exception is `stakeout-evals`, which isn't a pipeline stage: its offline harnesses call the triggers and understanding packages' functions.
 - Ruff: line length 100, rules `E,F,I,UP,B,SIM,ASYNC,RUF`. mypy: `strict` with the pydantic plugin. pytest: `asyncio_mode = "auto"`.
 - A tooling ecosystem arrives with its first package: the pnpm workspace and TypeScript tooling land with the web app.
 
@@ -115,13 +115,15 @@ Rules every part of the codebase follows without re-deciding them each time. The
 ```json
 "triggers": [
   {"id": "price", "text": "tell me when they announce the price",
-   "occurrences": [{"at": "00:41:12"}, {"at": "01:02:30", "tolerance_s": 60}]},
+   "occurrences": [{"at": "00:41:12"}, {"at": "01:02:30", "late_s": 90}],
+   "recaps": [{"at": "01:10:00"}, {"start": "01:30:00", "end": "01:34:00"}]},
   {"id": "guest", "text": "tell me when a guest joins", "occurrences": []}
 ]
 ```
 
 - `id` is unique in the set. `text` is what a viewer would type, at most 300 characters.
-- `occurrences` is required. `at` is `HH:MM:SS` stream time of the event; an alert counts when its `stream_time` is within `tolerance_s` of it (default 30), either side.
+- `occurrences` is required. `at` is the `HH:MM:SS` stream time the event is first said; an alert counts when its `stream_time` is between `early_s` before it (default 5) and `late_s` after it (default 60). Speed is reported separately, so a late alert is slow, not wrong.
+- `recaps` (optional) marks later retellings, each `{at}` (30 s either side) or `{start, end}`, so a false alert there is reported as a recap.
 - `"occurrences": []` is a negative case: any alert from it is false. Include some.
 - Label every occurrence, since an alert on an unlabeled one counts as false. A trigger fires once unless the compiler makes it repeating, and then at most once per cooldown (two minutes or more), so write one-time events, or label occurrences further apart than the cooldown.
 - A set may hold at most 10 triggers, the per-user limit on a stream.
@@ -136,7 +138,18 @@ just eval-score <run-id>                     # rescore after editing times, with
 just replay-clean --set my-set --yes
 ```
 
-`eval-score` reuses the run's alerts, so a changed trigger text or a new trigger needs a fresh `just eval`. The run fails below 0.80 precision or 0.70 recall across its triggers, above 8 s engine latency (p90), or when under half of its automatic and hype alerts are within 60 s of a labeled moment or hype peak. Every run needs `AUTH__JWT_SECRET` and the triggers worker, with or without trigger labels. The report in `evals/results/<set>/<run-id>.json` holds each trigger's compiled form, to tell a compiler miss from a cascade miss. Use the default realtime pace for numbers you keep: with `--pace fast` there is no moment-to-alert time, latency includes queueing, and triggers can expire before a slow model catches up.
+`eval-score` reuses the run's alerts, so a changed trigger text or a new trigger needs a fresh `just eval`. The run fails below 0.80 precision or 0.70 recall across its triggers, above 20 s moment-to-alert (p90, realtime pace only), or when under half of its automatic and hype alerts are within 60 s of a labeled moment or hype peak. Every run needs `AUTH__JWT_SECRET` and the triggers worker, with or without trigger labels. The report in `evals/results/<set>/<run-id>.json` holds each trigger's compiled form, to tell a compiler miss from a cascade miss. Use the default realtime pace for numbers you keep: with `--pace fast` there is no moment-to-alert time, latency includes queueing, and triggers can expire before a slow model catches up.
+
+To compare a fix without replaying, these read one stored run's rows and change nothing:
+
+```bash
+uv run stakeout-evals prefilter my-set --run <run-id> --compiled <report.json>   # which chunks pass, $0
+uv run stakeout-evals rejudge my-set --run <run-id> --compiled <report.json>     # cascade again, paid; --dry-run counts the calls
+uv run stakeout-evals reroute my-set --run <run-id> --cooldown 600               # TRIGGERS__* thresholds on stored decisions, $0
+uv run stakeout-evals hype my-set --run <run-id>                                 # HYPE__* weights on stored signals, $0
+```
+
+`--compiled` takes an earlier report's compiled forms; `rejudge --compile` compiles the labels once and saves them for later repeats. `replay-clean` removes what these read.
 
 ### Trigger evals on GitHub
 

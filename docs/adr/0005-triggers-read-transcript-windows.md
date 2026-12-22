@@ -21,4 +21,4 @@ Plain-English triggers read transcript windows directly: prefilter (no model), f
 - Two latency budgets: trigger alerts (~20 s) and timeline and automatic alerts (~30 s), in [DESIGN.md §13.1](../DESIGN.md).
 - The trigger cascade consumes `TranscriptChunk` windows, so it can be built and tuned without the fuser running.
 - The fuser can afford context and a slower model, since no user alert waits on it.
-- Trigger checks don't see the fuser's context. Revisit if trigger evals show misses that a moment-level check would catch, or if the fuser becomes fast enough to sit inside the 20 s budget.
+- Trigger checks don't wait for the fuser. They do read, as background only, the titles of moments and the minute notes already old enough not to be about the event being judged, so a retelling isn't taken for the event. Revisit if trigger evals show misses that a moment-level check would catch, or if the fuser becomes fast enough to sit inside the 20 s budget.

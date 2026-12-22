@@ -1,4 +1,5 @@
 import uuid
+from collections.abc import Sequence
 from datetime import datetime
 from decimal import Decimal
 
@@ -6,9 +7,12 @@ from sqlalchemy import case, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from stakeout_evals.report import EvaluationCounts, FeedbackCount, ModelUsage
+from stakeout_evals.labels import TriggerLabel
+from stakeout_evals.report import EvaluationCounts, FeedbackCount, ModelUsage, TriggerRecord
+from stakeout_shared.compiler import validate_compiled
 from stakeout_shared.db import (
     OUTCOME_ERROR,
+    TRIGGER_ACTIVE,
     Alert,
     CaptureSession,
     Feedback,
@@ -18,6 +22,7 @@ from stakeout_shared.db import (
     Moment,
     Stream,
     TranscriptChunk,
+    Trigger,
     TriggerEvaluation,
 )
 
@@ -112,6 +117,47 @@ async def ensure_follow(engine: AsyncEngine, user_id: uuid.UUID, pk: uuid.UUID) 
             .values(user_id=user_id, stream_id=pk, auto_alerts=True, hype_alerts=True)
             .on_conflict_do_nothing(index_elements=[Follow.user_id, Follow.stream_id])
         )
+
+
+def match_pinned(
+    labels: Sequence[TriggerLabel], pinned: Sequence[TriggerRecord]
+) -> list[TriggerRecord]:
+    earlier = {(r.label_id, r.text): r for r in pinned}
+    matched = []
+    for label in labels:
+        record = earlier.get((label.id, label.text))
+        if record is None or (record.compiled is None and record.error is None):
+            raise ValueError(f"the pinned report has no compiled form for trigger {label.id!r}")
+        matched.append(record)
+    return matched
+
+
+async def pin_triggers(
+    engine: AsyncEngine, user_id: uuid.UUID, pk: uuid.UUID, records: Sequence[TriggerRecord]
+) -> list[TriggerRecord]:
+    pinned = []
+    async with engine.begin() as conn:
+        for record in records:
+            if record.compiled is None:
+                pinned.append(record.model_copy(update={"trigger_id": None}))
+                continue
+            compiled = validate_compiled(record.compiled)
+            trigger_id = await conn.scalar(
+                insert(Trigger)
+                .values(
+                    user_id=user_id,
+                    stream_id=pk,
+                    text=record.text,
+                    compiled=compiled.model_dump(),
+                    compiler_version=record.compiler_version or "pinned",
+                    kind=compiled.kind,
+                    cooldown_s=compiled.cooldown_s,
+                    status=TRIGGER_ACTIVE,
+                )
+                .returning(Trigger.id)
+            )
+            pinned.append(record.model_copy(update={"trigger_id": str(trigger_id)}))
+    return pinned
 
 
 # Nobody votes on a run's own alerts while it plays, so this counts every vote stored.

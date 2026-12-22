@@ -63,6 +63,7 @@ class FakeVerifier:
                     "confidence": 0.9,
                     "reason": "stub",
                     "evidence_quote": word if found else "",
+                    "headline": f"{word} is said" if found else "",
                 }
             )
         return {"results": results}
@@ -97,6 +98,8 @@ class Seeded:
             "verifier_question": f"Does the speaker say {word}?",
             "min_hype": values.pop("min_hype", None),
         }
+        if "mode" in values:
+            compiled["mode"] = values.pop("mode")
         async with self.engine.begin() as conn:
             pk = await conn.scalar(
                 insert(Trigger)

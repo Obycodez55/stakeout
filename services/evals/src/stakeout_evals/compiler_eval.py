@@ -14,13 +14,16 @@ PASS_THRESHOLD = 18
 class Expect(BaseModel):
     status: Literal["ok", "unsupported"]
     kind: Literal["one_shot", "repeating"] | None = None
+    mode: Literal["event", "mention"] | None = None
     keyword_sets: list[list[str]] = Field(default_factory=list)
+    absent_keywords: list[str] = Field(default_factory=list)
     min_hype: bool = False
 
 
 class Sample(BaseModel):
     id: str
     text: str
+    title: str | None = None
     expect: Expect
 
 
@@ -51,6 +54,11 @@ def check_sample(sample: Sample, compiled: CompiledTrigger) -> list[str]:
     problems = []
     if expect.kind and compiled.kind != expect.kind:
         problems.append(f"kind is {compiled.kind}, expected {expect.kind}")
+    if expect.mode and compiled.mode != expect.mode:
+        problems.append(f"mode is {compiled.mode}, expected {expect.mode}")
+    for term in expect.absent_keywords:
+        if any(term in keyword for keyword in compiled.keywords):
+            problems.append(f"a keyword has a name it wasn't given: {term}")
     for terms in expect.keyword_sets:
         if not any(term in keyword for term in terms for keyword in compiled.keywords):
             problems.append(f"no keyword matches any of: {', '.join(terms)}")
@@ -60,12 +68,12 @@ def check_sample(sample: Sample, compiled: CompiledTrigger) -> list[str]:
 
 
 async def run_samples(
-    samples: list[Sample], compile_one: Callable[[str], Awaitable[CompiledTrigger]]
+    samples: list[Sample], compile_one: Callable[[str, str | None], Awaitable[CompiledTrigger]]
 ) -> CompilerEval:
     results = []
     for sample in samples:
         try:
-            compiled = await compile_one(sample.text)
+            compiled = await compile_one(sample.text, sample.title)
         except CompilerFailedError as exc:
             results.append(
                 SampleResult(

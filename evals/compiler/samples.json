@@ -4,7 +4,7 @@
     "text": "tell me when they announce the price",
     "expect": {
       "status": "ok",
-      "kind": "one_shot",
+      "kind": "repeating",
       "keyword_sets": [
         [
           "price",
@@ -12,7 +12,8 @@
           "costs",
           "dollars"
         ]
-      ]
+      ],
+      "mode": "event"
     }
   },
   {
@@ -20,7 +21,7 @@
     "text": "let me know when they say the release date",
     "expect": {
       "status": "ok",
-      "kind": "one_shot",
+      "kind": "repeating",
       "keyword_sets": [
         [
           "release date",
@@ -28,7 +29,8 @@
           "releases",
           "coming out"
         ]
-      ]
+      ],
+      "mode": "event"
     }
   },
   {
@@ -36,7 +38,7 @@
     "text": "ping me when a guest joins the stream",
     "expect": {
       "status": "ok",
-      "kind": "one_shot",
+      "kind": "repeating",
       "keyword_sets": [
         [
           "guest",
@@ -44,7 +46,8 @@
           "joins",
           "welcome"
         ]
-      ]
+      ],
+      "mode": "event"
     }
   },
   {
@@ -60,7 +63,8 @@
           "giving away",
           "winner"
         ]
-      ]
+      ],
+      "mode": "event"
     }
   },
   {
@@ -76,7 +80,8 @@
           "promo code",
           "brought to you"
         ]
-      ]
+      ],
+      "mode": "mention"
     }
   },
   {
@@ -92,27 +97,34 @@
           "hit the bell",
           "follow"
         ]
-      ]
+      ],
+      "mode": "event"
     }
   },
   {
     "id": "boss",
+    "title": "Malenia attempts, night 4",
     "text": "when they beat the final boss",
     "expect": {
       "status": "ok",
-      "kind": "one_shot",
+      "kind": "repeating",
       "keyword_sets": [
         [
           "boss",
           "beat",
           "defeated",
           "killed"
+        ],
+        [
+          "malenia"
         ]
-      ]
+      ],
+      "mode": "event"
     }
   },
   {
     "id": "winner",
+    "title": "Northside Open final: Reyes vs Ito",
     "text": "tell me who wins the match, once",
     "expect": {
       "status": "ok",
@@ -123,12 +135,18 @@
           "wins",
           "won",
           "winner"
+        ],
+        [
+          "reyes",
+          "ito"
         ]
-      ]
+      ],
+      "mode": "event"
     }
   },
   {
     "id": "trade",
+    "title": "Basketball trade deadline, live reaction",
     "text": "every time they talk about a trade",
     "expect": {
       "status": "ok",
@@ -140,6 +158,12 @@
           "trading",
           "swap"
         ]
+      ],
+      "mode": "mention",
+      "absent_keywords": [
+        "lebron",
+        "curry",
+        "lakers"
       ]
     }
   },
@@ -148,12 +172,13 @@
     "text": "tell me when they mention Dr. Okafor",
     "expect": {
       "status": "ok",
-      "kind": "one_shot",
+      "kind": "repeating",
       "keyword_sets": [
         [
           "okafor"
         ]
-      ]
+      ],
+      "mode": "mention"
     }
   },
   {
@@ -161,7 +186,7 @@
     "text": "let me know if they cancel the show",
     "expect": {
       "status": "ok",
-      "kind": "one_shot",
+      "kind": "repeating",
       "keyword_sets": [
         [
           "cancel",
@@ -169,7 +194,8 @@
           "cancelled",
           "called off"
         ]
-      ]
+      ],
+      "mode": "event"
     }
   },
   {
@@ -177,7 +203,7 @@
     "text": "when the streamer apologizes",
     "expect": {
       "status": "ok",
-      "kind": "one_shot",
+      "kind": "repeating",
       "keyword_sets": [
         [
           "sorry",
@@ -185,7 +211,8 @@
           "apologise",
           "apology"
         ]
-      ]
+      ],
+      "mode": "event"
     }
   },
   {
@@ -193,7 +220,7 @@
     "text": "tell me when they get emotional",
     "expect": {
       "status": "ok",
-      "kind": "one_shot",
+      "kind": "repeating",
       "keyword_sets": [
         [
           "cry",

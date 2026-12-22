@@ -2,8 +2,14 @@ import json
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
-from stakeout_evals.labels import UnsupportedLabelsVersionError, parse_clock, read_labels
+from stakeout_evals.labels import (
+    Occurrence,
+    UnsupportedLabelsVersionError,
+    parse_clock,
+    read_labels,
+)
 
 
 def write(tmp_path: Path, body: dict[str, object]) -> Path:
@@ -92,7 +98,7 @@ def test_trigger_labels_apply_the_default_tolerance_and_convert_times(tmp_path: 
                     {
                         "id": "price",
                         "text": "tell me when they announce the price",
-                        "occurrences": [{"at": "00:41:12"}, {"at": "00:50:00", "tolerance_s": 60}],
+                        "occurrences": [{"at": "00:41:12"}, {"at": "00:50:00", "late_s": 90}],
                     },
                     {"id": "guest", "text": "tell me when a guest joins", "occurrences": []},
                 ],
@@ -100,7 +106,10 @@ def test_trigger_labels_apply_the_default_tolerance_and_convert_times(tmp_path: 
         )
     )
     price, guest = labels.triggers
-    assert [(o.at, o.tolerance_s) for o in price.occurrences] == [(2472.0, 30.0), (3000.0, 60.0)]
+    assert [(o.at, o.early_s, o.late_s) for o in price.occurrences] == [
+        (2472.0, 5.0, 60.0),
+        (3000.0, 5.0, 90.0),
+    ]
     assert guest.occurrences == []
 
 
@@ -121,3 +130,9 @@ def test_unusable_trigger_labels_are_refused(
 ) -> None:
     with pytest.raises(ValueError, match="trigger"):
         read_labels(write(tmp_path, {"format_version": 1, "triggers": triggers}))
+
+
+@pytest.mark.parametrize("key", ["tolerance_s", "late"])
+def test_an_unknown_key_on_an_occurrence_is_refused(key: str) -> None:
+    with pytest.raises(ValidationError, match=key):
+        Occurrence.model_validate({"at": "00:00:05", key: 8})

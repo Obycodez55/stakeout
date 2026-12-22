@@ -22,6 +22,7 @@ from stakeout_evals.report import (
     read_report,
     write_report,
 )
+from stakeout_evals.store import match_pinned
 
 
 def collected(**overrides: object) -> Collected:
@@ -245,6 +246,7 @@ def test_the_report_scores_each_triggers_alerts_under_its_label() -> None:
     assert (scores["precision"], scores["recall"]) == (1.0, 1.0)
     assert scores["latency"] == {"count": 1, "median_s": 3.0, "p90_s": 3.0}
     assert scores["end_to_end"]["p90_s"] == 15.0
+    assert scores["end_to_end"]["within_20_s"] == 1.0
     assert scores["escalation"] == {"verified": 4, "escalated": 1, "rate": 0.25}
     assert scores["cascade_cost_per_stream_hour"] == {"confirmer": "0.0200", "verifier": "0.0600"}
     unprompted = build_report(run, trigger_labels(90.0))["scores"]["unprompted"]
@@ -263,7 +265,7 @@ def test_end_to_end_is_only_reported_for_a_realtime_run() -> None:
     [
         ([alert("a", "T1", 100.0, 1.0), alert("b", "T2", 5.0, 1.0)], (90.0,), "precision"),
         ([alert("a", "T1", 100.0, 1.0)], (90.0, 900.0), "recall"),
-        ([alert("a", "T1", 100.0, 8.5)], (90.0,), "latency"),
+        ([alert("a", "T1", 100.0, 8.5)], (90.0,), "moment to alert"),
         ([], (90.0,), "recall"),
         ([alert("b", "T2", 5.0, 1.0)], (), "precision"),
     ],
@@ -348,3 +350,12 @@ def test_stored_feedback_is_counted_in_the_report() -> None:
 
     assert report["scores"]["feedback"] == {"trigger": {"up": 2, "down": 1}}
     assert "feedback stored: trigger 2 up 1 down" in format_summary(report)
+
+
+def test_pinned_forms_are_matched_by_label_id_and_text() -> None:
+    labels = trigger_labels(90.0).triggers
+    price = TriggerRecord(label_id="price", trigger_id="T1", text="price", compiled={})
+    guest = TriggerRecord(label_id="guest", text="guest", error="TRIGGER_UNSUPPORTED: no")
+    assert match_pinned(labels, [guest, price]) == [price, guest]
+    with pytest.raises(ValueError, match="'guest'"):
+        match_pinned(labels, [price, guest.model_copy(update={"text": "reworded"})])

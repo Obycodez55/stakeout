@@ -7,17 +7,22 @@ from pydantic import (
     AliasChoices,
     BaseModel,
     BeforeValidator,
+    ConfigDict,
     Field,
     StringConstraints,
     ValidationError,
     field_validator,
+    model_validator,
 )
+
+from stakeout_shared.settings import LATE_S
 
 FORMAT_VERSION = 1
 LABELS_NAME = "labels.json"
 DEFAULT_MOMENT_TOLERANCE_S = 20.0
 DEFAULT_PEAK_TOLERANCE_S = 30.0
-DEFAULT_OCCURRENCE_TOLERANCE_S = 30.0
+DEFAULT_EARLY_S = 5.0
+RECAP_POINT_S = 30.0
 
 _CLOCK = re.compile(r"(\d+):([0-5]\d):([0-5]\d)")
 
@@ -61,8 +66,32 @@ class QuietRange(BaseModel):
 
 
 class Occurrence(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     at: Clock
-    tolerance_s: float = DEFAULT_OCCURRENCE_TOLERANCE_S
+    early_s: float = DEFAULT_EARLY_S
+    late_s: float = LATE_S
+
+
+class Recap(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    at: Clock | None = None
+    start: Clock | None = None
+    end: Clock | None = None
+
+    @model_validator(mode="after")
+    def _one_form(self) -> "Recap":
+        segment = self.start is not None and self.end is not None
+        if (self.at is not None) == segment:
+            raise ValueError("a recap is either {at} or {start, end}")
+        return self
+
+    def covers(self, t: float) -> bool:
+        if self.at is not None:
+            return abs(t - self.at) <= RECAP_POINT_S
+        assert self.start is not None and self.end is not None
+        return self.start <= t <= self.end
 
 
 class TriggerLabel(BaseModel):
@@ -70,6 +99,7 @@ class TriggerLabel(BaseModel):
     text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
     # required, so a negative case is written as [] and a forgotten list isn't read as one
     occurrences: list[Occurrence]
+    recaps: list[Recap] = Field(default_factory=list)
 
 
 class Labels(BaseModel):
