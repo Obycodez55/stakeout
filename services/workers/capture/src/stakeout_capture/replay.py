@@ -80,7 +80,7 @@ async def _register_stream(
             stream_id=stream_id,
             platform=PLATFORM_REPLAY,
             url=provenance.origin,
-            title=manifest.name,
+            title=provenance.title or manifest.name,
             origin_stream_id=provenance.origin_stream_id,
             start_offset=provenance.start_offset,
             status=STREAM_LIVE,
@@ -228,7 +228,9 @@ async def play_replay(
             started = time.monotonic()
             for seq in range(audio.chunk_count):
                 stream_time = audio.chunk_stream_time(seq)
-                await asyncio.sleep(pace_delay(pace, stream_time, time.monotonic() - started))
+                # A live segmenter only has a chunk once it has ended.
+                end = stream_time + audio.chunk_duration(seq)
+                await asyncio.sleep(pace_delay(pace, end, time.monotonic() - started))
                 frames = [
                     SegmentFrame(f.stream_time, f.reason, (set_dir / f.file).read_bytes())
                     for f in frames_in(manifest.frames, stream_time, audio.chunk_duration(seq))
@@ -246,7 +248,7 @@ async def play_replay(
                     audio=(set_dir / audio_file(seq)).read_bytes(),
                     frames=frames,
                 )
-                await _publish_chat_windows(redis, settings, stream_id, chat.ready(stream_time))
+                await _publish_chat_windows(redis, settings, stream_id, chat.ready(end))
                 await _heartbeat(engine, run_id, seq)
             await _publish_chat_windows(redis, settings, stream_id, chat.ready(manifest.duration))
         await _finish(engine, stream_pk, run_id)

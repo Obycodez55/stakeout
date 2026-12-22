@@ -24,6 +24,7 @@ from stakeout_shared.db import (
     TRIGGER_FIRED,
     TRIGGER_PAUSED,
     Follow,
+    Stream,
     Trigger,
 )
 
@@ -42,7 +43,9 @@ router = APIRouter(prefix="/v1")
 
 
 class Compile(Protocol):
-    async def __call__(self, text: str, *, stream_id: uuid.UUID) -> CompiledTrigger: ...
+    async def __call__(
+        self, text: str, *, title: str | None = None, stream_id: uuid.UUID
+    ) -> CompiledTrigger: ...
 
 
 TriggerText = Annotated[
@@ -159,8 +162,10 @@ async def _compile(
 ) -> CompiledTrigger:
     await _count_compile(request, user, stream)
     compile_: Compile = request.app.state.compile
+    async with AsyncSession(request.app.state.engine) as db:
+        title = await db.scalar(select(Stream.title).where(Stream.id == stream))
     try:
-        compiled = await compile_(text, stream_id=stream)
+        compiled = await compile_(text, title=title, stream_id=stream)
     except CompilerFailedError as exc:
         raise ApiError(
             502, "COMPILER_FAILED", "We couldn't process that trigger. Try again."

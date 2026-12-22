@@ -66,6 +66,7 @@ class Provenance(BaseModel):
     ffmpeg_version: str
     yt_dlp_version: str | None = None
     streamlink_version: str | None = None
+    title: str | None = None
 
 
 class BuildParameters(BaseModel):

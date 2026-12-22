@@ -261,6 +261,7 @@ async def create_triggers(
                 trigger_id=created["id"],
                 text=label.text,
                 compiled=created["compiled"],
+                compiler_version=created["compiler_version"],
             )
         )
     return records

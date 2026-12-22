@@ -22,7 +22,8 @@ from stakeout_shared.settings import TriggersSettings
 REPORT_VERSION = 1
 MIN_PRECISION = 0.80
 MIN_RECALL = 0.70
-MAX_LATENCY_P90_S = 8.0
+MAX_MOMENT_TO_ALERT_P90_S = 20.0
+SPEED_WITHIN_S = (20, 30)
 CASCADE_ROLES = ("verifier", "confirmer")
 UNPROMPTED_KINDS = ("automatic", "hype")
 NEAR_S = 60.0
@@ -68,6 +69,7 @@ class TriggerRecord(BaseModel):
     trigger_id: str | None = None
     text: str
     compiled: dict[str, Any] | None = None
+    compiler_version: str | None = None
     error: str | None = None
 
 
@@ -154,16 +156,16 @@ def _spread(values: list[float]) -> dict[str, Any]:
     }
 
 
-def _failures(
-    precision: float | None, recall: float | None, latency_p90: float | None
-) -> list[str]:
+def _failures(precision: float | None, recall: float | None, speed_p90: float | None) -> list[str]:
     failures = []
     if precision is not None and precision < MIN_PRECISION:
         failures.append(f"trigger precision {precision:.0%} is below {MIN_PRECISION:.0%}")
     if recall is not None and recall < MIN_RECALL:
         failures.append(f"trigger recall {recall:.0%} is below {MIN_RECALL:.0%}")
-    if latency_p90 is not None and latency_p90 > MAX_LATENCY_P90_S:
-        failures.append(f"engine latency p90 {latency_p90:.1f} s is over {MAX_LATENCY_P90_S:.0f} s")
+    if speed_p90 is not None and speed_p90 > MAX_MOMENT_TO_ALERT_P90_S:
+        failures.append(
+            f"moment to alert p90 {speed_p90:.1f} s is over {MAX_MOMENT_TO_ALERT_P90_S:.0f} s"
+        )
     return failures
 
 
@@ -205,13 +207,20 @@ def _triggers(collected: Collected, labels: Labels) -> dict[str, Any] | None:
         created = {
             (label, a.stream_time): a.created_at for label, alerts in raised.items() for a in alerts
         }
-        end_to_end = _spread(
-            [
-                (created[(result.id, hit.alert_at)] - started).total_seconds() - hit.at
-                for result in score.triggers
-                for hit in result.hits
-            ]
-        )
+        delays = [
+            (created[(result.id, hit.alert_at)] - started).total_seconds() - hit.at
+            for result in score.triggers
+            for hit in result.hits
+        ]
+        end_to_end = {
+            **_spread(delays),
+            **{
+                f"within_{limit}_s": sum(d <= limit for d in delays) / len(delays)
+                if delays
+                else None
+                for limit in SPEED_WITHIN_S
+            },
+        }
     hours = collected.duration_s / 3600
     counts = collected.evaluations
     scored = asdict(score)
@@ -229,7 +238,9 @@ def _triggers(collected: Collected, labels: Labels) -> dict[str, Any] | None:
             "rate": counts.escalated / counts.verified if counts.verified else None,
         },
         "cascade_cost_per_stream_hour": _cascade_cost(collected, hours),
-        "failures": _failures(score.precision, score.recall, latency["p90_s"]),
+        "failures": _failures(
+            score.precision, score.recall, end_to_end["p90_s"] if end_to_end else None
+        ),
     }
 
 
@@ -382,7 +393,10 @@ def _trigger_lines(triggers: dict[str, Any]) -> list[str]:
         f"triggers: precision {_ratio(triggers['precision'])}, recall {_ratio(triggers['recall'])}"
         f", timing error median {_seconds(timing['median_s'])} p90 {_seconds(timing['p90_s'])}"
         f", bias {_seconds(timing['bias_s'])}"
-        f", {triggers['false_alerts_per_hour']:.1f} false alerts per stream-hour"
+        f", {triggers['false_alerts_per_hour']:.1f} false alerts per stream-hour",
+        f"  macro precision {_ratio(triggers['macro_precision'])}"
+        f", recall {_ratio(triggers['macro_recall'])}; false alerts: "
+        + ", ".join(f"{count} {kind}" for kind, count in triggers["false_by_class"].items()),
     ]
     for result in triggers["triggers"]:
         lines.append(
@@ -392,12 +406,18 @@ def _trigger_lines(triggers: dict[str, Any]) -> list[str]:
         if result["error"]:
             lines.append(f"    not created: {result['error']}")
         lines += [f"    missed {_clock(at)}" for at in result["missed"]]
-        lines += [f"    false alert at {_clock(at)}" for at in result["false_at"]]
+        lines += [f"    false alert at {_clock(f['at'])} ({f['kind']})" for f in result["false"]]
     lines.append(
         f"  engine latency p90 {_seconds(latency['p90_s'])} over {latency['count']} alerts"
     )
-    if triggers["end_to_end"]:
-        lines.append(f"  moment to alert p90 {_seconds(triggers['end_to_end']['p90_s'])}")
+    if speed := triggers["end_to_end"]:
+        shares = ", ".join(
+            f"{_ratio(speed[f'within_{limit}_s'])} within {limit} s" for limit in SPEED_WITHIN_S
+        )
+        lines.append(
+            f"  moment to alert median {_seconds(speed['median_s'])}"
+            f" p90 {_seconds(speed['p90_s'])}, {shares}"
+        )
     lines += [
         f"  escalated to the confirmer {_ratio(escalation['rate'])}"
         f" ({escalation['escalated']} of {escalation['verified']} verifier answers)",
@@ -455,3 +475,69 @@ def format_summary(report: dict[str, Any]) -> str:
         f" p90 {_seconds(latency['p90_s'])} over {latency['count']} moments"
     )
     return "\n".join(lines)
+
+
+def format_prefilter(result: dict[str, Any]) -> str:
+    lines = [
+        f"prefilter: {result['passes']} passes over {result['chunks']} chunks"
+        f" ({_ratio(result['pass_rate'])} of chunk and trigger pairs)"
+    ]
+    for label_id, trigger in result["triggers"].items():
+        lines.append(f"  {label_id}: {trigger['passes']} passes")
+        for o in trigger["occurrences"]:
+            first = o["first_pass_s"]
+            when = "never passed again" if first is None else f"first pass {first:+.0f} s"
+            lines.append(f"    {_clock(o['at'])} {when}")
+    for label_id in result.get("skipped", []):
+        lines.append(f"  {label_id}: not run, no compiled form")
+    return "\n".join(lines)
+
+
+def format_rejudge(result: dict[str, Any]) -> str:
+    repeats = result["repeats"]
+    lines = []
+    for i, repeat in enumerate(repeats, 1):
+        score = repeat["score"]
+        classes = ", ".join(f"{n} {kind}" for kind, n in score["false_by_class"].items())
+        lines.append(
+            f"repeat {i}: precision {_ratio(score['precision'])}, recall {_ratio(score['recall'])}"
+            f"; false: {classes}; {repeat['calls']} calls ${repeat['cost_usd']}"
+            f"; refused an occurrence {repeat['refused_before_any_alert']} times before any alert,"
+            f" {repeat['refused_after_an_alert']} after"
+        )
+    lines.append(
+        f"median precision {_ratio(result['median_precision'])},"
+        f" recall {_ratio(result['median_recall'])}"
+    )
+    for label_id, occurrences in result["found"].items():
+        for at, count in occurrences.items():
+            lines.append(f"  {label_id} {_clock(float(at))}: found in {count}/{len(repeats)}")
+    for label_id in result.get("skipped", []):
+        lines.append(f"  {label_id}: not scored, no compiled form")
+    lines.append(
+        "judged one chunk at a time; the worker overlaps them, so live can have more duplicates"
+    )
+    return "\n".join(lines)
+
+
+def format_reroute(result: dict[str, Any]) -> str:
+    score = result["score"]
+    lines = [f"precision {_ratio(score['precision'])}, recall {_ratio(score['recall'])}"]
+    for label_id, alerts in result["alerts"].items():
+        fired = ", ".join(_clock(at) for at in alerts) or "none"
+        unknown = len(result["unknown"][label_id])
+        lines.append(f"  {label_id}: alerts {fired}; {unknown} chunks unknown")
+    if any(result["unknown"].values()):
+        lines.append("unknown chunks need a model answer the run never asked for")
+    return "\n".join(lines)
+
+
+def format_rehype(result: dict[str, Any]) -> str:
+    peaks = ", ".join(f"{_clock(p['at'])} ({p['score']})" for p in result["peaks"]) or "none"
+    return "\n".join(
+        [
+            f"peak recall {_ratio(result['recall'])}, precision {_ratio(result['precision'])}",
+            f"peaks: {peaks}",
+            f"peaks in quiet ranges: {len(result['peaks_in_quiet'])}",
+        ]
+    )

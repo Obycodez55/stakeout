@@ -122,6 +122,7 @@ async def test_a_confirmed_decision_is_stored_and_fires_as_the_confirmer(
         "confidence": 0.9,
         "reason": "stub",
         "evidence_quote": "price",
+        "headline": "price is said",
     }
     async with database.connect() as conn:
         calls = list(await conn.execute(select(ModelCall).order_by(ModelCall.id)))

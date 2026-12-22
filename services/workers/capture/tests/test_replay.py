@@ -248,6 +248,21 @@ def with_chat(replay_set: Path, tmp_path: Path, lines: list[ChatLine]) -> Path:
     return chatty
 
 
+async def test_a_recorded_title_becomes_the_replay_streams_title(
+    replay_set: Path, settings: Settings, bucket: str, database: AsyncEngine, tmp_path: Path
+) -> None:
+    titled = tmp_path / "tiny"
+    shutil.copytree(replay_set, titled)
+    raw = json.loads((titled / MANIFEST_NAME).read_text())
+    raw["provenance"]["title"] = "City v Bradford"
+    (titled / MANIFEST_NAME).write_text(json.dumps(raw))
+
+    await play_replay(titled, settings, run_id="titled", pace="fast")
+
+    streams, _ = await registered(database)
+    assert [s.title for s in streams] == ["City v Bradford"]
+
+
 async def test_a_set_without_chat_publishes_unavailable_windows(
     replay_set: Path, settings: Settings, bucket: str, redis: Any
 ) -> None:
@@ -280,8 +295,7 @@ async def test_recorded_chat_is_published_per_window_after_playback_passes_its_e
         (9.99, "h2", "bye", []),
     ]
     entries = {seg.seq: entry_id for entry_id, seg in await segment_entries(redis)}
-    assert entries[1] < window_entry
-    assert entries[2] < window_entry
+    assert entries[1] < window_entry < entries[2]
     ended = (await redis.xrange(CAPTURE_ENDED))[0][0].decode()
     assert window_entry < ended
 

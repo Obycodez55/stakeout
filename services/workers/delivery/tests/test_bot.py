@@ -36,7 +36,9 @@ def fetch_video(url: str) -> dict[str, Any]:
     return {"id": video, "live_status": "is_live", "title": VIDEOS[video]}
 
 
-async def compile_stub(text: str, *, stream_id: uuid.UUID) -> CompiledTrigger:
+async def compile_stub(
+    text: str, *, title: str | None = None, stream_id: uuid.UUID
+) -> CompiledTrigger:
     if "slide" in text:
         return CompiledTrigger(status="unsupported", reason="That needs vision.")
     return CompiledTrigger(

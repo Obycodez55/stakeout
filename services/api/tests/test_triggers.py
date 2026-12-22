@@ -26,9 +26,13 @@ LIVE_VIDEO = {"id": "4t4AQ15yj1M", "live_status": "is_live", "title": "lofi radi
 class StubCompiler:
     def __init__(self) -> None:
         self.calls: list[str] = []
+        self.titles: list[str | None] = []
 
-    async def __call__(self, text: str, *, stream_id: uuid.UUID) -> CompiledTrigger:
+    async def __call__(
+        self, text: str, *, title: str | None = None, stream_id: uuid.UUID
+    ) -> CompiledTrigger:
         self.calls.append(text)
+        self.titles.append(title)
         if "slide" in text:
             return CompiledTrigger(status="unsupported", reason="That needs vision.")
         if "broken" in text:
@@ -238,6 +242,7 @@ async def test_new_text_recompiles_back_to_draft(
     assert response.json()["text"] == "a raffle"
     assert response.json()["compiled"]["summary"] == "Summary of a raffle"
     assert compiler.calls == ["a giveaway", "a raffle"]
+    assert compiler.titles == ["lofi radio", "lofi radio"]
 
 
 async def test_the_same_text_is_not_recompiled(

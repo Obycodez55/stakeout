@@ -61,6 +61,7 @@ async def test_a_passing_chunk_stores_the_verifiers_decision(
         "confidence": 0.9,
         "reason": "stub",
         "evidence_quote": "price",
+        "headline": "price is said",
     }
     async with database.connect() as conn:
         call = (await conn.execute(select(ModelCall))).one()

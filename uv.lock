@@ -3404,6 +3404,8 @@ source = { editable = "services/evals" }
 dependencies = [
     { name = "httpx" },
     { name = "stakeout-shared" },
+    { name = "stakeout-triggers" },
+    { name = "stakeout-understanding" },
     { name = "structlog" },
 ]
 
@@ -3411,6 +3413,8 @@ dependencies = [
 requires-dist = [
     { name = "httpx", specifier = ">=0.27" },
     { name = "stakeout-shared", editable = "services/shared" },
+    { name = "stakeout-triggers", editable = "services/workers/triggers" },
+    { name = "stakeout-understanding", editable = "services/workers/understanding" },
     { name = "structlog", specifier = ">=24.4" },
 ]
 

@@ -29,6 +29,21 @@ from stakeout_shared.settings import BusSettings
 _FINAL = (TRIGGER_EXPIRED, TRIGGER_DELETED)
 
 
+def cooling(trigger: Trigger, stream_time: float) -> bool:
+    last = trigger.last_fired_stream_time
+    return (
+        trigger.kind == TRIGGER_REPEATING
+        and last is not None
+        and stream_time < last + trigger.cooldown_s
+    )
+
+
+def mark_fired(trigger: Trigger, stream_time: float) -> None:
+    if trigger.kind != TRIGGER_REPEATING:
+        trigger.status = TRIGGER_FIRED
+    trigger.last_fired_stream_time = stream_time
+
+
 async def fire(
     engine: AsyncEngine,
     stream: Stream,
@@ -37,7 +52,7 @@ async def fire(
     *,
     stage: str,
     confidence: float,
-    reason: str,
+    headline: str | None,
     quote: str,
 ) -> Alert | None:
     async with AsyncSession(engine, expire_on_commit=False) as db, db.begin():
@@ -56,13 +71,9 @@ async def fire(
             return alert_message(stream, stored)
         if trigger.status != TRIGGER_ACTIVE:
             return None
-        if trigger.kind == TRIGGER_REPEATING:
-            last = trigger.last_fired_stream_time
-            if last is not None and chunk.stream_time_start < last + trigger.cooldown_s:
-                return None
-        else:
-            trigger.status = TRIGGER_FIRED
-        trigger.last_fired_stream_time = chunk.stream_time_start
+        if cooling(trigger, chunk.stream_time_start):
+            return None
+        mark_fired(trigger, chunk.stream_time_start)
         return await insert_alert(
             db,
             stream,
@@ -73,7 +84,7 @@ async def fire(
             capture_id=chunk.capture_id,
             seq=chunk.seq,
             title=trigger.compiled["summary"],
-            context=reason,
+            context=headline,
             quote=quote,
             decision={"stage": stage, "confidence": confidence},
             source_created_at=chunk.created_at,

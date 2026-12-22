@@ -1,5 +1,6 @@
 import re
 import uuid
+from html import escape
 from importlib.resources import files
 from typing import Any, Literal
 
@@ -36,6 +37,7 @@ class CompilerOutput(BaseModel):
     summary: str | None = None
     keywords: list[str] = Field(default_factory=list)
     patterns: list[str] = Field(default_factory=list)
+    mode: str | None = None
     verifier_question: str | None = None
     kind: str | None = None
     cooldown_s: int | None = None
@@ -48,8 +50,9 @@ class CompiledTrigger(BaseModel):
     summary: str | None = None
     keywords: list[str] = Field(default_factory=list)
     patterns: list[str] = Field(default_factory=list)
+    mode: Literal["event", "mention"] = "event"
     verifier_question: str | None = None
-    kind: Literal["one_shot", "repeating"] = "one_shot"
+    kind: Literal["one_shot", "repeating"] = "repeating"
     cooldown_s: int = COOLDOWN_DEFAULT_S
     min_hype: int | None = None
 
@@ -104,7 +107,10 @@ def validate_compiled(raw: CompilerOutput | dict[str, Any]) -> CompiledTrigger:
         raise CompileValidationError(
             f"verifier_question: required, at most {MAX_QUESTION_LENGTH} characters"
         )
-    kind = out.kind or "one_shot"
+    mode = out.mode or "event"
+    if mode not in ("event", "mention"):
+        raise CompileValidationError(f"mode: {mode!r} isn't event or mention")
+    kind = out.kind or "repeating"
     if kind not in ("one_shot", "repeating"):
         raise CompileValidationError(f"kind: {kind!r} isn't one_shot or repeating")
     if out.min_hype is not None and not 0 <= out.min_hype <= 100:
@@ -118,6 +124,7 @@ def validate_compiled(raw: CompilerOutput | dict[str, Any]) -> CompiledTrigger:
         summary=summary,
         keywords=keywords,
         patterns=_check_patterns(out.patterns),
+        mode=mode,
         verifier_question=question,
         kind=kind,
         cooldown_s=min(max(cooldown, COOLDOWN_MIN_S), COOLDOWN_MAX_S),
@@ -125,22 +132,28 @@ def validate_compiled(raw: CompilerOutput | dict[str, Any]) -> CompiledTrigger:
     )
 
 
-def _prompt(text: str, error: str | None) -> str:
-    prompt = f"<trigger>{text}</trigger>"
+def _prompt(text: str, title: str | None, error: str | None) -> str:
+    prompt = f"<trigger>{escape(text, quote=False)}</trigger>"
+    if title:
+        prompt = f'<title untrusted="true">{escape(title, quote=False)}</title>\n{prompt}'
     if error:
         prompt += f"\n\nYour previous answer was rejected: {error}\nAnswer again, fixing that."
     return prompt
 
 
 async def compile_trigger(
-    models: Models, text: str, *, stream_id: uuid.UUID | None = None
+    models: Models,
+    text: str,
+    *,
+    title: str | None = None,
+    stream_id: uuid.UUID | None = None,
 ) -> CompiledTrigger:
     error: str | None = None
     for _ in range(2):
         try:
             answer = await models.generate_structured(
                 COMPILER_ROLE,
-                _prompt(text, error),
+                _prompt(text, title, error),
                 CompilerOutput,
                 system=COMPILER_PROMPT,
                 prompt_version=COMPILER_VERSION,

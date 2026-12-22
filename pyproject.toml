@@ -117,6 +117,11 @@ modules = [
     "stakeout_evals",
     "stakeout_delivery",
 ]
+# The offline harnesses run the workers' own functions so they can't drift from them.
+ignore_imports = [
+    "stakeout_evals.* -> stakeout_triggers.*",
+    "stakeout_evals.* -> stakeout_understanding.*",
+]
 
 [[tool.importlinter.contracts]]
 name = "stakeout_shared imports no service package"

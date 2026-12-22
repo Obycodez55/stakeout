@@ -23,12 +23,12 @@
     {
       "id": "first-change",
       "text": "tell me when the scene changes",
-      "occurrences": [{"at": "00:00:19", "tolerance_s": 10}]
+      "occurrences": [{"at": "00:00:19", "early_s": 10, "late_s": 10}]
     },
     {
       "id": "hd-bars",
       "text": "tell me when the HD bars come on",
-      "occurrences": [{"at": "00:00:45", "tolerance_s": 10}]
+      "occurrences": [{"at": "00:00:45", "early_s": 10, "late_s": 10}]
     },
     {"id": "guest", "text": "tell me when a guest joins", "occurrences": []}
   ]
