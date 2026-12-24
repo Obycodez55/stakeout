@@ -76,7 +76,9 @@ class StubWhisper:
     async def prepare(self, model: str) -> None:
         pass
 
-    async def transcribe(self, model: str, wav: bytes, prompt: str | None) -> Transcription:
+    async def transcribe(
+        self, model: str, wav: bytes, prompt: str | None, terms: Any = (), *, timed: bool = False
+    ) -> Transcription:
         # one test may play the set twice
         seq = self.calls % SYNTHETIC_CHUNKS
         self.calls += 1

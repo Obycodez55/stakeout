@@ -69,6 +69,8 @@ audio_per_minute = "0"
 # /multi mixes languages but drops more speech when people talk over each other.
 [prices."deepgram:nova-3"]
 audio_per_minute = "0.0043"
+keyterms_per_minute = "0.0013"
 
 [prices."deepgram:nova-3/multi"]
 audio_per_minute = "0.0052"
+keyterms_per_minute = "0.0013"

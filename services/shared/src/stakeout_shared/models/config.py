@@ -37,6 +37,7 @@ class Price(BaseModel):
     cached_input_per_mtok: Decimal | None = Field(default=None, ge=0)
     audio_per_minute: Decimal | None = Field(default=None, ge=0)
     min_billed_audio_seconds: Decimal = Field(default=Decimal(0), ge=0)
+    keyterms_per_minute: Decimal | None = Field(default=None, ge=0)
 
     @model_validator(mode="after")
     def _priced(self) -> "Price":
@@ -116,4 +117,10 @@ def cost_usd(price: Price | None, usage: Usage) -> Decimal | None:
             return None
         billed = max(Decimal(str(usage.audio_seconds)), price.min_billed_audio_seconds)
         total += billed * price.audio_per_minute / SECONDS_PER_MINUTE
+    if usage.keyterm_seconds:
+        if price.keyterms_per_minute is None:
+            return None
+        total += (
+            Decimal(str(usage.keyterm_seconds)) * price.keyterms_per_minute / SECONDS_PER_MINUTE
+        )
     return total

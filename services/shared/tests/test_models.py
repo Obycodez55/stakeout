@@ -83,7 +83,9 @@ class FiveSecondsOfSpeech:
     async def prepare(self, model: str) -> None:
         pass
 
-    async def transcribe(self, model: str, wav: bytes, prompt: str | None) -> Transcription:
+    async def transcribe(
+        self, model: str, wav: bytes, prompt: str | None, terms: Any = (), *, timed: bool = False
+    ) -> Transcription:
         return Transcription([SpeechSegment(" hi", 0.1, -0.2, 1.0)], "en", 5.0)
 
     async def aclose(self) -> None:
