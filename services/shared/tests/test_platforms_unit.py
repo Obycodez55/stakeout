@@ -181,6 +181,12 @@ async def test_twitch_channel_resolves_to_its_current_broadcast(
     )
 
 
+async def test_a_twitch_stream_is_named_by_the_title_its_streamer_gave_it() -> None:
+    info = fixture("twitch_live") | {"uploader": "LofiGirl", "description": " 24/7 beats "}
+    resolved = await resolve("https://twitch.tv/LofiGirl", fetch=fake_fetch(info))
+    assert resolved.title == "LofiGirl: 24/7 beats"
+
+
 async def test_hls_resolves_without_a_lookup() -> None:
     calls: list[str] = []
     resolved = await resolve("https://cdn.example.com/live/index.m3u8", fetch=fake_fetch({}, calls))

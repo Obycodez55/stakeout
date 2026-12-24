@@ -182,6 +182,12 @@ async def resolve_youtube(parsed: ParsedUrl, fetch: Fetch) -> ResolvedStream:
     )
 
 
+def _twitch_title(info: dict[str, Any]) -> str | None:
+    # On Twitch yt-dlp's title is only the channel name; the streamer's own title is elsewhere.
+    channel, own = info.get("uploader"), (info.get("description") or "").strip()
+    return f"{channel}: {own}" if channel and own else _title(info)
+
+
 async def resolve_twitch(parsed: ParsedUrl, fetch: Fetch) -> ResolvedStream:
     info = await asyncio.to_thread(fetch, parsed.url)
     channel = parsed.url.rsplit("/", 1)[-1]
@@ -189,7 +195,7 @@ async def resolve_twitch(parsed: ParsedUrl, fetch: Fetch) -> ResolvedStream:
         stream_id=f"twitch:{channel}/{info['id']}",
         platform="twitch",
         url=parsed.url,
-        title=_title(info),
+        title=_twitch_title(info),
         live=info.get("live_status") == "is_live",
         broadcast_started_at=_timestamp(info.get("timestamp")),
         media_url=parsed.url,
