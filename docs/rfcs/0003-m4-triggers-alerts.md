@@ -153,7 +153,8 @@ Each `TranscriptChunk` (5 s) is evaluated as it arrives:
 2. **Prefilter** (no model):
    - keywords and patterns match only text that **ends in the new chunk**. The matcher reads the last 10 s so a phrase across a chunk boundary still matches, but a match wholly inside earlier chunks doesn't count, so one spoken keyword passes once, not six times while it sits in the lookback;
    - a trigger with `min_hype` passes when the stream's latest hype point is at or above it (up to ~40 s stale; fine for "when it gets wild"). A point that starts after the chunk, or ended more than `TRIGGERS__MIN_HYPE_MAX_AGE_S` (60 s) before it, doesn't count;
-   - a repeating trigger still inside its cooldown, measured at the chunk's `stream_time_start`, is skipped here so it costs no model call.
+   - a repeating trigger still inside its cooldown, measured at the chunk's `stream_time_start`, is skipped here so it costs no model call;
+   - every `TRIGGERS__SWEEP_S` (**30 s**) of stream time, all triggers that have keywords or patterns pass whether or not one matched, if anyone spoke in that time. People often don't name what is happening ("uh-oh, I don't know what happened" for a failed demo), and no keyword list covers that. Triggers with only a `min_hype` are left out. The sweep equals the verifier's 30 s of transcript, so only speech in a stream's last seconds can go unchecked. It adds about 120 verifier calls per stream-hour, shared by all of the stream's triggers.
 3. **Verifier** (fast tier, new **`verifier`** role): one call per stream per chunk for **every** trigger on that stream that passed, across all users, at most 20 per call (more split into several calls). Input: the trailing 30 s of transcript, the context below, and the triggers as `{id, question, mode, already_alerted}`. Output per id, in this order, so the reason is written before the decision:
    - `reason`: one line;
    - `evidence_quote`: copied from the excerpt; code checks it appears there (normalised for case and whitespace) and treats a missing quote as `unsure`. Context is never evidence, and this check is what enforces it;
@@ -166,7 +167,7 @@ Each `TranscriptChunk` (5 s) is evaluated as it arrives:
    - anything else → drop.
 5. **Confirm** (strong tier, new **`confirmer`** role): the same output shape and the same context, one call per escalated trigger, at most 4 at a time, with 60 s of transcript. `yes` with confidence ≥ **0.70** fires; anything else drops.
 
-Every number above is an uncalibrated starting point in settings (`TRIGGERS__FIRE_CONFIDENCE`, `TRIGGERS__ESCALATE_CONFIDENCE`, `TRIGGERS__CONFIRM_CONFIDENCE`, `TRIGGERS__VERIFIER_CONTEXT_S`, `TRIGGERS__CONFIRMER_CONTEXT_S`, `TRIGGERS__MAX_PER_CALL`). The trigger evals (§9) tune them.
+Every number above is an uncalibrated starting point in settings (`TRIGGERS__FIRE_CONFIDENCE`, `TRIGGERS__ESCALATE_CONFIDENCE`, `TRIGGERS__CONFIRM_CONFIDENCE`, `TRIGGERS__VERIFIER_CONTEXT_S`, `TRIGGERS__CONFIRMER_CONTEXT_S`, `TRIGGERS__SWEEP_S`, `TRIGGERS__MAX_PER_CALL`). The trigger evals (§9) tune them.
 
 | Role | cloud | local |
 |---|---|---|

@@ -168,3 +168,14 @@ def test_rehype_scores_the_stored_signals_with_the_weights_given() -> None:
     result = rehype(a_run, labels, HypeSettings())
 
     assert result["recall"] == 1.0
+
+
+async def test_a_re_run_checks_without_a_keyword_every_30_seconds_as_the_worker_does() -> None:
+    played = run("uh-oh", "that goal net fell", "hm", "right", "so", "moving on")
+    labels, records = [label("fail", 0.0)], [record("fail", "technical difficulties")]
+    judge = Judge(("yes", 0.95))
+
+    result = await walk(played, labels, records, judge, SETTINGS, nothing_reported)  # type: ignore[arg-type]
+
+    assert result.alerts == {"fail": [25.0]}
+    assert verifier_calls(played, records, TriggersSettings(sweep_s=0)) == 0

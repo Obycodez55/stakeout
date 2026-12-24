@@ -198,14 +198,28 @@ def boundary_text(earlier: Sequence[TranscriptRow], chunk: TranscriptChunk | Tra
     return " ".join(c.text for c in earlier if c.stream_time_end > boundary)
 
 
+def sweeps(
+    earlier: Sequence[TranscriptRow], chunk: TranscriptChunk | TranscriptRow, sweep_s: float
+) -> bool:
+    # Read from the chunk alone, so a redelivered chunk gives the same answer.
+    if not sweep_s or chunk.stream_time_end // sweep_s == chunk.stream_time_start // sweep_s:
+        return False
+    since = chunk.stream_time_end - sweep_s
+    return chunk.has_speech or any(c.stream_time_end > since for c in earlier)
+
+
 def passes(
     trigger: Trigger,
     before: str,
     chunk: TranscriptChunk | TranscriptRow,
     hype: int | None,
+    *,
+    sweep: bool,
 ) -> bool:
     if cooling(trigger, chunk.stream_time_start):
         return False
+    if sweep and (trigger.compiled.get("keywords") or trigger.compiled.get("patterns")):
+        return True
     min_hype = trigger.compiled.get("min_hype")
     excited = min_hype is not None and hype is not None and hype >= min_hype
     return bool(excited) or matches_new_text(
@@ -473,7 +487,8 @@ class Cascade:
                 .order_by(HypePoint.window_start.desc())
                 .limit(1)
             )
-        return [t for t in triggers if passes(t, before, chunk, hype)]
+        sweep = sweeps(earlier, chunk, self.settings.sweep_s)
+        return [t for t in triggers if passes(t, before, chunk, hype, sweep=sweep)]
 
     async def _verify(
         self,

@@ -104,6 +104,7 @@ async def test_only_active_triggers_are_evaluated(
 async def test_a_word_spoken_once_passes_once_and_the_excerpt_is_the_last_30_seconds(
     seeded: Seeded, cascade: Cascade, fake: FakeVerifier
 ) -> None:
+    cascade.settings = TriggersSettings(sweep_s=0)
     await seeded.trigger("price")
     texts = ["an old remark", "one", "two", "three", "four", "five", "the price is out"]
     texts += ["more talk", "and more"]
@@ -118,6 +119,39 @@ async def test_a_word_spoken_once_passes_once_and_the_excerpt_is_the_last_30_sec
     assert excerpt
     assert excerpt.group(1).split("\n")[0].endswith("one")
     assert "an old remark" not in prompt
+
+
+async def test_every_30_seconds_all_triggers_are_checked_without_a_keyword(
+    seeded: Seeded, cascade: Cascade, fake: FakeVerifier
+) -> None:
+    failed = await seeded.trigger("happened", keywords=["technical difficulties"])
+    guest = await seeded.trigger("guest")
+    wild = await seeded.trigger("wild", keywords=[], min_hype=70)
+    texts = ["here it comes", "uh-oh", "I don't know what happened", "moving on", "so", ""]
+
+    for seq, text in enumerate(texts):
+        chunk = await seeded.chunk(seq, text)
+        await cascade.on_chunk(chunk)
+    await cascade.on_chunk(chunk)
+
+    [row] = await seeded.evaluations()
+    assert row.seq == 5
+    assert verdicts(row) == {failed: "yes", guest: "no"}
+    assert str(wild) not in json.dumps(row.decisions)
+    assert len(fake.calls) == 1
+
+
+async def test_a_sweep_skips_silence_and_triggers_still_cooling_down(
+    seeded: Seeded, cascade: Cascade, fake: FakeVerifier
+) -> None:
+    await seeded.trigger("price", kind="repeating", cooldown_s=120, last_fired_stream_time=20.0)
+    for seq in range(6):
+        await cascade.on_chunk(await seeded.chunk(seq, "small talk"))
+    await seeded.trigger("guest")
+    for seq in range(6, 12):
+        await cascade.on_chunk(await seeded.chunk(seq, ""))
+
+    assert fake.calls == []
 
 
 async def test_a_phrase_across_two_chunks_passes_on_the_second(

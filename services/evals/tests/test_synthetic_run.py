@@ -441,7 +441,7 @@ async def test_the_synthetic_triggers_alert_once_each_and_pass_the_thresholds(
         a["decision"]["stage"] for a in report["collected"]["alerts"] if a["kind"] == "trigger"
     )
     assert stages == ["confirmer", "verifier"]
-    assert scores["escalation"] == {"verified": 3, "escalated": 1, "rate": 1 / 3}
+    assert scores["escalation"] == {"verified": 6, "escalated": 1, "rate": 1 / 6}
     assert scores["latency"]["count"] == 2
     assert scores["end_to_end"] is None
     cost = report["scores"]["cost"]

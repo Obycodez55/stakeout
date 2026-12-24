@@ -163,6 +163,8 @@ class TriggersSettings(BaseModel):
     # younger moments and notes may be about the event still being judged
     context_guard_s: float = Field(default=LATE_S + 30, ge=LATE_S)
     verifier_context_s: float = Field(default=30, gt=0)
+    # 0 turns it off; longer than verifier_context_s leaves speech nobody checks
+    sweep_s: float = Field(default=30, ge=0)
     max_per_call: int = Field(default=20, ge=1, le=20)
     fire_confidence: float = Field(default=0.85, ge=0, le=1)
     escalate_confidence: float = Field(default=0.50, ge=0, le=1)

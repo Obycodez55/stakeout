@@ -39,6 +39,7 @@ from stakeout_triggers.cascade import (
     excerpt_of,
     passes,
     route,
+    sweeps,
 )
 from stakeout_triggers.context import ALERTED_MAX, Context, Said, load_reported
 from stakeout_understanding.hype import score_from_z
@@ -149,10 +150,11 @@ def _passing(
     earlier = _earlier(run, index, max(settings.verifier_context_s, BOUNDARY_WINDOW_S))
     before = boundary_text(earlier, chunk)
     hype = _hype_score(run, chunk, settings.min_hype_max_age_s)
+    sweep = sweeps(earlier, chunk, settings.sweep_s)
     return [
         label_id
         for label_id, trigger in triggers.items()
-        if trigger.status == TRIGGER_ACTIVE and passes(trigger, before, chunk, hype)
+        if trigger.status == TRIGGER_ACTIVE and passes(trigger, before, chunk, hype, sweep=sweep)
     ]
 
 
