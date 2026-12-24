@@ -67,7 +67,8 @@ class MlxAdapter:
             raise ProviderError(f"{type(exc).__name__}: {exc}") from exc
 
     async def prepare(self, model: str) -> None:
-        await self._run(model, np.zeros(SAMPLE_RATE, dtype=np.float32), None)
+        # Word timing compiles on its first call, which would make the first backup answer late.
+        await self._run(model, np.zeros(SAMPLE_RATE, dtype=np.float32), None, timed=True)
 
     async def transcribe(
         self,
