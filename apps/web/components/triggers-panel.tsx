@@ -99,6 +99,7 @@ function Panel({ streamId, hype }: { streamId: string; hype: boolean }) {
         onClick={() => updateFollow.mutate({ hype_alerts: !hype })}
         className={clsx(buttonStyle, "rounded-full", hype && "border-primary bg-accent")}
       >
+        <span aria-hidden="true">{hype ? "✓ " : "+ "}</span>
         When it gets exciting
       </button>
       {updateFollow.isError && (
