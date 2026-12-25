@@ -107,3 +107,21 @@ def test_provenance_and_parameters_recorded(built: Path) -> None:
     assert manifest.provenance.yt_dlp_version is None
     assert manifest.build.scene_threshold == 0.3
     assert manifest.build.scheduled_interval == 20.0
+
+
+def test_a_frame_time_past_the_last_video_frame_is_skipped(ffmpeg: None, tmp_path: Path) -> None:
+    src = tmp_path / "src.mp4"
+    subprocess.run(
+        [
+            *("ffmpeg", "-y", "-v", "error"),
+            *("-f", "lavfi", "-i", "testsrc=size=320x180:rate=10:duration=20,format=yuv420p"),
+            *("-f", "lavfi", "-i", "sine=frequency=440:sample_rate=16000:duration=21"),
+            *("-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", str(src)),
+        ],
+        check=True,
+    )
+    set_dir = build_replay_set(src, "long-audio", tmp_path / "replays")
+    manifest = read_manifest(set_dir)
+    assert manifest.frames
+    assert all(frame.stream_time < 20 for frame in manifest.frames)
+    assert verify_media(set_dir, manifest) == MediaCheck(missing=[], changed=[])

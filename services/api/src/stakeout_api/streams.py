@@ -17,7 +17,7 @@ from stakeout_api.errors import ApiError
 from stakeout_contracts import CaptureRequested
 from stakeout_shared.bus import CAPTURE_REQUESTED, publish
 from stakeout_shared.capture_switch import capture_enabled
-from stakeout_shared.db import STREAM_LIVE, CaptureSession, Moment, Stream, uuid7
+from stakeout_shared.db import STREAM_LIVE, CaptureSession, HypePoint, Moment, Stream, uuid7
 from stakeout_shared.platforms import (
     ResolvedStream,
     StreamNotLiveError,
@@ -207,6 +207,7 @@ class MomentOut(BaseModel):
     confidence: float
     evidence: list[Evidence]
     deep_link: str | None
+    hype: int | None
 
 
 class Timeline(BaseModel):
@@ -250,6 +251,7 @@ async def get_timeline(
             await db.scalars(query.order_by(Moment.stream_time_start, Moment.id).limit(limit + 1))
         )
     page = moments[:limit]
+    points = await _hype_over(request, id, page)
     return Timeline(
         items=[
             MomentOut(
@@ -268,10 +270,85 @@ async def get_timeline(
                     m.stream_time_start,
                     anchored=stream.broadcast_started_at is not None,
                 ),
+                hype=max(
+                    (
+                        score
+                        for start, end, score in points
+                        if start < max(m.stream_time_end, m.stream_time_start + 1e-9)
+                        and end > m.stream_time_start
+                    ),
+                    default=None,
+                ),
             )
             for m in page
         ],
         next_cursor=encode_cursor(page[-1].stream_time_start, page[-1].id)
         if len(moments) > limit
         else None,
+    )
+
+
+async def _hype_over(
+    request: Request, stream: uuid.UUID, moments: list[Moment]
+) -> list[tuple[int, int, int]]:
+    if not moments:
+        return []
+    low = min(m.stream_time_start for m in moments)
+    high = max(m.stream_time_end for m in moments)
+    async with AsyncSession(request.app.state.engine) as db:
+        rows = await db.execute(
+            select(HypePoint.window_start, HypePoint.window_end, HypePoint.score).where(
+                HypePoint.stream_id == stream,
+                HypePoint.window_end > low,
+                HypePoint.window_start <= high,
+            )
+        )
+        return [(start, end, score) for start, end, score in rows]
+
+
+class HypePointOut(BaseModel):
+    window_start: int
+    window_end: int
+    score: int
+
+
+class HypeSeries(BaseModel):
+    items: list[HypePointOut]
+
+
+MAX_HYPE_POINTS = 2000
+
+
+@router.get("/{id}/hype")
+async def get_hype(
+    id: uuid.UUID,
+    request: Request,
+    from_: float | None = Query(None, alias="from", ge=0),
+    to: float | None = Query(None, ge=0),
+) -> HypeSeries:
+    async with AsyncSession(request.app.state.engine) as db:
+        if await db.get(Stream, id) is None:
+            raise ApiError(
+                404, "STREAM_NOT_FOUND", "There's no stream with that id.", {"id": str(id)}
+            )
+        query = select(HypePoint).where(HypePoint.stream_id == id)
+        if from_ is not None:
+            query = query.where(HypePoint.window_end > from_)
+        if to is not None:
+            query = query.where(HypePoint.window_start < to)
+        points = list(
+            await db.scalars(query.order_by(HypePoint.window_start).limit(MAX_HYPE_POINTS + 1))
+        )
+    if len(points) > MAX_HYPE_POINTS:
+        raise ApiError(
+            422,
+            "REQUEST_INVALID",
+            f"That range has more than {MAX_HYPE_POINTS} points. Ask for a shorter one.",
+            {"limit": MAX_HYPE_POINTS},
+        )
+    return HypeSeries(
+        items=[
+            HypePointOut(window_start=p.window_start, window_end=p.window_end, score=p.score)
+            for p in points
+        ]
     )

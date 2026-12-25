@@ -55,17 +55,35 @@ replay-record stream name *args:
 replay name *args:
     uv run stakeout-capture replay {{name}} {{args}}
 
+replay-clean *args:
+    uv run stakeout-capture clean {{args}}
+
 capture-worker:
     uv run stakeout-capture worker
 
 perception-worker:
     uv run stakeout-perception
 
+chat-worker:
+    uv run stakeout-perception chat
+
 understanding-worker:
     uv run stakeout-understanding
 
 capture-switch platform state:
     uv run python -m stakeout_shared.capture_switch {{platform}} {{state}}
+
+eval set *args:
+    uv run stakeout-evals run {{set}} {{args}}
+
+eval-synthetic:
+    uv run pytest services/evals/tests/test_synthetic_run.py
+
+eval-score run_id:
+    uv run stakeout-evals score {{run_id}}
+
+dlq *args:
+    uv run python -m stakeout_shared.dlq {{args}}
 
 bus-tail stream:
     uv run python -m stakeout_shared.bus {{stream}}

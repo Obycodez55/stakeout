@@ -44,3 +44,4 @@ def configure_logging(level: int | str = logging.INFO, log_format: str | None = 
     root = logging.getLogger()
     root.handlers = [handler]
     root.setLevel(level)
+    logging.getLogger("httpx").setLevel(logging.WARNING)

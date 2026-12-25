@@ -109,6 +109,7 @@ async def test_the_timeline_lists_moments_with_evidence_and_a_deep_link(
                 "confidence": 0.8,
                 "evidence": evidence,
                 "deep_link": "https://www.youtube.com/watch?v=4t4AQ15yj1M&t=95s",
+                "hype": None,
             }
         ],
         "next_cursor": None,

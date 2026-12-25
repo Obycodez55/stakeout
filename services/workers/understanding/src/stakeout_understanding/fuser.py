@@ -111,6 +111,10 @@ def quoted(chunks: Mapping[int, TranscriptRow], seq: int, quote: str) -> bool:
     return chunk is not None and bool(needle) and needle in _words(chunk.text)
 
 
+def moment_aliases(moments: Sequence[Moment]) -> dict[str, Moment]:
+    return {f"m{i}": m for i, m in enumerate(moments, 1)}
+
+
 def build_prompt(
     stream: Stream,
     moments: Sequence[Moment],
@@ -120,11 +124,12 @@ def build_prompt(
 ) -> str:
     window_end = window[-1].stream_time_end
     recent = [
-        f"- id={m.id} kind={m.kind} {clock(m.stream_time_start)}-{clock(m.stream_time_end)} "
+        f"- {alias} kind={m.kind} {clock(m.stream_time_start)}-{clock(m.stream_time_end)} "
         f"{m.title!r}"
         + (" (extendable)" if m.stream_time_end >= window_end - EXTEND_WITHIN_SECONDS else "")
-        for m in moments
+        for alias, m in moment_aliases(moments).items()
     ]
+    first_seq = (lookback or window)[0].seq
     note_text = (
         f"{clock(note.range_start)}-{clock(note.range_end)}: {note.text}"
         if note and note.has_speech
@@ -135,6 +140,7 @@ def build_prompt(
     return (
         f"Stream: {stream.title or 'untitled'} ({stream.url})\n\n"
         "Moments from the last few minutes:\n" + ("\n".join(recent) or "none yet") + "\n\n"
+        f"An extend may end on seq {first_seq} to {window[-1].seq}.\n\n"
         f"Latest minute note: {note_text}\n\n"
         f'<transcript untrusted="true" part="earlier">\n{earlier}\n</transcript>\n\n'
         f'<transcript untrusted="true" part="new">\n{new}\n</transcript>'
@@ -192,7 +198,13 @@ def validate_actions(
             log.info("fuser.unknown_action", action=action.action)
             reason = "unknown action"
         if reason:
-            log.info("fuser.action_dropped", action=action.action, reason=reason)
+            log.info(
+                "fuser.action_dropped",
+                action=action.action,
+                moment_id=action.moment_id,
+                end_seq=action.end_seq,
+                reason=reason,
+            )
     return creates, extensions
 
 
@@ -226,11 +238,12 @@ def _extend(
     capture_id: str,
     extendable: Mapping[str, MomentState],
 ) -> Extension | str:
-    target = extendable.get(action.moment_id or "")
+    alias = re.match(r"m\d+", action.moment_id or "")
+    target = extendable.get(alias.group()) if alias else None
     if target is None:
-        return "moment is unknown, from another stream or no longer extendable"
-    end_seq = action.end_seq
-    if end_seq is None or end_seq not in chunks:
+        return "moment is unknown or no longer extendable"
+    end_seq = max(chunks) if action.end_seq is None else action.end_seq
+    if end_seq not in chunks:
         return "seq range is outside the window and lookback"
     return Extension(
         moment_id=target.id,
@@ -334,10 +347,10 @@ class Fuser:
                 )
                 prompt = build_prompt(stream, moments, note, lookback, window)
                 extendable = {
-                    str(m.id): MomentState(
+                    alias: MomentState(
                         m.id, m.stream_time_end, m.title, m.detail, list(m.evidence), m.confidence
                     )
-                    for m in moments
+                    for alias, m in moment_aliases(moments).items()
                     if m.stream_time_end >= window_end - EXTEND_WITHIN_SECONDS
                 }
             result = await self.models.generate_structured(

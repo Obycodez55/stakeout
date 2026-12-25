@@ -6,6 +6,7 @@ import uuid
 from pathlib import Path
 
 from stakeout_capture.build import build_replay_set
+from stakeout_capture.clean import parse_older_than, run_clean
 from stakeout_capture.ffmpeg import FfmpegMissingError, require_ffmpeg
 from stakeout_capture.live import run_worker
 from stakeout_capture.record import RecordError, record_replay_set
@@ -17,7 +18,7 @@ from stakeout_capture.replay import (
     new_run_id,
     play_replay,
 )
-from stakeout_capture.synth import generate_source
+from stakeout_capture.synth import generate_source, synth_chat
 from stakeout_shared.logging import configure_logging
 from stakeout_shared.replays import read_manifest
 from stakeout_shared.segments import replay_stream_id
@@ -44,6 +45,11 @@ def main(argv: list[str] | None = None) -> int:
     record.add_argument("name")
     record.add_argument("--capture-id", help="the session to record (default: the longest)")
     record.add_argument("--force", action="store_true", help="replace an existing set")
+    clean = sub.add_parser("clean", help="list replay runs and delete them with --yes")
+    clean.add_argument("--older-than", help="only runs untouched for this long: 7d, 12h, 90m")
+    clean.add_argument("--set", dest="set_name", help="only runs of this replay set")
+    clean.add_argument("--run-id", help="only this run")
+    clean.add_argument("--yes", action="store_true", help="delete; the default only lists")
     sub.add_parser("worker", help="run the live capture worker")
     args = parser.parse_args(argv)
 
@@ -51,6 +57,8 @@ def main(argv: list[str] | None = None) -> int:
         return _worker()
     if args.command == "replay":
         return _replay(args.replays_dir / args.name, args.pace, args.run_id)
+    if args.command == "clean":
+        return _clean(args.older_than, args.set_name, args.run_id, args.yes)
     if args.command == "record":
         return _record(args.stream, args.name, args.replays_dir, args.capture_id, args.force)
     try:
@@ -65,7 +73,12 @@ def main(argv: list[str] | None = None) -> int:
                 src = Path(tmp) / "synthetic.mp4"
                 generate_source(src)
                 set_dir = build_replay_set(
-                    src, SYNTH_NAME, args.replays_dir, origin="synthetic:lavfi", force=True
+                    src,
+                    SYNTH_NAME,
+                    args.replays_dir,
+                    origin="synthetic:lavfi",
+                    force=True,
+                    chat=("synthetic", synth_chat()),
                 )
     except (FfmpegMissingError, RuntimeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -102,6 +115,19 @@ def _replay(set_dir: Path, pace: Pace, run_id: str | None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     return 0
+
+
+def _clean(older_than: str | None, set_name: str | None, run_id: str | None, yes: bool) -> int:
+    try:
+        settings = get_settings()
+        age = parse_older_than(older_than) if older_than else None
+    except (SettingsError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    configure_logging()
+    return asyncio.run(
+        run_clean(settings, older_than=age, set_name=set_name, run_id=run_id, yes=yes)
+    )
 
 
 def _record(

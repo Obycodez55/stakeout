@@ -24,3 +24,13 @@ def test_console_format_is_not_json(capsys: pytest.CaptureFixture[str]) -> None:
     err = capsys.readouterr().err
     assert "hello" in err
     assert not err.lstrip().startswith("{")
+
+
+async def test_http_client_request_urls_are_not_logged(capsys: pytest.CaptureFixture[str]) -> None:
+    import httpx
+
+    configure_logging(level=logging.INFO, log_format="json")
+    transport = httpx.MockTransport(lambda request: httpx.Response(200))
+    async with httpx.AsyncClient(transport=transport) as client:
+        await client.get("https://api.example/v1/things?key=SECRET-VALUE")
+    assert "SECRET-VALUE" not in capsys.readouterr().err
