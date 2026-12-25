@@ -39,6 +39,7 @@ GROUP = f"{STAGE}-hype"
 MAD_SCALE = 1.4826
 MAX_EXPONENT = 700.0
 REPUBLISH_S = 180
+MIN_PACE_S = 1.0
 
 log = structlog.get_logger("stakeout.understanding.hype")
 
@@ -433,7 +434,9 @@ class HypeMeter:
             pace: float | None = None
             density: float | None = None
             if w in covered:
-                pace = words[w] / covered[w]
+                # a sliver at the end of a capture turns a few words into hundreds a second
+                if covered[w] >= MIN_PACE_S:
+                    pace = words[w] / covered[w]
                 if all(
                     fuser_reached.get(capture_id, -1) >= seq
                     for (window, capture_id), seq in last_seq.items()

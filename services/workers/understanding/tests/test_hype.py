@@ -386,6 +386,27 @@ async def test_capture_ended_waits_for_the_last_transcript_chunk(
     assert await starts(database) == list(range(0, 220, 10))
 
 
+async def test_words_in_a_sliver_of_audio_at_the_end_make_no_point(
+    database: AsyncEngine, stream_pk: uuid.UUID, meter: HypeMeter
+) -> None:
+    await seed(database, stream_pk, range(0, 24))
+    async with database.begin() as conn:
+        await conn.execute(
+            insert(TranscriptRow).values(
+                stream_id=stream_pk,
+                capture_id=CAPTURE_ID,
+                seq=10_001,
+                stream_time_start=240.0,
+                stream_time_end=240.02,
+                text="thanks for watching everyone",
+                has_speech=True,
+            )
+        )
+    await close_session(database, 10_001)
+    await meter.on_capture_ended(ended(10_001))
+    assert max(await starts(database)) == 230
+
+
 async def test_missing_signals_are_dropped_and_the_weights_rescaled(
     database: AsyncEngine, stream_pk: uuid.UUID, meter: HypeMeter
 ) -> None:
