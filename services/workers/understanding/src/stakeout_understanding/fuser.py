@@ -136,7 +136,9 @@ def build_prompt(
     window_end = window[-1].stream_time_end
     recent = [
         f"- {alias} kind={m.kind} {clock(m.stream_time_start)}-{clock(m.stream_time_end)} "
-        f"{m.title!r}" + (" (extendable)" if _extendable(m, window_end) else " (finished)")
+        f"{m.title!r}"
+        + (" (extendable)" if _extendable(m, window_end) else " (finished)")
+        + (f": {m.detail}" if m.detail else "")
         for alias, m in moment_aliases(moments).items()
     ]
     first_seq = (lookback or window)[0].seq

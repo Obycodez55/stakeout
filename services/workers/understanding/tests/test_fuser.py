@@ -194,7 +194,7 @@ async def test_the_window_runs_when_its_third_chunk_arrives(
     assert system == FUSER_PROMPT.system
     assert '<transcript untrusted="true" part="new">' in prompt
     [call] = await rows(database, ModelCall)
-    assert (call.role, call.prompt_version, call.stream_id) == ("fuser", "fuser@3", stream_pk)
+    assert (call.role, call.prompt_version, call.stream_id) == ("fuser", "fuser@4", stream_pk)
     [run] = await rows(database, FuserRun)
     assert (run.stream_id, run.capture_id, run.window_last_seq) == (stream_pk, CAPTURE_ID, 2)
     assert run.model_call_id == call.id
