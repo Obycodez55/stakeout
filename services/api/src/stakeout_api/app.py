@@ -1,28 +1,47 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from functools import partial
 
 from fastapi import FastAPI
 
+from stakeout_api.alerts import router as alerts_router
 from stakeout_api.errors import install_error_handlers
+from stakeout_api.follows import router as follows_router
 from stakeout_api.health import router as health_router
+from stakeout_api.push import dev_router as push_dev_router
+from stakeout_api.push import router as push_router
 from stakeout_api.streams import Resolve
 from stakeout_api.streams import router as streams_router
+from stakeout_api.triggers import Compile
+from stakeout_api.triggers import router as triggers_router
+from stakeout_shared.compiler import COMPILER_ROLE, compile_trigger
 from stakeout_shared.db import create_engine
+from stakeout_shared.models import Models
 from stakeout_shared.platforms import resolve as resolve_stream
 from stakeout_shared.redis import create_redis
 from stakeout_shared.settings import Settings
 
 
-def create_app(settings: Settings, resolve: Resolve = resolve_stream) -> FastAPI:
+def create_app(
+    settings: Settings, resolve: Resolve = resolve_stream, compile: Compile | None = None
+) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.settings = settings
         app.state.resolve = resolve
         app.state.engine = create_engine(settings.database)
         app.state.redis = create_redis(settings.redis)
+        models = None
+        if compile is None:
+            models = Models.from_settings(settings.models, app.state.engine, [COMPILER_ROLE])
+            app.state.compile = partial(compile_trigger, models)
+        else:
+            app.state.compile = compile
         try:
             yield
         finally:
+            if models is not None:
+                await models.aclose()
             await app.state.redis.aclose()
             await app.state.engine.dispose()
 
@@ -30,4 +49,10 @@ def create_app(settings: Settings, resolve: Resolve = resolve_stream) -> FastAPI
     install_error_handlers(app)
     app.include_router(health_router)
     app.include_router(streams_router)
+    app.include_router(follows_router)
+    app.include_router(triggers_router)
+    app.include_router(alerts_router)
+    app.include_router(push_router)
+    if settings.push.dev_page:
+        app.include_router(push_dev_router)
     return app

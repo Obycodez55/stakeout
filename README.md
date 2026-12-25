@@ -267,20 +267,40 @@ Stakeout is a monorepo. The Python services are in a uv workspace, and the web a
 cp .env.example .env      # fill in the keys you use; never commit .env
 just infra-up            # Postgres, Redis and MinIO in Docker
 just db-upgrade          # apply migrations
-just dev                 # API, capture, perception, chat and understanding workers
+just dev                 # API and every worker, under mprocs
 ```
 
 The API listens on `http://127.0.0.1:8000`. Check it with `curl localhost:8000/health`.
 
 ### Follow a live stream
 
+Following a stream needs a signed-in user. Set `AUTH__JWT_SECRET` (at least 32 bytes) in `.env` and restart `just dev`. Then create a user and a token, which lasts an hour:
+
+```bash
+USER_ID=$(docker compose -f infra/docker-compose.yml exec -T postgres \
+  psql -U stakeout -Atqc "INSERT INTO users (id) VALUES (gen_random_uuid()) RETURNING id")
+TOKEN=$(just token "$USER_ID")
+```
+
+Follow the stream with that token:
+
 ```bash
 curl -X POST localhost:8000/v1/streams \
+  -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
   -d '{"url": "https://www.youtube.com/watch?v=VIDEO_ID"}'
 ```
 
 Several URL forms for the same stream resolve to one `stream_id`, so followers share one timeline.
+
+### Create triggers and get alerts
+
+Triggers use the same token. To receive alerts, also set in `.env`:
+
+- `TELEGRAM__BOT_TOKEN`, from [@BotFather](https://t.me/BotFather), for the Telegram bot.
+- The `PUSH__VAPID_` settings, for web push. `just vapid-keys` prints a key pair, and `PUSH__DEV_PAGE=true` serves a test page at `/dev/push`.
+
+The `bot` pane exits if the Telegram token or the secret is missing, and `delivery` exits if neither Telegram nor push is set up.
 
 ### Try it without a live stream
 
@@ -314,7 +334,8 @@ Settings come from environment variables, and `.env.example` shows every one.
 - **Models:** `MODELS__PROFILE` (`local` or `cloud`) and per-role overrides such as `MODELS__ROLES__NOTES`.
 - **Providers:** `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GROQ_API_KEY`, `GOOGLE_API_KEY`, `DEEPGRAM_API_KEY`.
 - **Chat:** `YOUTUBE_API_KEY` (read-only public chat).
-- **Delivery:** `TELEGRAM_BOT_TOKEN`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`.
+- **Auth:** `AUTH__JWT_SECRET`.
+- **Delivery:** `TELEGRAM__BOT_TOKEN`, `PUSH__VAPID_PUBLIC_KEY`, `PUSH__VAPID_PRIVATE_KEY`, `PUSH__VAPID_SUBJECT`.
 - **Capture:** `CAPTURE__SERVER__<PLATFORM>__ENABLED` sets the default per platform. The runtime switch overrides it.
 
 Keys come only from the environment or a secret manager. None are committed.

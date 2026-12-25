@@ -37,11 +37,13 @@ jobs:
             python:
               - 'services/**'
               - 'packages/**'
+              - 'replays/**'
               - 'pyproject.toml'
               - 'uv.lock'
               - '.python-version'
               - 'justfile'
               - '.github/workflows/ci.yml'
+              - '.github/workflows/trigger-evals.yml'
             contracts:
               - 'packages/contracts/**'
               - 'pyproject.toml'

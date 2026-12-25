@@ -13,12 +13,19 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from stakeout_contracts import AudioEnergy, CaptureEnded, ChatWindow, TranscriptChunk
-from stakeout_shared.bus import PERCEPTION_CHAT, PERCEPTION_ENERGY, consume
+from stakeout_contracts import HypePoint as HypePointMessage
+from stakeout_shared.bus import (
+    PERCEPTION_CHAT,
+    PERCEPTION_ENERGY,
+    UNDERSTANDING_HYPE,
+    consume,
+    publish,
+)
 from stakeout_shared.db import AudioEnergy as EnergyRow
 from stakeout_shared.db import CaptureSession, FuserRun, HypePoint, Moment
 from stakeout_shared.db import ChatWindow as ChatRow
 from stakeout_shared.db import TranscriptChunk as TranscriptRow
-from stakeout_shared.settings import HypeSettings, Settings
+from stakeout_shared.settings import BusSettings, HypeSettings, Settings
 from stakeout_understanding.common import (
     MAX_IN_FLIGHT,
     STAGE,
@@ -31,6 +38,8 @@ from stakeout_understanding.common import (
 GROUP = f"{STAGE}-hype"
 MAD_SCALE = 1.4826
 MAX_EXPONENT = 700.0
+REPUBLISH_S = 180
+MIN_PACE_S = 1.0
 
 log = structlog.get_logger("stakeout.understanding.hype")
 
@@ -172,9 +181,14 @@ def score_windows(
 
 
 class HypeMeter:
-    def __init__(self, engine: AsyncEngine, hype: HypeSettings) -> None:
+    def __init__(
+        self, engine: AsyncEngine, hype: HypeSettings, redis: Redis, bus: BusSettings
+    ) -> None:
         self.engine = engine
         self.hype = hype
+        self.redis = redis
+        self.bus = bus
+        self._published: dict[str, int] = {}
         self._locks: dict[str, asyncio.Lock] = {}
 
     async def on_chat(self, window: ChatWindow) -> None:
@@ -201,7 +215,38 @@ class HypeMeter:
         pk = await stream_pk(self.engine, stream_id)
         lock = self._locks.setdefault(stream_id, asyncio.Lock())
         async with lock, AsyncSession(self.engine) as db:
+            if stream_id not in self._published:
+                latest = select(func.max(HypePoint.window_start)).where(HypePoint.stream_id == pk)
+                stored = await db.scalar(latest)
+                self._published[stream_id] = -1 if stored is None else stored - REPUBLISH_S - 1
             await self._compute(db, pk, clock)
+            await self._publish(db, stream_id, pk)
+
+    # A crash or bus error between the insert and the publish leaves the watermark behind, or
+    # loses it with the process, so the stored points go out again.
+    async def _publish(self, db: AsyncSession, stream_id: str, pk: uuid.UUID) -> None:
+        since = self._published[stream_id]
+        rows = await db.scalars(
+            select(HypePoint)
+            .where(HypePoint.stream_id == pk, HypePoint.window_start > since)
+            .order_by(HypePoint.window_start)
+        )
+        for row in rows:
+            await publish(
+                self.redis,
+                UNDERSTANDING_HYPE,
+                "HypePoint",
+                f"{stream_id}:hype:{row.window_start}",
+                HypePointMessage(
+                    stream_id=stream_id,
+                    window_start=row.window_start,
+                    window_end=row.window_end,
+                    score=row.score,
+                    created_at=row.created_at,
+                ),
+                self.bus,
+            )
+            self._published[stream_id] = row.window_start
 
     async def _compute(self, db: AsyncSession, pk: uuid.UUID, clock: float | None) -> None:
         width = self.hype.window_seconds
@@ -389,7 +434,9 @@ class HypeMeter:
             pace: float | None = None
             density: float | None = None
             if w in covered:
-                pace = words[w] / covered[w]
+                # a sliver at the end of a capture turns a few words into hundreds a second
+                if covered[w] >= MIN_PACE_S:
+                    pace = words[w] / covered[w]
                 if all(
                     fuser_reached.get(capture_id, -1) >= seq
                     for (window, capture_id), seq in last_seq.items()

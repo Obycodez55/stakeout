@@ -54,7 +54,7 @@ Rules every part of the codebase follows without re-deciding them each time. The
 
 ## Settings and logging
 
-- One pydantic-settings `Settings` class in `stakeout_shared.settings`, with a nested group per concern (`database`, `redis`, `storage`, `bus`). A field is added with the code that uses it.
+- One pydantic-settings `Settings` class in `stakeout_shared.settings`, with a nested group per concern (`database`, `redis`, `storage`, `bus`). A field is added with the code that uses it. A command that needs one group alone loads a narrower class from the same module (`get_models_settings`, `get_replay_storage_settings`), so it runs without database or Redis settings.
 - The existing flat names (`DATABASE_URL`, `REDIS_URL`, `S3_*`) map onto the groups by alias; new settings use the group prefix with a double underscore (`BUS__RETENTION_HOURS`).
 - Loaded once at process start with `get_settings()` (environment, then the root `.env`), never at import. Tests construct `Settings(...)` directly. Secrets are `SecretStr`. A missing or invalid value fails at startup, naming the variable.
 - Logging is structlog, set up once by `configure_logging()`: JSON lines when `LOG_FORMAT=json`, readable console output otherwise. Standard-library loggers go through the same pipeline.
@@ -69,7 +69,7 @@ Rules every part of the codebase follows without re-deciding them each time. The
 
 ## Model layer
 
-- Code asks for a **role** (`verifier`, `notes`, `fuser`, `vision`, `compiler`, `summarizer`, `qa`, `stt`, `embed`), never a provider or model name. Roles map to models in config ([ADR-0002](adr/0002-provider-agnostic-models.md)).
+- Code asks for a **role** (`verifier`, `confirmer`, `notes`, `fuser`, `vision`, `compiler`, `summarizer`, `qa`, `stt`, `embed`), never a provider or model name. Roles map to models in config ([ADR-0002](adr/0002-provider-agnostic-models.md)).
 - Every call is logged with role, provider, model, tokens, cost, latency and outcome.
 - Structured answers use the provider's structured-output feature and are validated against a schema; a response that doesn't validate counts as a failed call, not a "no".
 - Prompts live next to the code that uses them, as versioned files, so the replay evals can tell which prompt produced which result.
@@ -97,8 +97,8 @@ Rules every part of the codebase follows without re-deciding them each time. The
 |---|---|---|
 | Unit | Pure logic: hype scoring, prefilters, dedupe, arbitration, URL → `stream_id` | Every PR |
 | Integration | Services against real Postgres, Redis, MinIO (Testcontainers) | Every PR |
-| Replay (short) | A small labeled replay set through the whole pipeline, local models allowed | Every PR |
-| Replay (full) | The full labeled set with production model config; reports accuracy, latency, cost | Nightly and before releases |
+| Replay (synthetic) | The synthetic set through the whole pipeline with stub models: checks the pipeline and scoring, not accuracy | Every PR |
+| Replay (real) | Labeled real sets with real models; reports accuracy, latency, cost against thresholds | On demand: `just eval` locally, or the hand-started Trigger evals workflow |
 | Contract | Model providers and platform APIs (YouTube, Twitch) against the real services | Nightly |
 | End to end | API and web app against a running stack | Before a feature is called done |
 
@@ -108,12 +108,79 @@ Rules every part of the codebase follows without re-deciding them each time. The
 - Test files are scoped to a feature area. Split a file when it covers unrelated flows, not by line count. Share expensive setup through a test-support module.
 - Coverage thresholds start once there's code worth gating: higher for the trigger engine, arbitration and delivery dedupe (where bugs mean wrong or duplicate alerts), a lower floor for everything else.
 
+### Labeling triggers in a replay set
+
+`labels.json` takes an optional `triggers` list beside the other labels (`format_version` stays 1):
+
+```json
+"triggers": [
+  {"id": "price", "text": "tell me when they announce the price",
+   "occurrences": [{"at": "00:41:12"}, {"at": "01:02:30", "tolerance_s": 60}]},
+  {"id": "guest", "text": "tell me when a guest joins", "occurrences": []}
+]
+```
+
+- `id` is unique in the set. `text` is what a viewer would type, at most 300 characters.
+- `occurrences` is required. `at` is `HH:MM:SS` stream time of the event; an alert counts when its `stream_time` is within `tolerance_s` of it (default 30), either side.
+- `"occurrences": []` is a negative case: any alert from it is false. Include some.
+- Label every occurrence, since an alert on an unlabeled one counts as false. A trigger fires once unless the compiler makes it repeating, and then at most once per cooldown (two minutes or more), so write one-time events, or label occurrences further apart than the cooldown.
+- A set may hold at most 10 triggers, the per-user limit on a stream.
+
+To score a set, with `AUTH__JWT_SECRET` set in `.env`, the model profile and provider keys chosen there, and the stack running in one terminal (`just db-upgrade` once, then `just dev`):
+
+```bash
+just replay-build path/to/video.mp4 my-set   # or: just replay-record <stream-uuid> my-set
+# write replays/my-set/labels.json
+just eval my-set                             # plays in real time; exits 1 when a threshold is missed
+just eval-score <run-id>                     # rescore after editing times, without replaying
+just replay-clean --set my-set --yes
+```
+
+`eval-score` reuses the run's alerts, so a changed trigger text or a new trigger needs a fresh `just eval`. The run fails below 0.80 precision or 0.70 recall across its triggers, above 8 s engine latency (p90), or when under half of its automatic and hype alerts are within 60 s of a labeled moment or hype peak. Every run needs `AUTH__JWT_SECRET` and the triggers worker, with or without trigger labels. The report in `evals/results/<set>/<run-id>.json` holds each trigger's compiled form, to tell a compiler miss from a cascade miss. Use the default realtime pace for numbers you keep: with `--pace fast` there is no moment-to-alert time, latency includes queueing, and triggers can expire before a slow model catches up.
+
+### Trigger evals on GitHub
+
+The **Trigger evals** workflow (`trigger-evals.yml`) scores committed sets with the cloud profile. It is started by hand, takes each set's media from a private R2 bucket, and fails when a set misses a threshold. It refuses a set without trigger labels, and more than 60 minutes of sets in total without `allow_long`. The job summary shows the cost from `model_calls`. The compiler samples aren't part of it (`just eval-compiler`).
+
+**One-time setup** (owner):
+
+1. In Cloudflare, enable R2 and create the bucket `stakeout-replays`. Leave public access off: no `r2.dev` URL and no custom domain.
+2. Under R2 → Manage API tokens, create two tokens, each limited to that bucket only: **Object Read only** for GitHub, and **Object Read & Write** for your machine. Each gives an access key ID and a secret access key, shown once. The endpoint is `https://<account-id>.r2.cloudflarestorage.com` (a bucket with a jurisdiction has its own, shown on the same page).
+3. Set the repository secrets, typing each value at the prompt. The two R2 keys are the read-only token's.
+
+   ```bash
+   gh secret set REPLAYS_ENDPOINT
+   gh secret set REPLAYS_ACCESS_KEY
+   gh secret set REPLAYS_SECRET_KEY
+   gh secret set ANTHROPIC_API_KEY
+   gh secret set GROQ_API_KEY
+   ```
+
+4. Only if the bucket has another name: `gh variable set REPLAYS_BUCKET`.
+
+**Publish a set:** put the read and write token in `.env` as `REPLAYS__ENDPOINT`, `REPLAYS__ACCESS_KEY` and `REPLAYS__SECRET_KEY` (see `.env.example`), then:
+
+```bash
+just replay-push my-set
+```
+
+It uploads the media only if every file matches the manifest. Commit the set's `manifest.json` and `labels.json`, never `media/`. After rebuilding or re-recording a set, push it again. `just replay-pull my-set` fetches it on another machine and rejects anything that doesn't match the manifest's sha256.
+
+**Start a run.** GitHub only offers a hand-started workflow once its file is on the default branch. The sets are read from the branch the run uses (`--ref`).
+
+```bash
+gh workflow run trigger-evals.yml -f sets="my-set other-set"
+```
+
+Add `-f allow_long=true` for over 60 minutes in total; `gh run watch` follows the run.
+
 ## CI
 
 - Path filters run only the jobs a change affects (Python, TypeScript, contracts, docs-only). A contracts change runs both languages' jobs.
 - One workflow, `ci.yml`, on every PR and every push to `main`. Its final job, **`ci`**, is the required check: it depends on the others and fails if any of them failed, so jobs can be split or renamed without touching branch protection.
-- Jobs: secret scan (gitleaks, full history) · lint + type-check (both languages) · unit + integration tests · contract drift check · migration drift check *(when it lands)* · short replay suite · Docker build *(when it lands)*.
-- `nightly.yml`: full replay suite, contract tests, dependency audit.
+- Jobs: secret scan (gitleaks, full history) · lint + type-check (both languages) · unit + integration tests · contract drift check · migration drift check *(when it lands)* · synthetic replay check · Docker build *(when it lands)*.
+- `nightly.yml`: contract tests, dependency audit.
+- `trigger-evals.yml`: real replay evals, started by hand (`workflow_dispatch`), with media from the private R2 bucket ([how to run it](#trigger-evals-on-github)).
 - **Every job sets `timeout-minutes`.** Concurrency groups cancel superseded runs on the same PR.
 - The `ci` gate fails if any job failed or was cancelled; a job skipped by its path filter counts as passing. Path filters use `dorny/paths-filter`; the secret scan always runs.
 - Third-party actions are pinned to a full commit SHA with the version in a comment. Runners are pinned (`ubuntu-24.04`, never `-latest`); ffmpeg comes from that image's apt repository and the job prints `ffmpeg -version`. Gitleaks runs as its pinned binary.

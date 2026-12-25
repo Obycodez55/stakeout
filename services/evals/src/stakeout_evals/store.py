@@ -1,11 +1,25 @@
 import uuid
+from datetime import datetime
 from decimal import Decimal
 
 from sqlalchemy import case, func, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from stakeout_evals.report import ModelUsage
-from stakeout_shared.db import OUTCOME_ERROR, FuserRun, ModelCall, Moment, Stream, TranscriptChunk
+from stakeout_evals.report import EvaluationCounts, FeedbackCount, ModelUsage
+from stakeout_shared.db import (
+    OUTCOME_ERROR,
+    Alert,
+    CaptureSession,
+    Feedback,
+    Follow,
+    FuserRun,
+    ModelCall,
+    Moment,
+    Stream,
+    TranscriptChunk,
+    TriggerEvaluation,
+)
 
 
 async def stream_pk(engine: AsyncEngine, stream_id: str) -> uuid.UUID | None:
@@ -27,7 +41,7 @@ async def final_fuser_run_exists(
     return found is not None
 
 
-async def model_usage(engine: AsyncEngine, pk: uuid.UUID) -> list[ModelUsage]:
+async def model_usage(engine: AsyncEngine, pk: uuid.UUID | None = None) -> list[ModelUsage]:
     query = (
         select(
             ModelCall.role,
@@ -40,10 +54,11 @@ async def model_usage(engine: AsyncEngine, pk: uuid.UUID) -> list[ModelUsage]:
             func.coalesce(func.sum(ModelCall.input_tokens), 0).label("tokens_in"),
             func.coalesce(func.sum(ModelCall.output_tokens), 0).label("tokens_out"),
         )
-        .where(ModelCall.stream_id == pk)
         .group_by(ModelCall.role, ModelCall.provider, ModelCall.model)
         .order_by(ModelCall.role, ModelCall.provider, ModelCall.model)
     )
+    if pk is not None:
+        query = query.where(ModelCall.stream_id == pk)
     async with engine.connect() as conn:
         rows = (await conn.execute(query)).all()
     return [
@@ -87,3 +102,46 @@ async def chunk_to_moment_latency(engine: AsyncEngine, pk: uuid.UUID) -> list[fl
         if cited:
             latencies.append((created_at - max(cited)).total_seconds())
     return latencies
+
+
+# A replay's address isn't a platform one, so it can't be followed through the API.
+async def ensure_follow(engine: AsyncEngine, user_id: uuid.UUID, pk: uuid.UUID) -> None:
+    async with engine.begin() as conn:
+        await conn.execute(
+            insert(Follow)
+            .values(user_id=user_id, stream_id=pk, auto_alerts=True, hype_alerts=True)
+            .on_conflict_do_nothing(index_elements=[Follow.user_id, Follow.stream_id])
+        )
+
+
+# Nobody votes on a run's own alerts while it plays, so this counts every vote stored.
+async def feedback_counts(engine: AsyncEngine) -> list[FeedbackCount]:
+    query = (
+        select(
+            Alert.kind,
+            func.count(case((Feedback.rating > 0, 1))).label("up"),
+            func.count(case((Feedback.rating < 0, 1))).label("down"),
+        )
+        .join(Alert, Alert.id == Feedback.alert_id)
+        .group_by(Alert.kind)
+        .order_by(Alert.kind)
+    )
+    async with engine.connect() as conn:
+        rows = (await conn.execute(query)).all()
+    return [FeedbackCount(kind=row.kind, up=row.up, down=row.down) for row in rows]
+
+
+async def evaluation_counts(engine: AsyncEngine, pk: uuid.UUID) -> EvaluationCounts:
+    async with engine.connect() as conn:
+        rows = await conn.scalars(
+            select(TriggerEvaluation.decisions).where(TriggerEvaluation.stream_id == pk)
+        )
+        stages = [d["stage"] for decisions in rows for d in decisions]
+    return EvaluationCounts(verified=stages.count("verifier"), escalated=stages.count("confirmer"))
+
+
+async def playback_started_at(engine: AsyncEngine, capture_id: str) -> datetime | None:
+    async with engine.connect() as conn:
+        return await conn.scalar(
+            select(CaptureSession.started_at).where(CaptureSession.id == capture_id)
+        )

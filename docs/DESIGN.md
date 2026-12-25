@@ -265,7 +265,7 @@ Title, one-line context, a quote or on-screen text as evidence, stream time, a d
 
 | Table | Purpose |
 |---|---|
-| `users` | Accounts, linked Telegram chat, push subscriptions |
+| `users` | Accounts and linked identities (Telegram) |
 | `streams` | Canonical `stream_id`, platform, URL, title, status (scheduled/live/ended) |
 | `capture_sessions` | Source type, owner (for extension), health, primary/standby |
 | `segments` | Segment metadata (audio and frames live in object storage) |
@@ -280,7 +280,10 @@ Title, one-line context, a quote or on-screen text as evidence, stream time, a d
 | `hype_points` | Hype score time series |
 | `follows` | User ↔ stream |
 | `triggers` | User triggers + compiled form |
-| `alerts` | Fired alerts, delivery status per channel, latency |
+| `trigger_evaluations` | Cascade decisions per transcript chunk, so a redelivered chunk is never re-evaluated |
+| `alerts` | Fired alerts, latency |
+| `alert_deliveries` | Delivery status per alert, channel and target |
+| `push_subscriptions` | Web push endpoints per user |
 | `feedback` | 👍/👎 on alerts and moments |
 
 Media (audio chunks, frames) goes to S3-compatible object storage with short retention (e.g. 7 days), except replay recordings, which are kept for testing.
@@ -324,6 +327,7 @@ Code never calls a provider directly. It asks for a **role**, and config maps ea
 | `fuser` | Moments from transcript windows | Fast, structured output | Same fast-tier model as `verifier` to start |
 | `verifier` | Trigger yes/no checks | Very fast, cheap, structured output | Claude Haiku 5.5, Groq-hosted open models, small OpenAI models |
 | `vision` | Read frames | Image input, cheap | Claude Haiku 5.5, Gemini Flash-class, small OpenAI models |
+| `confirmer` | Confirm borderline trigger decisions | Strong reasoning, structured output | Claude Sonnet 5.5, OpenAI and Gemini equivalents |
 | `compiler` | Turn plain-English triggers into rules | Strong reasoning, structured output | Claude Sonnet 5.5, OpenAI and Gemini equivalents |
 | `summarizer` | Segment/stream summaries, recaps | Strong writing, long context | Claude Sonnet 5.5, OpenAI and Gemini equivalents |
 | `qa` | Ask-anything answers with timestamps | Strong reasoning, long context, citations | Claude Sonnet 5.5, OpenAI and Gemini equivalents |
@@ -416,7 +420,7 @@ Free tier: a cap of a few stream-hours per user per week for streams nobody else
 
 - **Replay harness:** recorded streams (audio, frames, chat log) with labeled expectations ("price revealed at 00:41:12", "guest appears at 01:03:40").
 - **Metrics per run:** trigger precision and recall, timing error, false-alert rate, end-to-end latency, cost per stream-hour.
-- **Regression suite in CI:** a short replay set runs on every pull request; a full set runs nightly.
+- **Regression evals on demand:** every pull request runs the synthetic set with stub models ($0, structure only); real labeled sets run when someone starts them, locally or by a hand-started workflow ([RFC 0003](rfcs/0003-m4-triggers-alerts.md) §9).
 - **Live feedback loop:** 👍/👎 from users flows into new labeled cases.
 - **Unit and integration tests:** pytest (services), Vitest and Playwright (web app, extension).
 

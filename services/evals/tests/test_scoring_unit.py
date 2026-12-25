@@ -1,6 +1,13 @@
 import pytest
 
-from stakeout_evals.labels import HypePeakLabel, Labels, MomentLabel, QuietRange
+from stakeout_evals.labels import (
+    HypePeakLabel,
+    Labels,
+    MomentLabel,
+    Occurrence,
+    QuietRange,
+    TriggerLabel,
+)
 from stakeout_evals.scoring import (
     HypePoint,
     MomentView,
@@ -8,6 +15,7 @@ from stakeout_evals.scoring import (
     percentile,
     score_hype,
     score_moments,
+    score_triggers,
 )
 
 
@@ -172,3 +180,53 @@ def test_the_hype_score_with_no_points_has_no_ratios() -> None:
     assert score.peaks == []
     assert score.recall == 0.0
     assert score.precision is None
+
+
+def trigger(id: str, *at: float, tolerance: float = 30) -> TriggerLabel:
+    occurrences = [Occurrence(at=a, tolerance_s=tolerance) for a in at]
+    return TriggerLabel(id=id, text=f"tell me about {id}", occurrences=occurrences)
+
+
+def test_an_alert_inside_the_tolerance_is_right_and_one_outside_is_false_and_a_miss() -> None:
+    score = score_triggers(
+        [trigger("price", 100), trigger("guest", 500)],
+        {"price": [112.0], "guest": [531.0]},
+        duration_s=1800,
+    )
+    assert (score.precision, score.recall) == (0.5, 0.5)
+    price, guest = score.triggers
+    assert (price.matched, price.alerts, price.missed, price.false_at) == (1, 1, [], [])
+    assert (guest.matched, guest.alerts, guest.missed, guest.false_at) == (0, 1, [500.0], [531.0])
+    assert score.false_alerts_per_hour == 2.0
+
+
+def test_each_occurrence_matches_at_most_one_alert() -> None:
+    score = score_triggers([trigger("price", 100)], {"price": [95.0, 101.0]}, duration_s=3600)
+    assert (score.precision, score.recall) == (0.5, 1.0)
+    assert score.triggers[0].false_at == [101.0]
+
+
+def test_overlapping_windows_are_matched_so_neither_occurrence_is_lost() -> None:
+    occurrences = [Occurrence(at=100, tolerance_s=60), Occurrence(at=130, tolerance_s=5)]
+    label = TriggerLabel(id="a", text="a", occurrences=occurrences)
+    score = score_triggers([label], {"a": [128.0, 150.0]}, duration_s=600)
+    assert (score.precision, score.recall) == (1.0, 1.0)
+
+
+def test_timing_error_is_alert_time_minus_the_occurrence() -> None:
+    score = score_triggers(
+        [trigger("a", 100, 200, 300)], {"a": [96.0, 210.0, 320.0]}, duration_s=600
+    )
+    assert score.timing_error.median_s == 10.0
+    assert score.timing_error.p90_s == pytest.approx(18.0)
+    assert score.timing_error.bias_s == 10.0
+
+
+def test_any_alert_from_a_negative_trigger_is_false() -> None:
+    score = score_triggers([trigger("guest")], {"guest": [5.0]}, duration_s=600)
+    assert (score.precision, score.recall) == (0.0, None)
+
+
+def test_quiet_negative_triggers_give_no_precision_or_recall() -> None:
+    score = score_triggers([trigger("guest")], {}, duration_s=600)
+    assert (score.precision, score.recall, score.false_alerts_per_hour) == (None, None, 0.0)

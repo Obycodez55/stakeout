@@ -55,6 +55,12 @@ replay-record stream name *args:
 replay name *args:
     uv run stakeout-capture replay {{name}} {{args}}
 
+replay-push set:
+    uv run stakeout-capture push {{set}}
+
+replay-pull set:
+    uv run stakeout-capture pull {{set}}
+
 replay-clean *args:
     uv run stakeout-capture clean {{args}}
 
@@ -70,6 +76,18 @@ chat-worker:
 understanding-worker:
     uv run stakeout-understanding
 
+triggers-worker:
+    uv run stakeout-triggers
+
+bot:
+    uv run stakeout-delivery bot
+
+delivery-worker:
+    uv run stakeout-delivery worker
+
+vapid-keys:
+    @uv run stakeout-delivery vapid-keys
+
 capture-switch platform state:
     uv run python -m stakeout_shared.capture_switch {{platform}} {{state}}
 
@@ -82,8 +100,14 @@ eval-synthetic:
 eval-score run_id:
     uv run stakeout-evals score {{run_id}}
 
+token user *args:
+    uv run python -m stakeout_shared.auth {{user}} {{args}}
+
 dlq *args:
     uv run python -m stakeout_shared.dlq {{args}}
 
 bus-tail stream:
     uv run python -m stakeout_shared.bus {{stream}}
+
+eval-compiler *args:
+    uv run stakeout-evals compiler {{args}}

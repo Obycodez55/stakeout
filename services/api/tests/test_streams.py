@@ -14,9 +14,10 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from stakeout_api.app import create_app
 from stakeout_contracts import CaptureRequested
+from stakeout_shared.auth import mint_token
 from stakeout_shared.bus import CAPTURE_REQUESTED
 from stakeout_shared.capture_switch import set_switch
-from stakeout_shared.db import CaptureSession, Stream
+from stakeout_shared.db import CaptureSession, Stream, User
 from stakeout_shared.platforms import ResolvedStream, StreamNotLiveError, resolve
 from stakeout_shared.redis import create_redis
 from stakeout_shared.settings import (
@@ -45,14 +46,22 @@ def fetching(info: dict[str, Any]) -> Resolve:
 
 
 @pytest.fixture
-def make_client(settings: Settings) -> Callable[..., Any]:
+def make_client(settings: Settings, database: AsyncEngine) -> Callable[..., Any]:
     @asynccontextmanager
-    async def make(resolver: Resolve | None = None, **transport: Any) -> AsyncIterator[AsyncClient]:
-        app = create_app(settings, resolve=resolver or fetching(LIVE_VIDEO))
+    async def make(
+        resolver: Resolve | None = None, config: Settings | None = None, **transport: Any
+    ) -> AsyncIterator[AsyncClient]:
+        assert settings.auth.jwt_secret is not None
+        async with database.begin() as conn:
+            user = (await conn.execute(insert(User).returning(User.id))).scalar_one()
+        token = mint_token(settings.auth.jwt_secret, user, timedelta(minutes=5))
+        app = create_app(config or settings, resolve=resolver or fetching(LIVE_VIDEO))
         async with (
             app.router.lifespan_context(app),
             AsyncClient(
-                transport=ASGITransport(app=app, **transport), base_url="http://test"
+                transport=ASGITransport(app=app, **transport),
+                base_url="http://test",
+                headers={"Authorization": f"Bearer {token}"},
             ) as client,
         ):
             yield client
@@ -306,16 +315,12 @@ async def test_a_platform_switched_off_in_redis_refuses_new_captures(
 
 
 async def test_the_redis_switch_overrides_the_settings_default(
-    settings: Settings, redis: Any
+    settings: Settings, redis: Any, make_client: Callable[..., Any]
 ) -> None:
     off = CaptureSettings(
         server=ServerCaptureSettings(twitch=PlatformCaptureSettings(enabled=False))
     )
-    app = create_app(settings.model_copy(update={"capture": off}), resolve=fetching(LIVE_VIDEO))
-    async with (
-        app.router.lifespan_context(app),
-        AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client,
-    ):
+    async with make_client(config=settings.model_copy(update={"capture": off})) as client:
         refused = await client.post("/v1/streams", json={"url": "https://twitch.tv/somebody"})
         await set_switch(redis, "twitch", "on")
         allowed = await client.post("/v1/streams", json={"url": "https://twitch.tv/somebody"})

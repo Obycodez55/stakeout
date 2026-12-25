@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from stakeout_shared.db import Base, create_engine
 from stakeout_shared.settings import (
+    AuthSettings,
     DatabaseSettings,
     RedisSettings,
     Settings,
@@ -89,6 +90,7 @@ def settings(postgres_container: Any, redis_container: Any, minio_container: Any
             secret_key=MINIO_SECRET_KEY,
             bucket=f"test-{uuid.uuid4().hex[:16]}",
         ),
+        auth=AuthSettings(jwt_secret="test-secret-test-secret-test-secret"),
     )
 
 

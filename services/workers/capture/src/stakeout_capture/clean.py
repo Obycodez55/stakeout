@@ -5,14 +5,18 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import structlog
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import ColumnElement, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from stakeout_capture.replay import PLATFORM_REPLAY
 from stakeout_shared.db import (
+    Alert,
+    AlertDelivery,
     AudioEnergy,
     CaptureSession,
     ChatWindow,
+    Feedback,
+    Follow,
     FuserRun,
     HypePoint,
     ModelCall,
@@ -20,6 +24,8 @@ from stakeout_shared.db import (
     Stream,
     Summary,
     TranscriptChunk,
+    Trigger,
+    TriggerEvaluation,
     create_engine,
 )
 from stakeout_shared.segments import REPLAY_PREFIX, key_prefix
@@ -27,6 +33,10 @@ from stakeout_shared.settings import Settings
 from stakeout_shared.storage import S3Client, create_s3_client
 
 RUN_TABLES: tuple[Any, ...] = (
+    Alert,
+    Follow,
+    Trigger,
+    TriggerEvaluation,
     HypePoint,
     ChatWindow,
     AudioEnergy,
@@ -36,6 +46,7 @@ RUN_TABLES: tuple[Any, ...] = (
     TranscriptChunk,
     CaptureSession,
 )
+CHILD_TABLES: tuple[Any, ...] = (AlertDelivery, Feedback)
 DELETE_BATCH = 1000
 _OLDER_THAN = re.compile(r"(\d+)([dhm])")
 _UNITS = {"d": "days", "h": "hours", "m": "minutes"}
@@ -84,15 +95,21 @@ async def _prefix_usage(s3: S3Client, bucket: str, prefix: str) -> tuple[int, in
     return objects, total
 
 
+def _children_of(table: Any, stream_pk: uuid.UUID) -> ColumnElement[bool]:
+    alerts = select(Alert.id).where(Alert.stream_id == stream_pk)
+    if table is AlertDelivery:
+        return AlertDelivery.alert_id.in_(alerts)
+    moments = select(Moment.id).where(Moment.stream_id == stream_pk)
+    return or_(Feedback.alert_id.in_(alerts), Feedback.moment_id.in_(moments))
+
+
 async def _row_counts(engine: AsyncEngine, pk: uuid.UUID) -> dict[str, int]:
     counts: dict[str, int] = {}
     async with engine.connect() as conn:
-        for table in (*RUN_TABLES, ModelCall):
+        for table in (*CHILD_TABLES, *RUN_TABLES, ModelCall):
+            where = _children_of(table, pk) if table in CHILD_TABLES else table.stream_id == pk
             counts[table.__tablename__] = int(
-                await conn.scalar(
-                    select(func.count()).select_from(table).where(table.stream_id == pk)
-                )
-                or 0
+                await conn.scalar(select(func.count()).select_from(table).where(where)) or 0
             )
     return counts
 
@@ -166,6 +183,8 @@ async def delete_run(engine: AsyncEngine, s3: S3Client, bucket: str, run: RunInf
         await conn.execute(
             update(ModelCall).where(ModelCall.stream_id == run.stream_pk).values(stream_id=None)
         )
+        for table in CHILD_TABLES:
+            await conn.execute(delete(table).where(_children_of(table, run.stream_pk)))
         for table in RUN_TABLES:
             await conn.execute(delete(table).where(table.stream_id == run.stream_pk))
         await conn.execute(delete(Stream).where(Stream.id == run.stream_pk))

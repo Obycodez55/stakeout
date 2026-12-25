@@ -24,6 +24,9 @@ PERCEPTION_TRANSCRIPT = "stakeout.perception.transcript"
 PERCEPTION_ENERGY = "stakeout.perception.energy"
 PERCEPTION_CHAT = "stakeout.perception.chat"
 CHAT_REPLAY = "stakeout.chat.replay"
+ALERTS = "stakeout.alerts"
+UNDERSTANDING_HYPE = "stakeout.understanding.hype"
+UNDERSTANDING_MOMENT = "stakeout.understanding.moment"
 
 BATCH_SIZE = 10
 MAX_BLOCK_MS = 1000
@@ -192,6 +195,9 @@ class _Consumer[M: BaseModel]:
                 else:
                     await self._wait_for_room()
         finally:
+            # A task that ends here would otherwise start the next queued message, in a task
+            # that nothing waits for or cancels.
+            self.queues.clear()
             tasks = list(self.running.values())
             if not self.stop.is_set():
                 for task in tasks:

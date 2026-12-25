@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Obycodez55/stakeout/packages/contracts/moment.schema.json",
+  "title": "Moment",
+  "description": "A moment of a stream was stored or extended. See docs/rfcs/0003-m4-triggers-alerts.md §6.",
+  "type": "object",
+  "required": [
+    "moment_id",
+    "stream_id",
+    "stream_time_start",
+    "stream_time_end",
+    "kind",
+    "title",
+    "created_at"
+  ],
+  "properties": {
+    "moment_id": {
+      "type": "string",
+      "description": "The moments row"
+    },
+    "stream_id": {
+      "type": "string",
+      "description": "Canonical stream ID"
+    },
+    "stream_time_start": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Start of the moment, in seconds of stream time"
+    },
+    "stream_time_end": {
+      "type": "number",
+      "minimum": 0,
+      "description": "End of the moment, in seconds of stream time"
+    },
+    "kind": {
+      "type": "string",
+      "description": "Known values: statement, announcement, appearance, reaction, scene; other values are valid."
+    },
+    "title": {
+      "type": "string"
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When the moment was first stored (UTC)"
+    }
+  }
+}

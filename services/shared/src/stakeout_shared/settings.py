@@ -54,6 +54,13 @@ class StorageSettings(BaseModel):
     bucket: str
 
 
+class ReplayStorageSettings(StorageSettings):
+    endpoint: str = Field(min_length=1)
+    access_key: str = Field(min_length=1)
+    secret_key: SecretStr = Field(min_length=1)
+    bucket: str = Field(default="stakeout-replays", min_length=1)
+
+
 class BusSettings(BaseModel):
     retention_hours: int = Field(default=48, gt=0)
     claim_idle_seconds: float = Field(default=30, gt=0)
@@ -125,6 +132,72 @@ class CaptureSettings(BaseModel):
     server: ServerCaptureSettings = Field(default_factory=ServerCaptureSettings)
 
 
+class AuthSettings(BaseModel):
+    jwt_secret: SecretStr | None = None
+
+    @field_validator("jwt_secret")
+    @classmethod
+    def _secret(cls, value: SecretStr | None) -> SecretStr | None:
+        if not value or not value.get_secret_value():
+            return None
+        if len(value.get_secret_value().encode()) < 32:
+            raise ValueError("must be at least 32 bytes")
+        return value
+
+
+class TriggersSettings(BaseModel):
+    verifier_context_s: float = Field(default=30, gt=0)
+    max_per_call: int = Field(default=20, ge=1, le=20)
+    fire_confidence: float = Field(default=0.85, ge=0, le=1)
+    escalate_confidence: float = Field(default=0.50, ge=0, le=1)
+    confirm_confidence: float = Field(default=0.70, ge=0, le=1)
+    confirmer_context_s: float = Field(default=60, gt=0)
+    expiry_grace_s: float = Field(default=60, ge=0)
+    min_hype_max_age_s: float = Field(default=60, ge=0)
+    hype_score: int = Field(default=80, ge=0, le=100)
+    hype_quiet_score: int = Field(default=50, ge=0, le=100)
+    hype_quiet_s: int = Field(default=180, gt=0)
+    hype_cooldown_s: float = Field(default=900, ge=0)
+    auto_score: int = Field(default=75, ge=0, le=100)
+    auto_window_s: float = Field(default=600, gt=0)
+    auto_cooldown_s: float = Field(default=600, ge=0)
+    unprompted_gap_s: float = Field(default=120, ge=0)
+    unprompted_per_hour: int = Field(default=4, ge=0)
+
+
+class TelegramSettings(BaseModel):
+    bot_token: SecretStr | None = None
+    api_url: str = "http://localhost:8000"
+
+    @field_validator("bot_token")
+    @classmethod
+    def _blank_is_unset(cls, value: SecretStr | None) -> SecretStr | None:
+        return value if value and value.get_secret_value() else None
+
+
+class DeliverySettings(BaseModel):
+    max_alert_age_s: float = Field(default=600, gt=0)
+
+
+class PushSettings(BaseModel):
+    vapid_public_key: str | None = None
+    vapid_private_key: SecretStr | None = None
+    vapid_subject: str | None = None
+    dev_page: bool = False
+
+    @field_validator("vapid_public_key", "vapid_private_key", "vapid_subject", mode="before")
+    @classmethod
+    def _blank_is_unset(cls, value: object) -> object:
+        return value or None
+
+    @field_validator("vapid_subject")
+    @classmethod
+    def _mailto(cls, value: str | None) -> str | None:
+        if value is not None and not value.startswith("mailto:"):
+            raise ValueError("must be a mailto: address")
+        return value
+
+
 class _FlatNamesSource(PydanticBaseSettingsSource):
     def get_field_value(self, field: Any, field_name: str) -> tuple[Any, str, bool]:
         raise NotImplementedError
@@ -140,21 +213,12 @@ class _FlatNamesSource(PydanticBaseSettingsSource):
         return nested
 
 
-class Settings(BaseSettings):
+class _EnvSettings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=ENV_FILE,
         env_nested_delimiter="__",
         extra="ignore",
     )
-
-    database: DatabaseSettings
-    redis: RedisSettings
-    storage: StorageSettings
-    bus: BusSettings = Field(default_factory=BusSettings)
-    models: ModelsSettings = Field(default_factory=ModelsSettings)
-    capture: CaptureSettings = Field(default_factory=CaptureSettings)
-    chat: ChatSettings = Field(default_factory=ChatSettings)
-    hype: HypeSettings = Field(default_factory=HypeSettings)
 
     @classmethod
     def settings_customise_sources(
@@ -172,6 +236,30 @@ class Settings(BaseSettings):
             dotenv_settings,
             file_secret_settings,
         )
+
+
+class Settings(_EnvSettings):
+    database: DatabaseSettings
+    redis: RedisSettings
+    storage: StorageSettings
+    bus: BusSettings = Field(default_factory=BusSettings)
+    models: ModelsSettings = Field(default_factory=ModelsSettings)
+    capture: CaptureSettings = Field(default_factory=CaptureSettings)
+    chat: ChatSettings = Field(default_factory=ChatSettings)
+    hype: HypeSettings = Field(default_factory=HypeSettings)
+    auth: AuthSettings = Field(default_factory=AuthSettings)
+    triggers: TriggersSettings = Field(default_factory=TriggersSettings)
+    telegram: TelegramSettings = Field(default_factory=TelegramSettings)
+    delivery: DeliverySettings = Field(default_factory=DeliverySettings)
+    push: PushSettings = Field(default_factory=PushSettings)
+
+
+class ModelsOnlySettings(_EnvSettings):
+    models: ModelsSettings = Field(default_factory=ModelsSettings)
+
+
+class ReplayOnlySettings(_EnvSettings):
+    replays: ReplayStorageSettings = Field(default={}, validate_default=True)
 
 
 class SettingsError(Exception):
@@ -193,8 +281,20 @@ def _variable_name(loc: tuple[int | str, ...]) -> str:
 
 
 def get_settings() -> Settings:
+    return _load(Settings)
+
+
+def get_models_settings() -> ModelsSettings:
+    return _load(ModelsOnlySettings).models
+
+
+def get_replay_storage_settings() -> ReplayStorageSettings:
+    return _load(ReplayOnlySettings).replays
+
+
+def _load[S: BaseSettings](cls: type[S]) -> S:
     try:
-        return Settings()
+        return cls()
     except ValidationError as exc:
         errors = exc.errors(include_url=False, include_input=False)
         raise SettingsError(

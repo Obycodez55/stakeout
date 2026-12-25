@@ -9,11 +9,13 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from structlog.testing import capture_logs
 
 from stakeout_contracts import AudioEnergy, CaptureEnded, ChatWindow, TranscriptChunk
+from stakeout_contracts import HypePoint as HypePointMessage
 from stakeout_shared.bus import (
     CAPTURE_ENDED,
     PERCEPTION_CHAT,
     PERCEPTION_ENERGY,
     PERCEPTION_TRANSCRIPT,
+    UNDERSTANDING_HYPE,
     publish,
 )
 from stakeout_shared.db import AudioEnergy as EnergyRow
@@ -60,8 +62,8 @@ async def stream_pk(database: AsyncEngine) -> uuid.UUID:
 
 
 @pytest.fixture
-def meter(database: AsyncEngine, settings: Settings) -> HypeMeter:
-    return HypeMeter(database, settings.hype)
+def meter(database: AsyncEngine, settings: Settings, redis: Any) -> HypeMeter:
+    return HypeMeter(database, settings.hype, redis, settings.bus)
 
 
 def msgs(i: int) -> int:
@@ -230,6 +232,46 @@ async def test_a_point_lands_once_an_input_reaches_thirty_seconds_past_its_windo
     assert set(point.components) >= {"chat_rate", "audio_energy"}
 
 
+async def published(redis: Any) -> list[tuple[str, HypePointMessage]]:
+    return [
+        (fields[b"id"].decode(), HypePointMessage.model_validate_json(fields[b"data"]))
+        for _, fields in await redis.xrange(UNDERSTANDING_HYPE)
+    ]
+
+
+async def test_each_stored_point_is_published_once(
+    database: AsyncEngine, stream_pk: uuid.UUID, meter: HypeMeter, redis: Any
+) -> None:
+    await seed(database, stream_pk, range(0, 20))
+    await meter.on_energy(energy_after(230.0))
+    await meter.on_energy(energy_after(230.0))
+
+    sent = await published(redis)
+    assert [m.window_start for _, m in sent] == await starts(database)
+    last_id, last = sent[-1]
+    stored = (await points(database))[-1]
+    assert last_id == f"{STREAM_ID}:hype:190"
+    assert (last.stream_id, last.window_end, last.score) == (STREAM_ID, 200, stored.score)
+    assert last.created_at == stored.created_at
+
+
+async def test_a_restarted_worker_republishes_the_last_three_minutes(
+    database: AsyncEngine,
+    stream_pk: uuid.UUID,
+    meter: HypeMeter,
+    redis: Any,
+    settings: Settings,
+) -> None:
+    await seed(database, stream_pk, range(0, 30))
+    await meter.on_energy(energy_after(330.0))
+    await redis.delete(UNDERSTANDING_HYPE)
+
+    restarted = HypeMeter(database, settings.hype, redis, settings.bus)
+    await restarted.on_energy(energy_after(330.0))
+
+    assert [m.window_start for _, m in await published(redis)] == list(range(110, 300, 10))
+
+
 async def test_a_chat_spike_peaks_and_ordinary_windows_stay_low(
     database: AsyncEngine, stream_pk: uuid.UUID, meter: HypeMeter
 ) -> None:
@@ -342,6 +384,27 @@ async def test_capture_ended_waits_for_the_last_transcript_chunk(
         )
     )
     assert await starts(database) == list(range(0, 220, 10))
+
+
+async def test_words_in_a_sliver_of_audio_at_the_end_make_no_point(
+    database: AsyncEngine, stream_pk: uuid.UUID, meter: HypeMeter
+) -> None:
+    await seed(database, stream_pk, range(0, 24))
+    async with database.begin() as conn:
+        await conn.execute(
+            insert(TranscriptRow).values(
+                stream_id=stream_pk,
+                capture_id=CAPTURE_ID,
+                seq=10_001,
+                stream_time_start=240.0,
+                stream_time_end=240.02,
+                text="thanks for watching everyone",
+                has_speech=True,
+            )
+        )
+    await close_session(database, 10_001)
+    await meter.on_capture_ended(ended(10_001))
+    assert max(await starts(database)) == 230
 
 
 async def test_missing_signals_are_dropped_and_the_weights_rescaled(

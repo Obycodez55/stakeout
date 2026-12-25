@@ -23,7 +23,7 @@ Stakeout is a fixed dataflow, not an agent. Capture → perception → understan
 | Understanding | Segment and stream summaries | `summarizer` | Chained, every ~10 min |
 | Understanding | Transcript embeddings | `embed` | Per transcript chunk |
 | Triggers | Compile a plain-English trigger | `compiler` | Once per trigger, when the user saves it |
-| Triggers | Check a window against triggers | `verifier`, then `summarizer`/strong tier to confirm | Cascade (§4) |
+| Triggers | Check a window against triggers | `verifier`, then `confirmer` for borderline answers | Cascade (§4) |
 | Delivery / app | Catch-up, recap, ask anything | `qa` | Retrieval or tool loop (§7) |
 
 The pipeline owns state, ordering, retries and crash recovery. Model calls are steps inside workers, never the thing that orchestrates them.
@@ -93,7 +93,7 @@ Terms: **zero-shot** is instructions only. **Few-shot** adds worked examples. A 
 | Prompt chaining | Transcript → minute notes → segment summaries → stream summary |
 | Map-reduce summarization | Recaps of long streams: summarize the parts, then the summaries |
 | Model cascade | Non-model prefilter → fast tier → strong tier confirms. Most windows never reach the strong tier |
-| Verification / self-consistency | Strong tier confirms a fast-tier "yes" before an alert. Several samples for borderline cases if evals show it helps |
+| Verification / self-consistency | Strong tier confirms a borderline fast-tier answer before an alert. Several samples for borderline cases if evals show it helps |
 | Reasoning models | Compiler, where correctness beats speed |
 | Multimodal prompts | Frames + transcript + chat stats in one call |
 
@@ -103,7 +103,7 @@ Terms: **zero-shot** is instructions only. **Few-shot** adds worked examples. A 
 window (≈10–20 s of transcript, frame notes, chat stats)
   → prefilter: keywords, embedding similarity to the trigger, chat/audio spikes   (no model call)
   → verifier (fast tier): match? confidence? evidence?                            (~1–2 s)
-  → confirmation (strong tier), only when the fast tier says yes                  (~3–5 s)
+  → confirmation (strong tier), only for a borderline yes or a confident unsure    (~3–5 s)
   → dedupe + cooldown → alert
 ```
 
@@ -183,7 +183,7 @@ Evaluation is the center of the AI work: no prompt, model or threshold changes w
   - Everything: latency and cost per stream-hour.
 - **LLM-as-judge** for summaries and answers: a strong model scores against a written rubric. The judge is checked against human ratings on a sample before its scores are trusted.
 - **Model selection:** run every candidate for a role over the same replays and compare accuracy, latency and cost. The config change and the comparison go in the same PR.
-- **Regression gates:** a short replay set on every PR, the full set nightly. CI fails when a metric drops below its threshold.
+- **Regression gates:** real replay evals run on demand, never automatically, since they cost money and take as long as their recordings; a run fails when a metric drops below its threshold. Every PR runs only the $0 synthetic check with stub models.
 - **Non-determinism:** model outputs vary, so evals report rates over many cases, and tests assert on structure. A single good run proves nothing.
 - **Held-out data:** a test set that is never used for few-shot examples, prompt tuning or training (§11), so eval numbers stay honest.
 

@@ -15,6 +15,8 @@ members = [
     "services/workers/capture",
     "services/workers/perception",
     "services/workers/understanding",
+    "services/workers/triggers",
+    "services/workers/delivery",
     "services/evals",
 ]
 
@@ -35,7 +37,9 @@ dev = [
     "stakeout-capture",
     "stakeout-perception",
     "stakeout-understanding",
+    "stakeout-triggers",
     "stakeout-evals",
+    "stakeout-delivery",
 ]
 
 [tool.uv.sources]
@@ -46,7 +50,9 @@ stakeout-api = { workspace = true }
 stakeout-capture = { workspace = true }
 stakeout-perception = { workspace = true }
 stakeout-understanding = { workspace = true }
+stakeout-triggers = { workspace = true }
 stakeout-evals = { workspace = true }
+stakeout-delivery = { workspace = true }
 
 [tool.ruff]
 line-length = 100
@@ -68,7 +74,10 @@ mypy_path = [
     "services/workers/capture/src",
     "services/workers/perception/src",
     "services/workers/understanding/src",
+    "services/workers/triggers/src",
+    "services/workers/triggers/tests",
     "services/evals/src",
+    "services/workers/delivery/src",
 ]
 plugins = ["pydantic.mypy"]
 
@@ -90,7 +99,9 @@ root_packages = [
     "stakeout_capture",
     "stakeout_perception",
     "stakeout_understanding",
+    "stakeout_triggers",
     "stakeout_evals",
+    "stakeout_delivery",
 ]
 
 [[tool.importlinter.contracts]]
@@ -102,7 +113,9 @@ modules = [
     "stakeout_capture",
     "stakeout_perception",
     "stakeout_understanding",
+    "stakeout_triggers",
     "stakeout_evals",
+    "stakeout_delivery",
 ]
 
 [[tool.importlinter.contracts]]
@@ -115,7 +128,9 @@ forbidden_modules = [
     "stakeout_capture",
     "stakeout_perception",
     "stakeout_understanding",
+    "stakeout_triggers",
     "stakeout_evals",
+    "stakeout_delivery",
 ]
 
 [[tool.importlinter.contracts]]
@@ -128,12 +143,14 @@ source_modules = [
     "stakeout_capture",
     "stakeout_perception",
     "stakeout_understanding",
+    "stakeout_triggers",
     "stakeout_evals",
+    "stakeout_delivery",
 ]
 forbidden_modules = ["stakeout_testing"]
 
 [[tool.mypy.overrides]]
-module = ["aioboto3.*", "aiobotocore.*", "botocore.*", "testcontainers.*", "dotenv.*", "docker.*", "yaml.*", "yt_dlp.*", "mlx_whisper.*", "huggingface_hub.*", "onnxruntime.*"]
+module = ["aioboto3.*", "aiobotocore.*", "botocore.*", "testcontainers.*", "dotenv.*", "docker.*", "yaml.*", "yt_dlp.*", "mlx_whisper.*", "py_vapid.*", "pywebpush.*", "http_ece.*", "huggingface_hub.*", "onnxruntime.*"]
 ignore_missing_imports = true
 
 [tool.datamodel-codegen]

@@ -11,7 +11,12 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from stakeout_capture.build import build_replay_set
 from stakeout_capture.chat import ChatLine, write_chat
-from stakeout_capture.replay import ReplayMediaError, ReplayRunIdTakenError, play_replay
+from stakeout_capture.replay import (
+    ReplayMediaError,
+    ReplayRunIdTakenError,
+    play_replay,
+    register_replay,
+)
 from stakeout_capture.synth import generate_source
 from stakeout_contracts import CaptureEnded, ChatReplayWindow, MediaSegment
 from stakeout_shared.bus import CAPTURE_ENDED, CAPTURE_SEGMENT, CHAT_REPLAY
@@ -296,3 +301,19 @@ async def test_replaying_a_run_republishes_the_same_chat_window_ids(
     assert [msg_id for _, msg_id, _ in await chat_windows(redis)] == [
         "replay:tiny:again2:chat:0"
     ] * 2
+
+
+async def test_registering_only_creates_the_stream_and_publishes_nothing(
+    settings: Settings, bucket: str, database: AsyncEngine, redis: Any, replay_set: Path
+) -> None:
+    stream_id = await register_replay(replay_set, settings, run_id="r1")
+
+    streams, sessions = await registered(database)
+    assert [(s.stream_id, s.status) for s in streams] == [(stream_id, "live")]
+    assert sessions == []
+    assert await segments(redis) == []
+
+    await play_replay(replay_set, settings, run_id="r1", pace="fast")
+    streams, sessions = await registered(database)
+    assert [s.stream_id for s in streams] == [stream_id]
+    assert [s.id for s in sessions] == ["r1"]

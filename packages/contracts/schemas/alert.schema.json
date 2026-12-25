@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Obycodez55/stakeout/packages/contracts/alert.schema.json",
+  "title": "Alert",
+  "description": "An alert was stored for a user; delivery reads the row. See docs/rfcs/0003-m4-triggers-alerts.md §5.",
+  "type": "object",
+  "required": [
+    "alert_id",
+    "user_id",
+    "stream_id",
+    "kind",
+    "stream_time",
+    "created_at"
+  ],
+  "properties": {
+    "alert_id": {
+      "type": "string",
+      "description": "The alerts row"
+    },
+    "user_id": {
+      "type": "string",
+      "description": "Who the alert is for"
+    },
+    "stream_id": {
+      "type": "string",
+      "description": "Canonical stream ID"
+    },
+    "kind": {
+      "type": "string",
+      "description": "Known values: trigger, automatic, hype; other values are valid.",
+      "examples": [
+        "trigger",
+        "automatic",
+        "hype"
+      ]
+    },
+    "stream_time": {
+      "type": "number",
+      "minimum": 0,
+      "description": "The moment the alert is about, in seconds of stream time"
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When the alert was stored (UTC)"
+    }
+  }
+}

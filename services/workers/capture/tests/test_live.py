@@ -29,7 +29,6 @@ from stakeout_shared.storage import create_s3_client
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("database", "bucket")]
 
-BROADCAST_START = datetime.now(UTC) - timedelta(hours=1)
 VERSIONS = {"yt-dlp": "2026.12.6", "streamlink": "7.0.0", "ffmpeg": "7.1"}
 
 MakeWorker = Callable[..., Awaitable[CaptureWorker]]
@@ -179,6 +178,16 @@ async def redis(settings: Settings) -> AsyncIterator[Any]:
 
 
 @pytest.fixture
+def broadcast_start() -> datetime:
+    return datetime.now(UTC) - timedelta(hours=1)
+
+
+def offset_from(pipeline: FakePipeline, broadcast_start: datetime) -> float:
+    assert pipeline.first_sample_at is not None
+    return (pipeline.first_sample_at - broadcast_start).total_seconds()
+
+
+@pytest.fixture
 async def make_worker(
     settings: Settings, database: AsyncEngine, redis: Any
 ) -> AsyncIterator[MakeWorker]:
@@ -211,11 +220,16 @@ async def make_worker(
 
 
 async def test_a_request_starts_a_capture_that_publishes_live_segments(
-    make_worker: MakeWorker, database: AsyncEngine, redis: Any, settings: Settings
+    make_worker: MakeWorker,
+    database: AsyncEngine,
+    redis: Any,
+    settings: Settings,
+    broadcast_start: datetime,
 ) -> None:
-    pk = await add_stream(database, broadcast_started_at=BROADCAST_START)
-    worker = await make_worker()
-    msg = request(broadcast_started_at=BROADCAST_START)
+    pk = await add_stream(database, broadcast_started_at=broadcast_start)
+    pipelines = Pipelines(None)
+    worker = await make_worker(pipelines)
+    msg = request(broadcast_started_at=broadcast_start)
 
     await worker.handle_request(msg)
     await eventually(lambda: _count(redis, 5))
@@ -227,7 +241,7 @@ async def test_a_request_starts_a_capture_that_publishes_live_segments(
     assert uuid.UUID(session.id).version == 7
     assert session.ended_at is None
     offset = session.stream_time_offset
-    assert 3590 < offset < 3700
+    assert offset == offset_from(pipelines.made[0], broadcast_start)
     published = (await segments(redis))[:5]
     assert [msg_id for msg_id, _ in published] == [
         f"yt:4t4AQ15yj1M:{session.id}:{n}" for n in range(5)
@@ -248,11 +262,11 @@ async def test_a_request_starts_a_capture_that_publishes_live_segments(
 
 
 async def test_scene_frames_are_published_on_the_segment_that_contains_them(
-    make_worker: MakeWorker, database: AsyncEngine, redis: Any
+    make_worker: MakeWorker, database: AsyncEngine, redis: Any, broadcast_start: datetime
 ) -> None:
-    await add_stream(database, broadcast_started_at=BROADCAST_START)
+    await add_stream(database, broadcast_started_at=broadcast_start)
     worker = await make_worker(ScenePipelines(2))
-    await worker.handle_request(request(broadcast_started_at=BROADCAST_START))
+    await worker.handle_request(request(broadcast_started_at=broadcast_start))
     await eventually(lambda: _count(redis, 2))
 
     published = [seg for _, seg in await segments(redis)][:2]
@@ -376,16 +390,17 @@ async def test_a_dead_pipeline_restarts_as_a_new_session(
 
 
 async def test_the_stored_broadcast_start_wins_over_the_one_in_the_request(
-    make_worker: MakeWorker, database: AsyncEngine, redis: Any
+    make_worker: MakeWorker, database: AsyncEngine, redis: Any, broadcast_start: datetime
 ) -> None:
-    await add_stream(database, broadcast_started_at=BROADCAST_START)
-    worker = await make_worker()
+    await add_stream(database, broadcast_started_at=broadcast_start)
+    pipelines = Pipelines(None)
+    worker = await make_worker(pipelines)
 
     await worker.handle_request(request(broadcast_started_at=None))
     await eventually(lambda: _count(redis, 1))
 
     [session] = await sessions(database)
-    assert 3590 < session.stream_time_offset < 3700
+    assert session.stream_time_offset == offset_from(pipelines.made[0], broadcast_start)
 
 
 async def test_a_source_that_sends_nothing_ends_the_session_with_a_reason(

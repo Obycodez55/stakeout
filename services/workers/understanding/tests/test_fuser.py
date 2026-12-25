@@ -9,7 +9,13 @@ from sqlalchemy import func, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from stakeout_contracts import CaptureEnded, TranscriptChunk
-from stakeout_shared.bus import CAPTURE_ENDED, PERCEPTION_TRANSCRIPT, publish
+from stakeout_contracts import Moment as MomentMessage
+from stakeout_shared.bus import (
+    CAPTURE_ENDED,
+    PERCEPTION_TRANSCRIPT,
+    UNDERSTANDING_MOMENT,
+    publish,
+)
 from stakeout_shared.db import CaptureSession, FuserRun, ModelCall, Moment, Stream
 from stakeout_shared.db import TranscriptChunk as TranscriptRow
 from stakeout_shared.models import Models, ModelUnavailableError
@@ -90,10 +96,11 @@ def chat() -> FakeChat:
 
 
 @pytest.fixture
-def fuser(database: AsyncEngine, chat: FakeChat) -> Fuser:
+def fuser(database: AsyncEngine, chat: FakeChat, redis: Any, settings: Settings) -> Fuser:
     models_file = load_models_file()
     chains = resolve_roles(models_file, "local", {}, [FUSER_ROLE])
-    return Fuser(database, Models(chains, models_file, {"ollama": chat}, database))
+    models = Models(chains, models_file, {"ollama": chat}, database)
+    return Fuser(database, models, redis, settings.bus)
 
 
 def start(seq: int) -> float:
@@ -492,6 +499,52 @@ async def test_a_chunk_for_an_unregistered_stream_fails(
 ) -> None:
     with pytest.raises(StreamNotRegisteredError):
         await fuser.on_chunk(chunk(2))
+
+
+async def published(redis: Any) -> list[tuple[str, MomentMessage]]:
+    entries = await redis.xrange(UNDERSTANDING_MOMENT)
+    return [
+        (fields[b"id"].decode(), MomentMessage.model_validate_json(fields[b"data"]))
+        for _, fields in entries
+    ]
+
+
+async def test_a_new_and_an_extended_moment_are_each_published(
+    fuser: Fuser, database: AsyncEngine, stream_pk: uuid.UUID, chat: FakeChat, redis: Any
+) -> None:
+    await store(database, stream_pk, range(6))
+    chat.script.append({"actions": [create(1)]})
+    await fuser.on_chunk(chunk(2))
+    [moment] = await moments(database)
+
+    chat.script.append({"actions": [{"action": "extend", "moment_id": "m1", "end_seq": 4}]})
+    await fuser.on_chunk(chunk(5))
+
+    [(first_id, first), (second_id, second)] = await published(redis)
+    assert (first_id, second_id) == (f"{moment.id}:1", f"{moment.id}:4")
+    assert (first.moment_id, first.stream_id) == (str(moment.id), STREAM_ID)
+    assert (first.stream_time_start, first.stream_time_end) == (5.0, 10.0)
+    assert (first.kind, first.title, first.created_at) == (
+        "announcement",
+        "Big news",
+        moment.created_at,
+    )
+    assert second.stream_time_end == 25.0
+
+
+async def test_a_redelivered_window_republishes_its_moments_after_a_lost_publish(
+    fuser: Fuser, database: AsyncEngine, stream_pk: uuid.UUID, chat: FakeChat, redis: Any
+) -> None:
+    await store(database, stream_pk, range(3))
+    chat.script.append({"actions": [create(1)]})
+    await fuser.on_chunk(chunk(2))
+    [moment] = await moments(database)
+    await redis.delete(UNDERSTANDING_MOMENT)
+
+    await fuser.on_chunk(chunk(2))
+
+    [(message_id, message)] = await published(redis)
+    assert (message_id, message.stream_time_end) == (f"{moment.id}:1", 10.0)
 
 
 async def drain(redis: Any, database: AsyncEngine, expected_runs: int) -> None:

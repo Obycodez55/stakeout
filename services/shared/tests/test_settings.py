@@ -3,7 +3,14 @@ from pathlib import Path
 import pytest
 
 from stakeout_shared.logging import configure_logging
-from stakeout_shared.settings import Settings, SettingsError, get_settings
+from stakeout_shared.settings import (
+    PushSettings,
+    Settings,
+    SettingsError,
+    TelegramSettings,
+    get_models_settings,
+    get_settings,
+)
 
 FLAT_ENV = {
     "DATABASE_URL": "postgresql://u:db-pass-123@localhost:5432/stakeout",
@@ -124,3 +131,45 @@ def test_the_youtube_api_key_is_optional_and_secret(monkeypatch: pytest.MonkeyPa
     assert key is not None
     assert key.get_secret_value() == "yt-key-789"
     assert "yt-key-789" not in repr(get_settings())
+
+
+def test_models_settings_load_without_the_infrastructure_settings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name in ("DATABASE_URL", "REDIS_URL", "DATABASE__URL", "REDIS__URL"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("MODELS__PROFILE", "cloud")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
+    loaded = get_models_settings()
+    assert loaded.profile == "cloud"
+    assert loaded.anthropic_api_key is not None
+
+
+def test_telegram_settings() -> None:
+    empty = TelegramSettings.model_validate({"bot_token": ""})
+    assert empty.bot_token is None
+    assert empty.api_url == "http://localhost:8000"
+    token = TelegramSettings.model_validate({"bot_token": "42:abc"}).bot_token
+    assert token is not None
+    assert "42:abc" not in repr(token)
+
+
+@pytest.mark.usefixtures("flat_env")
+def test_push_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert PushSettings().vapid_private_key is None
+    assert PushSettings().dev_page is False
+    blank = PushSettings(vapid_public_key="", vapid_private_key="", vapid_subject="")
+    assert blank.model_dump(exclude={"dev_page"}) == {
+        "vapid_public_key": None,
+        "vapid_private_key": None,
+        "vapid_subject": None,
+    }
+
+    monkeypatch.setenv("PUSH__VAPID_PRIVATE_KEY", "very-private")
+    monkeypatch.setenv("PUSH__DEV_PAGE", "true")
+    settings = get_settings()
+
+    assert settings.push.dev_page is True
+    assert "very-private" not in repr(settings)
+    with pytest.raises(ValueError, match="mailto:"):
+        PushSettings(vapid_subject="someone@example.com")

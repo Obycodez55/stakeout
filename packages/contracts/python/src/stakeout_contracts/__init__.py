@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 from .transcript_chunk_schema import TranscriptChunk
+from .moment_schema import Moment
 from .media_segment_schema import Audio, Frame, MediaSegment
+from .hype_point_schema import HypePoint
 from .chat_window_schema import ChatWindow, SampleItem, TopEmote, TopToken
 from .chat_replay_window_schema import ChatReplayMessage, ChatReplayWindow
 from .capture_requested_schema import CaptureRequested
 from .capture_ended_schema import CaptureEnded
 from .audio_energy_schema import AudioEnergy
+from .alert_schema import Alert
 
 __all__ = [
+    "Alert",
     "Audio",
     "AudioEnergy",
     "CaptureEnded",
@@ -19,7 +23,9 @@ __all__ = [
     "ChatReplayWindow",
     "ChatWindow",
     "Frame",
+    "HypePoint",
     "MediaSegment",
+    "Moment",
     "SampleItem",
     "TopEmote",
     "TopToken",

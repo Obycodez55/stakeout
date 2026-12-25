@@ -6,6 +6,7 @@ from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     DateTime,
     Float,
@@ -14,12 +15,14 @@ from sqlalchemy import (
     Integer,
     MetaData,
     Numeric,
+    SmallInteger,
     Text,
     UniqueConstraint,
     func,
+    select,
     text,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID, insert
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -29,6 +32,27 @@ STREAM_LIVE = "live"
 STREAM_ENDED = "ended"
 STREAM_ERROR = "error"
 STREAM_CAPTURE_DISABLED = "capture_disabled"
+
+TRIGGER_DRAFT = "draft"
+TRIGGER_ACTIVE = "active"
+TRIGGER_FIRED = "fired"
+TRIGGER_PAUSED = "paused"
+TRIGGER_EXPIRED = "expired"
+TRIGGER_DELETED = "deleted"
+TRIGGER_REPEATING = "repeating"
+
+ALERT_TRIGGER = "trigger"
+ALERT_AUTOMATIC = "automatic"
+ALERT_HYPE = "hype"
+
+CHANNEL_TELEGRAM = "telegram"
+CHANNEL_PUSH = "push"
+
+DELIVERY_SENDING = "sending"
+DELIVERY_SENT = "sent"
+DELIVERY_FAILED = "failed"
+DELIVERY_UNKNOWN = "unknown"
+DELIVERY_SKIPPED = "skipped"
 
 SOURCE_FILE = "file"
 SOURCE_SERVER = "server"
@@ -82,6 +106,143 @@ class Stream(Base):
     origin_stream_id: Mapped[str | None] = mapped_column(Text)
     start_offset: Mapped[float | None] = mapped_column(Float)
     status: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = _timestamp(server_default=func.now())
+    updated_at: Mapped[datetime] = _timestamp(server_default=func.now(), onupdate=func.now())
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True, default=uuid7)
+    telegram_user_id: Mapped[int | None] = mapped_column(BigInteger, unique=True)
+    telegram_chat_id: Mapped[int | None] = mapped_column(BigInteger)
+    created_at: Mapped[datetime] = _timestamp(server_default=func.now())
+    updated_at: Mapped[datetime] = _timestamp(server_default=func.now(), onupdate=func.now())
+
+
+class Follow(Base):
+    __tablename__ = "follows"
+    __table_args__ = (UniqueConstraint("user_id", "stream_id"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True, default=uuid7)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    stream_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("streams.id"))
+    auto_alerts: Mapped[bool | None] = mapped_column(Boolean)
+    hype_alerts: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
+    created_at: Mapped[datetime] = _timestamp(server_default=func.now())
+
+
+class Trigger(Base):
+    __tablename__ = "triggers"
+    __table_args__ = (Index(None, "user_id", "stream_id"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True, default=uuid7)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    stream_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("streams.id"))
+    text: Mapped[str] = mapped_column(Text)
+    compiled: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    compiler_version: Mapped[str] = mapped_column(Text)
+    kind: Mapped[str] = mapped_column(Text)
+    cooldown_s: Mapped[int] = mapped_column(Integer, server_default="300")
+    status: Mapped[str] = mapped_column(Text)
+    last_fired_stream_time: Mapped[float | None] = mapped_column(Float)
+    created_at: Mapped[datetime] = _timestamp(server_default=func.now())
+    updated_at: Mapped[datetime] = _timestamp(server_default=func.now(), onupdate=func.now())
+
+
+class TriggerEvaluation(Base):
+    __tablename__ = "trigger_evaluations"
+    __table_args__ = (UniqueConstraint("stream_id", "capture_id", "seq"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True, default=uuid7)
+    stream_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("streams.id"))
+    capture_id: Mapped[str] = mapped_column(ForeignKey("capture_sessions.id"))
+    seq: Mapped[int] = mapped_column(Integer)
+    stream_time_start: Mapped[float] = mapped_column(Float)
+    decisions: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    model_call_ids: Mapped[list[uuid.UUID]] = mapped_column(ARRAY(UUID))
+    created_at: Mapped[datetime] = _timestamp(server_default=func.now())
+
+
+def _one_alert_per(kind: str, *columns: str) -> Index:
+    return Index(
+        f"uq_alerts_{kind}",
+        *columns,
+        unique=True,
+        postgresql_where=text(f"kind = '{kind}'"),
+    )
+
+
+class Alert(Base):
+    __tablename__ = "alerts"
+    __table_args__ = (
+        _one_alert_per(ALERT_TRIGGER, "trigger_id", "capture_id", "seq"),
+        _one_alert_per(ALERT_AUTOMATIC, "user_id", "moment_id"),
+        _one_alert_per(ALERT_HYPE, "user_id", "stream_id", "hype_window_start"),
+        Index(None, "user_id", "id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True, default=uuid7)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    stream_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("streams.id"))
+    kind: Mapped[str] = mapped_column(Text)
+    trigger_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("triggers.id"))
+    moment_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("moments.id"))
+    capture_id: Mapped[str | None] = mapped_column(ForeignKey("capture_sessions.id"))
+    seq: Mapped[int | None] = mapped_column(Integer)
+    hype_window_start: Mapped[int | None] = mapped_column(Integer)
+    stream_time: Mapped[float] = mapped_column(Float)
+    title: Mapped[str] = mapped_column(Text)
+    context: Mapped[str | None] = mapped_column(Text)
+    quote: Mapped[str | None] = mapped_column(Text)
+    deep_link: Mapped[str | None] = mapped_column(Text)
+    decision: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    source_created_at: Mapped[datetime] = _timestamp()
+    created_at: Mapped[datetime] = _timestamp(server_default=func.now())
+
+
+class AlertDelivery(Base):
+    __tablename__ = "alert_deliveries"
+    __table_args__ = (UniqueConstraint("alert_id", "channel", "target"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True, default=uuid7)
+    alert_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("alerts.id"))
+    channel: Mapped[str] = mapped_column(Text)
+    target: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Text)
+    error: Mapped[str | None] = mapped_column(Text)
+    sent_at: Mapped[datetime | None] = _timestamp()
+    created_at: Mapped[datetime] = _timestamp(server_default=func.now())
+
+
+class PushSubscription(Base):
+    __tablename__ = "push_subscriptions"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True, default=uuid7)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    endpoint: Mapped[str] = mapped_column(Text, unique=True)
+    p256dh: Mapped[str] = mapped_column(Text)
+    auth: Mapped[str] = mapped_column(Text)
+    user_agent: Mapped[str | None] = mapped_column(Text)
+    failure_count: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    unreachable_count: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    last_sent_at: Mapped[datetime | None] = _timestamp()
+    created_at: Mapped[datetime] = _timestamp(server_default=func.now())
+
+
+class Feedback(Base):
+    __tablename__ = "feedback"
+    __table_args__ = (
+        UniqueConstraint("user_id", "alert_id"),
+        UniqueConstraint("user_id", "moment_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True, default=uuid7)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    alert_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("alerts.id"))
+    moment_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("moments.id"))
+    rating: Mapped[int] = mapped_column(SmallInteger)
+    channel: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = _timestamp(server_default=func.now())
     updated_at: Mapped[datetime] = _timestamp(server_default=func.now(), onupdate=func.now())
 
@@ -252,4 +413,37 @@ def async_database_url(url: str) -> str:
 
 
 def create_engine(settings: DatabaseSettings) -> AsyncEngine:
-    return create_async_engine(async_database_url(settings.url.get_secret_value()))
+    # Statement parameters can hold push endpoints and keys, so errors must not print them.
+    return create_async_engine(
+        async_database_url(settings.url.get_secret_value()), hide_parameters=True
+    )
+
+
+async def ensure_user(engine: AsyncEngine, user_id: uuid.UUID) -> None:
+    async with engine.begin() as connection:
+        await connection.execute(
+            insert(User).values(id=user_id).on_conflict_do_nothing(index_elements=[User.id])
+        )
+
+
+async def upsert_telegram_user(
+    engine: AsyncEngine, telegram_user_id: int, chat_id: int
+) -> uuid.UUID:
+    statement = (
+        insert(User)
+        .values(telegram_user_id=telegram_user_id, telegram_chat_id=chat_id)
+        .on_conflict_do_update(
+            index_elements=[User.telegram_user_id],
+            set_={"telegram_chat_id": chat_id, "updated_at": func.now()},
+        )
+        .returning(User.id)
+    )
+    async with engine.begin() as connection:
+        return (await connection.execute(statement)).scalar_one()
+
+
+async def find_telegram_user(engine: AsyncEngine, telegram_user_id: int) -> uuid.UUID | None:
+    async with engine.connect() as connection:
+        return await connection.scalar(
+            select(User.id).where(User.telegram_user_id == telegram_user_id)
+        )

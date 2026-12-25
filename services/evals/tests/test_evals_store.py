@@ -4,7 +4,7 @@ from decimal import Decimal
 
 import pytest
 from redis.asyncio import Redis
-from sqlalchemy import insert
+from sqlalchemy import insert, select
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from stakeout_evals.collect import (
@@ -17,11 +17,24 @@ from stakeout_evals.collect import (
 )
 from stakeout_evals.store import (
     chunk_to_moment_latency,
+    ensure_follow,
+    feedback_counts,
     final_fuser_run_exists,
     model_usage,
     stream_pk,
 )
-from stakeout_shared.db import CaptureSession, FuserRun, ModelCall, Moment, Stream, TranscriptChunk
+from stakeout_shared.db import (
+    Alert,
+    CaptureSession,
+    Feedback,
+    Follow,
+    FuserRun,
+    ModelCall,
+    Moment,
+    Stream,
+    TranscriptChunk,
+    ensure_user,
+)
 from stakeout_shared.redis import create_redis
 from stakeout_shared.settings import Settings
 
@@ -127,10 +140,73 @@ async def test_model_usage_groups_calls_by_role_and_model(
     assert (stt.calls, stt.unpriced_calls, Decimal(stt.cost_usd)) == (1, 1, Decimal(0))
 
 
+async def test_model_usage_without_a_stream_counts_every_call(
+    database: AsyncEngine, seeded: uuid.UUID
+) -> None:
+    async with database.begin() as conn:
+        await conn.execute(
+            insert(ModelCall).values(
+                role="compiler",
+                provider="anthropic",
+                model="c",
+                latency_ms=1,
+                outcome="ok",
+                cost_usd=Decimal("0.25"),
+            )
+        )
+    everything = {u.role for u in await model_usage(database)}
+    assert {"compiler", "fuser", "stt"} <= everything
+
+
 async def test_latency_runs_from_the_newest_cited_chunk_to_the_moment(
     database: AsyncEngine, seeded: uuid.UUID
 ) -> None:
     assert await chunk_to_moment_latency(database, seeded) == [7.0]
+
+
+async def test_the_eval_user_follows_with_automatic_and_hype_alerts_on(
+    database: AsyncEngine, seeded: uuid.UUID
+) -> None:
+    user = uuid.uuid4()
+    await ensure_user(database, user)
+
+    await ensure_follow(database, user, seeded)
+    await ensure_follow(database, user, seeded)
+
+    async with database.connect() as conn:
+        follows = (await conn.execute(select(Follow.auto_alerts, Follow.hype_alerts))).all()
+    assert [tuple(row) for row in follows] == [(True, True)]
+
+
+async def test_feedback_is_counted_by_alert_kind(database: AsyncEngine, seeded: uuid.UUID) -> None:
+    assert await feedback_counts(database) == []
+    votes = [("trigger", 1), ("trigger", 1), ("trigger", -1), ("hype", -1)]
+    for n, (kind, rating) in enumerate(votes):
+        user = uuid.uuid4()
+        await ensure_user(database, user)
+        async with database.begin() as conn:
+            alert = await conn.scalar(
+                insert(Alert)
+                .values(
+                    user_id=user,
+                    stream_id=seeded,
+                    kind=kind,
+                    stream_time=n,
+                    title="t",
+                    decision={},
+                    source_created_at=BASE,
+                )
+                .returning(Alert.id)
+            )
+            await conn.execute(
+                insert(Feedback).values(
+                    user_id=user, alert_id=alert, rating=rating, channel="telegram"
+                )
+            )
+
+    counts = {c.kind: (c.up, c.down) for c in await feedback_counts(database)}
+
+    assert counts == {"hype": (0, 1), "trigger": (2, 1)}
 
 
 async def test_groups_without_a_consumer_refuse_clearly(settings: Settings) -> None:
@@ -151,3 +227,14 @@ async def test_groups_without_a_consumer_refuse_clearly(settings: Settings) -> N
         await check_groups(redis, required_groups(chat=False))
     finally:
         await redis.aclose()
+
+
+def test_the_eval_waits_for_every_handler_that_can_raise_an_alert() -> None:
+    groups = required_groups(chat=False)
+
+    assert {
+        ("stakeout.perception.transcript", "triggers-cascade"),
+        ("stakeout.understanding.hype", "triggers-hype"),
+        ("stakeout.understanding.hype", "triggers-auto"),
+        ("stakeout.understanding.moment", "triggers-auto"),
+    } <= set(groups)
