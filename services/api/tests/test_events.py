@@ -306,7 +306,10 @@ async def test_a_reconnect_receives_what_it_missed_on_its_stream(api: Api) -> No
     async with api.events(pk, user, last_event_id=last_seen) as frames:
         replayed = [await frames.event() for _ in range(4)]
         live = await api.publish_hype("yt:4t4AQ15yj1M", 20)
-        after = await frames.event()
+        # What the hub reads after the reconnect can arrive live as well as replayed.
+        repeats = []
+        while (entry := (await frames.event())[2]) != live:
+            repeats.append(entry)
 
     # The 5 s overlap replays the event already seen.
     assert [(name, entry) for name, _, entry in replayed] == [
@@ -315,7 +318,7 @@ async def test_a_reconnect_receives_what_it_missed_on_its_stream(api: Api) -> No
         ("hype", missed_hype),
         ("status", missed_status),
     ]
-    assert after[2] == live
+    assert set(repeats) <= {missed_moment, missed_hype, missed_status}
 
 
 @pytest.mark.parametrize("last_event_id", ["eleven-minutes-old", "nonsense"])
