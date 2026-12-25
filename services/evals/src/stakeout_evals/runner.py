@@ -37,7 +37,9 @@ from stakeout_evals.store import (
     evaluation_counts,
     feedback_counts,
     final_fuser_run_exists,
+    match_pinned,
     model_usage,
+    pin_triggers,
     playback_started_at,
     stream_pk,
 )
@@ -74,6 +76,7 @@ class EvalConfig:
     env: Mapping[str, str] | None = None
     poll_seconds: float = POLL_SECONDS
     auth_secret: SecretStr | None = None
+    pinned: Sequence[TriggerRecord] | None = None
 
 
 def new_run_id() -> str:
@@ -130,7 +133,10 @@ async def _set_up_eval_user(
         return [], "the replay registered no stream"
     await ensure_user(config.engine, EVAL_USER_ID)
     await ensure_follow(config.engine, EVAL_USER_ID, pk)
-    return await create_triggers(config.http, str(pk), token, config.labels.triggers), None
+    if config.pinned is None:
+        return await create_triggers(config.http, str(pk), token, config.labels.triggers), None
+    records = match_pinned(config.labels.triggers, config.pinned)
+    return await pin_triggers(config.engine, EVAL_USER_ID, pk, records), None
 
 
 async def _collect(

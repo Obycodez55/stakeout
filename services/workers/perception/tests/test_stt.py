@@ -20,10 +20,16 @@ from stakeout_perception.stt import (
     consume_segments,
 )
 from stakeout_shared.bus import CAPTURE_SEGMENT, PERCEPTION_TRANSCRIPT, consume, publish
-from stakeout_shared.db import CaptureSession, ModelCall, Stream
+from stakeout_shared.db import CaptureSession, Follow, ModelCall, Stream, Trigger, User
 from stakeout_shared.db import TranscriptChunk as TranscriptRow
 from stakeout_shared.models import Models, ModelUnavailableError
-from stakeout_shared.models.base import ProviderError, SpeechSegment, Transcription
+from stakeout_shared.models.base import (
+    ProviderError,
+    SpeechSegment,
+    Transcription,
+    Word,
+    wav_seconds,
+)
 from stakeout_shared.models.config import load_models_file, resolve_roles
 from stakeout_shared.redis import create_redis
 from stakeout_shared.segments import MEDIA_SEGMENT, segment_message_id
@@ -58,7 +64,9 @@ class FakeWhisper:
     async def prepare(self, model: str) -> None:
         pass
 
-    async def transcribe(self, model: str, wav: bytes, prompt: str | None) -> Transcription:
+    async def transcribe(
+        self, model: str, wav: bytes, prompt: str | None, terms: Any = (), *, timed: bool = False
+    ) -> Transcription:
         self.calls.append((wav, prompt))
         reply = self.replies.get(len(self.calls), speech(f" words of call {len(self.calls)}"))
         if isinstance(reply, Exception):
@@ -402,7 +410,9 @@ class SlowWhisper(FakeWhisper):
         self.running = 0
         self.most_at_once = 0
 
-    async def transcribe(self, model: str, wav: bytes, prompt: str | None) -> Transcription:
+    async def transcribe(
+        self, model: str, wav: bytes, prompt: str | None, terms: Any = (), *, timed: bool = False
+    ) -> Transcription:
         self.running += 1
         self.most_at_once = max(self.most_at_once, self.running)
         await asyncio.sleep(0.1)
@@ -530,3 +540,321 @@ async def test_a_crash_mid_batch_neither_repeats_nor_skips_a_chunk(
     assert sorted(set(ids)) == sorted(
         f"{STREAM_ID}:{CAPTURE_ID}:{seq}:transcript" for seq in range(6)
     )
+
+
+class HostedSpeech(FakeWhisper):
+    """A provider that reads no prompt. Audio length tells the chunks apart."""
+
+    uses_prompt = False
+
+    def __init__(self, seqs: dict[bytes, int], delays: dict[int, float]) -> None:
+        super().__init__()
+        self.seqs = seqs
+        self.delays = delays
+        self.fail: dict[int, int] = {}
+        self.running = 0
+        self.most_at_once = 0
+        self.asked: list[int] = []
+
+    async def transcribe(
+        self, model: str, wav: bytes, prompt: str | None, terms: Any = (), *, timed: bool = False
+    ) -> Transcription:
+        seq = self.seqs[wav]
+        self.asked.append(seq)
+        self.running += 1
+        self.most_at_once = max(self.most_at_once, self.running)
+        try:
+            await asyncio.sleep(self.delays.get(seq, 0.05))
+        finally:
+            self.running -= 1
+        if self.fail.get(seq, 0) > 0:
+            self.fail[seq] -= 1
+            raise ProviderError("boom")
+        return Transcription(speech(f" chunk {seq}"), "en", 5.0)
+
+
+@pytest.mark.parametrize(("failures", "published_seqs"), [(1, range(6)), (100, (0, 1, 3, 4, 5))])
+async def test_a_hosted_provider_gets_a_streams_chunks_together_and_publishes_them_in_order(
+    settings: Settings,
+    database: AsyncEngine,
+    redis: Any,
+    s3: S3Client,
+    bucket: str,
+    stream_pk: uuid.UUID,
+    detector: FakeDetector,
+    failures: int,
+    published_seqs: Any,
+) -> None:
+    bus = settings.bus.model_copy(update={"claim_idle_seconds": 0.3, "max_deliveries": 3})
+    settings = settings.model_copy(update={"bus": bus})
+    seqs: dict[bytes, int] = {}
+    for seq in range(6):
+        audio = wav(5.0 - 0.01 * seq)
+        seqs[audio] = seq
+        message = await segment(s3, bucket, seq, audio=audio)
+        msg_id = segment_message_id(STREAM_ID, CAPTURE_ID, seq)
+        for _ in range(2 if seq == 5 else 1):
+            await publish(redis, CAPTURE_SEGMENT, MEDIA_SEGMENT, msg_id, message, bus)
+
+    hosted = HostedSpeech(seqs, delays={0: 0.4})
+    hosted.fail[2] = failures
+    models_file = load_models_file()
+    models = Models(
+        resolve_roles(models_file, "local", {}, [STT_ROLE]), models_file, {"mlx": hosted}, database
+    )
+    transcriber = Transcriber(settings, database, redis, s3, models, detector.speech_seconds)
+    stop = asyncio.Event()
+    loop = asyncio.create_task(consume_segments(redis, transcriber, settings, stop, "test"))
+    for _ in range(200):
+        # Publishing comes first: the group only exists once the consumer has started.
+        if (
+            len(await published(redis)) > len(published_seqs)
+            and (await redis.xpending(CAPTURE_SEGMENT, STAGE))["pending"] == 0
+        ):
+            break
+        await asyncio.sleep(0.05)
+    stop.set()
+    await loop
+
+    assert hosted.most_at_once == 4
+    assert hosted.asked.count(5) == 1
+    chunks = [chunk.seq for _, chunk in await published(redis)]
+    assert chunks == sorted(chunks)
+    assert sorted(set(chunks)) == list(published_seqs)
+    assert [row.seq for row in await rows(database)] == list(published_seqs)
+
+
+class TimedSpeech(FakeWhisper):
+    """A provider that times words and takes terms. Each call answers with the next word list,
+    given as (text, seconds from the start of the segment it was asked about)."""
+
+    uses_prompt = False
+    word_times = True
+    takes_terms = True
+
+    def __init__(self, *replies: list[tuple[str, float]]) -> None:
+        super().__init__()
+        self.script = list(replies)
+        self.heard: list[float] = []
+        self.terms: list[tuple[str, ...]] = []
+
+    async def transcribe(
+        self, model: str, wav: bytes, prompt: str | None, terms: Any = (), *, timed: bool = False
+    ) -> Transcription:
+        seconds = wav_seconds(wav)
+        self.heard.append(seconds)
+        self.terms.append(tuple(terms))
+        # Word times come back counted from the start of what was sent.
+        lead = seconds - 5.0 if seconds > 5.0 else 0.0
+        words = [Word(text, at + lead, at + lead + 0.2) for text, at in self.script.pop(0)]
+        text = " ".join(word.text for word in words)
+        segments = [SpeechSegment(text)] if text else []
+        return Transcription(segments, "en", seconds, words=words)
+
+
+def timed_transcriber(
+    settings: Settings,
+    database: AsyncEngine,
+    redis: Any,
+    s3: S3Client,
+    provider: TimedSpeech,
+    detector: FakeDetector,
+) -> Transcriber:
+    models_file = load_models_file()
+    chains = resolve_roles(models_file, "local", {}, [STT_ROLE])
+    models = Models(chains, models_file, {"mlx": provider}, database)
+    return Transcriber(settings, database, redis, s3, models, detector.speech_seconds)
+
+
+async def test_a_word_cut_by_a_segment_boundary_is_reported_once_and_whole(
+    settings: Settings,
+    database: AsyncEngine,
+    redis: Any,
+    s3: S3Client,
+    bucket: str,
+    stream_pk: uuid.UUID,
+    detector: FakeDetector,
+) -> None:
+    provider = TimedSpeech(
+        [("the", 4.0), ("petrol", 4.5), ("subs", 4.9)],
+        [("the", -1.0), ("petrol", -0.5), ("subsidy", 0.0), ("today", 1.0)],
+    )
+    transcriber = timed_transcriber(settings, database, redis, s3, provider, detector)
+    await transcriber.handle(await segment(s3, bucket, 0))
+    await transcriber.handle(await segment(s3, bucket, 1))
+
+    assert provider.heard == [5.0, 6.5]
+    assert [row.text for row in await rows(database)] == ["the", "petrol subsidy today"]
+    assert [(c.stream_time_start, c.stream_time_end) for _, c in await published(redis)] == [
+        (100.0, 105.0),
+        (105.0, 110.0),
+    ]
+
+
+async def test_a_capture_s_short_last_segment_keeps_its_last_words(
+    settings: Settings,
+    database: AsyncEngine,
+    redis: Any,
+    s3: S3Client,
+    bucket: str,
+    stream_pk: uuid.UUID,
+    detector: FakeDetector,
+) -> None:
+    provider = TimedSpeech([("goodbye", 2.9)])
+    transcriber = timed_transcriber(settings, database, redis, s3, provider, detector)
+    message = await segment(s3, bucket, 0, audio=wav(3.0))
+    message = message.model_copy(
+        update={"audio": message.audio.model_copy(update={"duration": 3.0})}
+    )
+    await transcriber.handle(message)
+    assert [row.text for row in await rows(database)] == ["goodbye"]
+
+
+@pytest.mark.parametrize("previous", [None, 3.0])
+async def test_audio_that_does_not_end_where_the_segment_starts_is_not_joined_to_it(
+    settings: Settings,
+    database: AsyncEngine,
+    redis: Any,
+    s3: S3Client,
+    bucket: str,
+    stream_pk: uuid.UUID,
+    detector: FakeDetector,
+    previous: float | None,
+) -> None:
+    if previous:
+        await segment(s3, bucket, 6, audio=wav(previous))
+    provider = TimedSpeech([("alone", 0.0), ("later", 4.9)])
+    transcriber = timed_transcriber(settings, database, redis, s3, provider, detector)
+    await transcriber.handle(await segment(s3, bucket, 7))
+    assert provider.heard == [5.0]
+    assert [row.text for row in await rows(database)] == ["alone"]
+
+
+async def test_words_held_over_are_heard_even_when_the_next_segment_is_silent(
+    settings: Settings,
+    database: AsyncEngine,
+    redis: Any,
+    s3: S3Client,
+    bucket: str,
+    stream_pk: uuid.UUID,
+) -> None:
+    class Quiet(FakeDetector):
+        def __init__(self) -> None:
+            super().__init__()
+            self.replies = [5.0, 0.3, 0.3]
+
+        def speech_seconds(self, samples: Any) -> float:
+            self.heard.append(len(samples))
+            return self.replies.pop(0)
+
+    detector = Quiet()
+    provider = TimedSpeech([("bye", 4.6)], [("bye", -0.4)])
+    transcriber = timed_transcriber(settings, database, redis, s3, provider, detector)
+    await transcriber.handle(await segment(s3, bucket, 0))
+    await transcriber.handle(await segment(s3, bucket, 1))
+
+    assert detector.heard == [80_000, 88_000, 8_000]
+    assert [row.text for row in await rows(database)] == ["", "bye"]
+
+
+async def test_a_backup_answer_is_cut_at_the_same_places_as_the_first_provider_s(
+    settings: Settings,
+    database: AsyncEngine,
+    redis: Any,
+    s3: S3Client,
+    bucket: str,
+    stream_pk: uuid.UUID,
+    detector: FakeDetector,
+) -> None:
+    class FailsSecond(TimedSpeech):
+        async def transcribe(
+            self,
+            model: str,
+            wav: bytes,
+            prompt: str | None,
+            terms: Any = (),
+            *,
+            timed: bool = False,
+        ) -> Transcription:
+            if wav_seconds(wav) > 5.0 and not self.heard[1:]:
+                self.heard.append(wav_seconds(wav))
+                raise ProviderError("unavailable")
+            return await super().transcribe(model, wav, prompt, terms, timed=timed)
+
+    class Backup(TimedSpeech):
+        word_times = False
+        times_on_request = True
+        prompts: tuple[str | None, ...] = ()
+
+        async def transcribe(
+            self,
+            model: str,
+            wav: bytes,
+            prompt: str | None,
+            terms: Any = (),
+            *,
+            timed: bool = False,
+        ) -> Transcription:
+            self.prompts += (prompt,)
+            return await super().transcribe(model, wav, prompt, terms, timed=timed)
+
+    first = FailsSecond(
+        [("one", 1.0), ("cut", 4.7)],
+        [("again", -0.5), ("three", 0.0), ("late", 4.8)],
+    )
+    backup = Backup([("cut", -0.3), ("two", 0.2), ("again", 4.6)])
+    models_file = load_models_file()
+    override = {"stt": "deepgram:nova-3,mlx:whisper-large-v3-turbo"}
+    chains = resolve_roles(models_file, "local", override, [STT_ROLE])
+    models = Models(chains, models_file, {"deepgram": first, "mlx": backup}, database)
+    transcriber = Transcriber(settings, database, redis, s3, models, detector.speech_seconds)
+    for seq in range(3):
+        await transcriber.handle(await segment(s3, bucket, seq))
+
+    assert backup.heard == [6.5] and backup.prompts == (None,)
+    assert [row.text for row in await rows(database)] == ["one", "cut two", "again three"]
+
+
+async def add_trigger(
+    database: AsyncEngine, stream_pk: uuid.UUID, text: str, keywords: list[str], **values: Any
+) -> None:
+    async with database.begin() as conn:
+        user = await conn.scalar(insert(User).values().returning(User.id))
+        if values.pop("follows", True):
+            await conn.execute(insert(Follow).values(user_id=user, stream_id=stream_pk))
+        await conn.execute(
+            insert(Trigger).values(
+                user_id=user,
+                stream_id=stream_pk,
+                text=text,
+                compiled={"mode": "mention", "keywords": keywords},
+                compiler_version="v",
+                kind="repeating",
+                status=values.pop("status", "active"),
+            )
+        )
+
+
+async def test_the_provider_is_told_the_names_followers_are_listening_for(
+    settings: Settings,
+    database: AsyncEngine,
+    redis: Any,
+    s3: S3Client,
+    bucket: str,
+    stream_pk: uuid.UUID,
+    detector: FakeDetector,
+) -> None:
+    await add_trigger(
+        database, stream_pk, "Tell me when they mention rate cuts", ["rate cuts", "interest"]
+    )
+    await add_trigger(database, stream_pk, "Ping me about Ada Obi", ["ada obi"], status="paused")
+    await add_trigger(database, stream_pk, "Ping me about Ken Uba", ["ken uba"], follows=False)
+    provider = TimedSpeech([], [], [])
+    transcriber = timed_transcriber(settings, database, redis, s3, provider, detector)
+    await transcriber.handle(await segment(s3, bucket, 0))
+    await add_trigger(database, stream_pk, "Ping me about Zed", ["zed"])
+    await transcriber.handle(await segment(s3, bucket, 1))
+    transcriber._terms.clear()
+    await transcriber.handle(await segment(s3, bucket, 2))
+
+    assert provider.terms == [("rate cuts",), ("rate cuts",), ("rate cuts", "Zed")]

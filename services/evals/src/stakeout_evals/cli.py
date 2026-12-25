@@ -1,5 +1,6 @@
 import argparse
 import asyncio
+import json
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -15,11 +16,28 @@ from stakeout_evals.compiler_eval import (
     run_samples,
     write_compiler_report,
 )
+from stakeout_evals.harness import (
+    DEFAULT_REPEATS,
+    compile_labels,
+    load_compiled,
+    load_decisions,
+    load_run,
+    prefilter,
+    rehype,
+    rejudge,
+    reroute,
+    save_compiled,
+    verifier_calls,
+)
 from stakeout_evals.labels import read_labels
 from stakeout_evals.report import (
     Collected,
     build_report,
     find_report,
+    format_prefilter,
+    format_rehype,
+    format_rejudge,
+    format_reroute,
     format_summary,
     passed,
     read_report,
@@ -32,13 +50,14 @@ from stakeout_evals.runner import (
     new_run_id,
     run_eval,
 )
-from stakeout_evals.store import model_usage
+from stakeout_evals.store import match_pinned, model_usage
 from stakeout_shared.compiler import COMPILER_ROLE, compile_trigger
 from stakeout_shared.db import create_engine
 from stakeout_shared.logging import configure_logging
 from stakeout_shared.models import Models
 from stakeout_shared.redis import create_redis
 from stakeout_shared.replays import read_manifest
+from stakeout_shared.segments import replay_stream_id
 from stakeout_shared.settings import (
     ModelsSettings,
     Settings,
@@ -46,16 +65,27 @@ from stakeout_shared.settings import (
     get_models_settings,
     get_settings,
 )
+from stakeout_triggers.cascade import CONFIRMER_ROLE, VERIFIER_ROLE
 
 DEFAULT_API_URL = "http://127.0.0.1:8000"
 HTTP_TIMEOUT_SECONDS = 30.0
 
 
 async def _run(
-    settings: Settings, set_dir: Path, run_id: str, api_url: str, results_dir: Path, pace: Playback
+    settings: Settings,
+    set_dir: Path,
+    run_id: str,
+    api_url: str,
+    results_dir: Path,
+    pace: Playback,
+    pin_compiled: Path | None,
 ) -> int:
     manifest = read_manifest(set_dir)
     labels = read_labels(set_dir)
+    pinned = None
+    if pin_compiled is not None:
+        pinned = load_compiled(pin_compiled)
+        match_pinned(labels.triggers, pinned)
     engine = create_engine(settings.database)
     redis = create_redis(settings.redis)
     try:
@@ -74,6 +104,7 @@ async def _run(
                     hype=settings.hype,
                     pace=pace,
                     auth_secret=settings.auth.jwt_secret,
+                    pinned=pinned,
                 )
             )
     finally:
@@ -106,13 +137,81 @@ async def _summary(settings: Settings, set_names: list[str], results_dir: Path) 
     return 0
 
 
+async def _rejudge(args: argparse.Namespace, settings: Settings) -> int:
+    set_dir = args.replays_dir / args.set
+    labels = read_labels(set_dir)
+    stream_id = replay_stream_id(read_manifest(set_dir).name, args.run)
+    out_dir = args.results_dir / args.set
+    engine = create_engine(settings.database)
+    try:
+        run = await load_run(engine, stream_id, read_manifest(set_dir).duration)
+        if args.command == "prefilter":
+            records = load_compiled(args.compiled)
+            result = prefilter(run, labels.triggers, records, settings.triggers)
+            print(format_prefilter(result))
+            return 0
+        if args.command == "hype":
+            print(format_rehype(rehype(run, labels, settings.hype)))
+            return 0
+        if args.command == "reroute":
+            stored, decisions = await load_decisions(engine, run.stream.id, labels.triggers)
+            result = reroute(
+                run,
+                labels.triggers,
+                stored,
+                decisions,
+                settings.triggers,
+                cooldown_s=args.cooldown,
+            )
+            print(format_reroute(result))
+            return 0
+        roles = [COMPILER_ROLE, VERIFIER_ROLE, CONFIRMER_ROLE]
+        models = Models.from_settings(settings.models, engine, roles)
+        try:
+            if args.compile:
+                records = await compile_labels(models, labels.triggers, run.stream.title)
+                saved = out_dir / f"compiled-{args.run}.json"
+                save_compiled(saved, records)
+                print(f"compiled forms saved to {saved}; pass --compiled for later repeats")
+            else:
+                records = load_compiled(args.compiled)
+            if args.dry_run:
+                calls = verifier_calls(run, records, settings.triggers)
+                print(
+                    f"up to {calls} verifier calls a repeat, {calls * args.repeats} in all;"
+                    " confirmer calls depend on the answers"
+                )
+                return 0
+            result = await rejudge(
+                run,
+                labels,
+                records,
+                models,
+                settings.triggers,
+                engine,
+                repeats=args.repeats,
+            )
+        finally:
+            await models.aclose()
+    finally:
+        await engine.dispose()
+    path = out_dir / f"rejudge-{args.run}-{new_run_id()}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    print(format_rejudge(result))
+    print(f"\nreport: {path}")
+    return 0
+
+
 async def _compile_samples(
     settings: ModelsSettings, samples_path: Path, min_pass: int, results_dir: Path
 ) -> int:
     samples = load_samples(samples_path)
     models = Models.from_settings(settings, None, [COMPILER_ROLE])
     try:
-        result = await run_samples(samples, lambda text: compile_trigger(models, text))
+        result = await run_samples(
+            samples, lambda text, title: compile_trigger(models, text, title=title)
+        )
     finally:
         await models.aclose()
     path = write_compiler_report(results_dir, result, profile=settings.profile)
@@ -142,6 +241,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     run.add_argument("--run-id")
     run.add_argument("--api-url", default=DEFAULT_API_URL)
     run.add_argument("--pace", choices=["realtime", "fast"], default="realtime")
+    run.add_argument(
+        "--pin-compiled",
+        type=Path,
+        help="create the triggers from an earlier report's compiled forms, with no compiler call",
+    )
     score = sub.add_parser("score", help="score an existing run again without replaying")
     score.add_argument("run_id")
     plan = sub.add_parser("plan", help="check the sets of a workflow run before it spends")
@@ -155,6 +259,27 @@ def main(argv: Sequence[str] | None = None) -> int:
     compiler = sub.add_parser("compiler", help="compile the sample triggers and check the results")
     compiler.add_argument("--samples", type=Path, default=Path("evals/compiler/samples.json"))
     compiler.add_argument("--min-pass", type=int, default=PASS_THRESHOLD)
+    offline = {
+        "prefilter": "run the prefilter over a stored run's transcript",
+        "rejudge": "walk a stored run's transcript through the cascade again (paid)",
+    }
+    for name, about in offline.items():
+        command = sub.add_parser(name, help=about)
+        command.add_argument("set")
+        command.add_argument("--run", required=True)
+        forms = command.add_mutually_exclusive_group(required=True)
+        forms.add_argument("--compiled", type=Path, help="compiled forms from an earlier report")
+        if name == "rejudge":
+            forms.add_argument("--compile", action="store_true", help="compile them once (paid)")
+            command.add_argument("--repeats", type=int, default=DEFAULT_REPEATS)
+            command.add_argument("--dry-run", action="store_true", help="count the calls only")
+    command = sub.add_parser("reroute", help="re-apply thresholds to a stored run's decisions")
+    command.add_argument("set")
+    command.add_argument("--run", required=True)
+    command.add_argument("--cooldown", type=int, help="seconds, for every repeating trigger")
+    command = sub.add_parser("hype", help="score a stored run's hype again with other weights")
+    command.add_argument("set")
+    command.add_argument("--run", required=True)
     args = parser.parse_args(argv)
     try:
         if args.command == "score":
@@ -171,6 +296,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
             )
         settings = get_settings()
+        if args.command in (*offline, "reroute", "hype"):
+            return asyncio.run(_rejudge(args, settings))
         if args.command == "wait":
             return asyncio.run(_wait(settings, args.api_url, args.timeout))
         if args.command == "summary":
@@ -183,6 +310,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 args.api_url,
                 args.results_dir,
                 args.pace,
+                args.pin_compiled,
             )
         )
     except (

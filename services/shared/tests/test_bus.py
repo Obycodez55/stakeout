@@ -9,6 +9,8 @@ from typing import Any
 import pytest
 import structlog
 from pydantic import BaseModel
+from redis.asyncio import Redis
+from structlog.testing import capture_logs
 
 from stakeout_contracts import MediaSegment
 from stakeout_shared.bus import (
@@ -287,6 +289,32 @@ async def test_message_left_by_a_crashed_consumer_is_reclaimed_and_processed_onc
     assert seen[0][1]["deliveries"] == 2
     assert await pending(redis) == 0
     assert await redis.exists(dlq_stream(STAGE)) == 0
+
+
+@pytest.mark.parametrize("max_in_flight", [None, 2])
+async def test_a_redis_stall_longer_than_the_socket_timeout_does_not_end_the_loop(
+    redis: Any, settings: Settings, max_in_flight: int | None
+) -> None:
+    impatient = Redis.from_url(settings.redis.url.get_secret_value(), socket_timeout=0.5)
+    seen: list[int] = []
+
+    async def handler(msg: Ping) -> None:
+        seen.append(msg.n)
+
+    try:
+        with capture_logs() as logs:
+            async with running(impatient, handler, max_in_flight=max_in_flight):
+                await publish(redis, STREAM, "Ping", "m1", {"stream_id": "s", "n": 1}, FAST)
+                await wait_for(lambda: _done(seen))
+                await redis.client_pause(1500)
+                await publish(redis, STREAM, "Ping", "m2", {"stream_id": "s", "n": 2}, FAST)
+                await wait_for(lambda: _done(seen, 2))
+                await wait_for(lambda: _pending_is(redis, 0))
+    finally:
+        await impatient.aclose()
+
+    assert set(seen) == {1, 2}
+    assert "bus.redis_unavailable" in {entry["event"] for entry in logs}
 
 
 async def test_whole_stale_backlog_is_reclaimed_before_new_messages(redis: Any) -> None:
@@ -642,3 +670,123 @@ async def test_history_returns_parsed_messages_across_pages_and_skips_unparseabl
     await publish(redis, STREAM, "Ping", "last", {"stream_id": "s", "n": 1002}, FAST)
     history = await read_history(redis, STREAM, Ping)
     assert [m.n for m in history] == list(range(1003))
+
+
+class TwoStep:
+    def __init__(self, delays: dict[int, float] | None = None, fail: dict[int, int] | None = None):
+        self.delays = delays or {}
+        self.fail = fail or {}
+        self.running: dict[str, int] = {}
+        self.most: dict[str, int] = {}
+        self.handled: list[tuple[str, int]] = []
+        self.done: list[tuple[str, int]] = []
+
+    async def handle(self, msg: Ping) -> None:
+        key = msg.stream_id
+        self.running[key] = self.running.get(key, 0) + 1
+        self.most[key] = max(self.most.get(key, 0), self.running[key])
+        try:
+            await asyncio.sleep(self.delays.get(msg.n, 0.02))
+            if self.fail.get(msg.n, 0) > 0:
+                self.fail[msg.n] -= 1
+                raise RuntimeError("boom")
+            self.handled.append((key, msg.n))
+        finally:
+            self.running[key] -= 1
+
+    async def then(self, msg: Ping) -> None:
+        self.done.append((msg.stream_id, msg.n))
+
+
+@contextlib.asynccontextmanager
+async def running_in_turn(
+    redis: Any, step: TwoStep, *, consumer: str = "c1", grace: float = 8.0
+) -> AsyncIterator[asyncio.Event]:
+    stop = asyncio.Event()
+    task = asyncio.create_task(
+        consume(
+            redis,
+            stage=STAGE,
+            stream=STREAM,
+            group=GROUP,
+            consumer=consumer,
+            model=Ping,
+            handler=step.handle,
+            then=step.then,
+            bus=FAST,
+            stop=stop,
+            key=_stream_key,
+            max_in_flight=8,
+            per_key=3,
+            shutdown_grace_seconds=grace,
+        )
+    )
+    try:
+        yield stop
+    finally:
+        stop.set()
+        await asyncio.wait_for(task, 10)
+
+
+async def test_one_keys_messages_run_together_and_finish_in_order(redis: Any) -> None:
+    step = TwoStep(delays={0: 0.3, 3: 0.2})
+    await _publish_pings(redis, ["a", "b"], 6)
+    async with running_in_turn(redis, step):
+        await wait_for(lambda: _count_seen(step.done, 12))
+        await wait_for(lambda: _pending_is(redis, 0))
+    for key in "ab":
+        assert [n for k, n in step.done if k == key] == list(range(6))
+        assert step.most[key] == 3
+    assert [n for k, n in step.handled if k == "a"] != list(range(6))
+
+
+async def test_a_failure_holds_back_the_later_messages_until_its_retry(redis: Any) -> None:
+    step = TwoStep(fail={1: 1})
+    await _publish_pings(redis, ["a"], 6)
+    async with running_in_turn(redis, step):
+        await wait_for(lambda: _count_seen(step.done, 6))
+        await wait_for(lambda: _pending_is(redis, 0))
+    assert [n for _, n in step.done] == list(range(6))
+    assert step.handled.index(("a", 2)) < step.handled.index(("a", 1))
+    assert await redis.xlen(dlq_stream(STAGE)) == 0
+
+
+async def test_a_dead_lettered_message_stops_holding_back_the_later_ones(redis: Any) -> None:
+    step = TwoStep(fail={1: 100})
+    await _publish_pings(redis, ["a"], 6)
+    async with running_in_turn(redis, step):
+        await wait_for(lambda: _count_seen(step.done, 5))
+        await wait_for(lambda: _pending_is(redis, 0))
+    assert [n for _, n in step.done] == [0, 2, 3, 4, 5]
+    assert await redis.xlen(dlq_stream(STAGE)) == 1
+
+
+async def test_a_stop_leaves_the_messages_behind_an_unfinished_one_pending(redis: Any) -> None:
+    step = TwoStep(delays={0: 30})
+    await _publish_pings(redis, ["a"], 3)
+    async with running_in_turn(redis, step, grace=0.1):
+        await wait_for(lambda: _count_seen(step.handled, 2))
+    assert step.done == []
+    assert await pending(redis) == 3
+
+    again = TwoStep()
+    async with running_in_turn(redis, again, consumer="c2"):
+        await wait_for(lambda: _pending_is(redis, 0))
+    assert [n for _, n in again.done] == [0, 1, 2]
+
+
+async def test_a_second_step_needs_a_key(redis: Any) -> None:
+    step = TwoStep()
+    with pytest.raises(ValueError, match="need a key"):
+        await consume(
+            redis,
+            stage=STAGE,
+            stream=STREAM,
+            group=GROUP,
+            consumer="c1",
+            model=Ping,
+            handler=step.handle,
+            then=step.then,
+            bus=FAST,
+            stop=asyncio.Event(),
+        )

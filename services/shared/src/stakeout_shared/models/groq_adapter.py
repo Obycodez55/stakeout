@@ -10,6 +10,7 @@ from stakeout_shared.models.base import (
     SpeechSegment,
     Transcription,
     Usage,
+    Word,
     wav_seconds,
 )
 
@@ -132,7 +133,22 @@ def language_code(language: object) -> str | None:
     return LANGUAGE_CODES.get(name, name)
 
 
+def _words_by_segment(
+    segments: list[dict[str, Any]], words: list[dict[str, Any]]
+) -> list[list[Word]]:
+    # Groq lists words apart from the segments that carry the scores.
+    grouped: list[list[Word]] = [[] for _ in segments]
+    for word in words if segments else []:
+        index = sum(segment["start"] <= word["start"] for segment in segments[1:])
+        grouped[index].append(Word(word["word"].strip(), word["start"], word["end"]))
+    return grouped
+
+
 class GroqAdapter:
+    uses_prompt = True
+    times_on_request = True
+    context_seconds = 0.75
+
     def __init__(self, api_key: str | None) -> None:
         self._client = groq.AsyncGroq(api_key=api_key, max_retries=0) if api_key else None
 
@@ -183,7 +199,15 @@ class GroqAdapter:
     async def prepare(self, model: str) -> None:
         pass
 
-    async def transcribe(self, model: str, wav: bytes, prompt: str | None) -> Transcription:
+    async def transcribe(
+        self,
+        model: str,
+        wav: bytes,
+        prompt: str | None,
+        terms: Sequence[str] = (),
+        *,
+        timed: bool = False,
+    ) -> Transcription:
         client = self._require_client()
         try:
             response = await client.audio.transcriptions.create(
@@ -191,7 +215,7 @@ class GroqAdapter:
                 file=("segment.wav", wav),
                 prompt=prompt or groq.omit,
                 response_format="verbose_json",
-                timestamp_granularities=["segment"],
+                timestamp_granularities=["segment", "word"] if timed else ["segment"],
                 temperature=0.0,
             )
         except CONFIG_ERRORS as exc:
@@ -199,14 +223,19 @@ class GroqAdapter:
         except groq.GroqError as exc:
             raise ProviderError(f"{type(exc).__name__}: {exc}") from exc
         data = response.model_dump()
+        heard = data.get("segments") or []
+        words = _words_by_segment(heard, data.get("words") or []) if timed else None
+        if words is not None and not any(words) and any(s["text"].strip() for s in heard):
+            raise ProviderError("Groq sent no word times")
         segments = [
             SpeechSegment(
                 text=segment["text"],
                 no_speech_prob=segment["no_speech_prob"],
                 avg_logprob=segment["avg_logprob"],
                 compression_ratio=segment["compression_ratio"],
+                words=words[index] if words is not None else None,
             )
-            for segment in data.get("segments") or []
+            for index, segment in enumerate(heard)
         ]
         return Transcription(
             segments=segments,

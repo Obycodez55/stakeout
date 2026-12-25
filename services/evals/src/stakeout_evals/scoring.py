@@ -1,12 +1,20 @@
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from statistics import median
+from statistics import fmean, median
 
-from stakeout_evals.labels import HypePeakLabel, Labels, MomentLabel, Occurrence, TriggerLabel
+from stakeout_evals.labels import (
+    HypePeakLabel,
+    Labels,
+    MomentLabel,
+    Occurrence,
+    Recap,
+    TriggerLabel,
+)
 
 PEAK_MIN_SCORE = 70
 PEAK_MIN_GAP_S = 60.0
+FALSE_CLASSES = ("duplicate", "recap", "other")
 
 
 @dataclass(frozen=True)
@@ -103,6 +111,12 @@ class AlertHit:
 
 
 @dataclass(frozen=True)
+class FalseAlert:
+    at: float
+    kind: str
+
+
+@dataclass(frozen=True)
 class TriggerResult:
     id: str
     occurrences: int
@@ -110,7 +124,7 @@ class TriggerResult:
     matched: int
     hits: list[AlertHit]
     missed: list[float]
-    false_at: list[float]
+    false: list[FalseAlert]
     precision: float | None
     recall: float | None
 
@@ -120,8 +134,11 @@ class TriggerScore:
     triggers: list[TriggerResult]
     precision: float | None
     recall: float | None
+    macro_precision: float | None
+    macro_recall: float | None
     timing_error: TimingError
     false_alerts_per_hour: float
+    false_by_class: dict[str, int]
 
 
 def percentile(values: Sequence[float], q: float) -> float | None:
@@ -242,21 +259,65 @@ def near_share(labels: Labels, alerts: Sequence[float], within_s: float) -> floa
     return sum(any(abs(t - at) <= within_s for at in marks) for t in alerts) / len(alerts)
 
 
+def _pair(occurrences: Sequence[Occurrence], alerts: Sequence[float]) -> dict[int, int]:
+    """Alert index to occurrence index: as many pairs as possible, earlier alerts first, each as
+    close to its occurrence as that allows."""
+    costs = [
+        {a: abs(t - o.at) for a, t in enumerate(alerts) if _in_window(o, t)} for o in occurrences
+    ]
+    owner: dict[int, int] = {}
+    while True:
+        paths: dict[int, tuple[float, list[tuple[int, int]]]] = {}
+        paired = set(owner.values())
+        steps: list[tuple[float, list[tuple[int, int]], int]] = [
+            (0.0, [], i) for i in range(len(occurrences)) if i not in paired
+        ]
+        while steps:
+            total, path, i = steps.pop(0)
+            for a, cost in costs[i].items():
+                if owner.get(a) == i or (a in paths and paths[a][0] <= total + cost):
+                    continue
+                paths[a] = (total + cost, [*path, (a, i)])
+                if a in owner:
+                    taken = total + cost - costs[owner[a]][a]
+                    steps.append((taken, paths[a][1], owner[a]))
+        free = [a for a in paths if a not in owner]
+        if not free:
+            return owner
+        owner.update(paths[min(free)][1])
+
+
 def _match_alerts(
     occurrences: Sequence[Occurrence], alerts: Sequence[float]
-) -> tuple[list[AlertHit], list[float], list[float]]:
-    # Closing windows first, each taking the earliest alert left, matches as many as possible.
-    left = sorted(alerts)
-    hits: list[AlertHit] = []
-    missed: list[float] = []
-    for occurrence in sorted(occurrences, key=lambda o: o.at + o.tolerance_s):
-        found = next((t for t in left if abs(t - occurrence.at) <= occurrence.tolerance_s), None)
-        if found is None:
-            missed.append(occurrence.at)
-            continue
-        left.remove(found)
-        hits.append(AlertHit(occurrence.at, found, found - occurrence.at))
-    return sorted(hits, key=lambda h: h.at), sorted(missed), left
+) -> tuple[list[AlertHit], list[float], list[Occurrence], list[float]]:
+    raised = sorted(alerts)
+    owner = _pair(occurrences, raised)
+    matched = [occurrences[i] for i in owner.values()]
+    hits = [
+        AlertHit(occurrences[i].at, raised[a], raised[a] - occurrences[i].at)
+        for a, i in owner.items()
+    ]
+    paired = set(owner.values())
+    missed = [o.at for i, o in enumerate(occurrences) if i not in paired]
+    left = [t for a, t in enumerate(raised) if a not in owner]
+    return sorted(hits, key=lambda h: h.at), sorted(missed), matched, left
+
+
+def _in_window(occurrence: Occurrence, t: float) -> bool:
+    return occurrence.at - occurrence.early_s <= t <= occurrence.at + occurrence.late_s
+
+
+def _classify(t: float, matched: Sequence[Occurrence], recaps: Sequence[Recap]) -> FalseAlert:
+    if any(_in_window(o, t) for o in matched):
+        return FalseAlert(t, "duplicate")
+    if any(r.covers(t) for r in recaps):
+        return FalseAlert(t, "recap")
+    return FalseAlert(t, "other")
+
+
+def _mean(values: Sequence[float | None]) -> float | None:
+    known = [v for v in values if v is not None]
+    return fmean(known) if known else None
 
 
 def score_triggers(
@@ -265,7 +326,7 @@ def score_triggers(
     results = []
     for label in labels:
         raised = alerts.get(label.id, [])
-        hits, missed, false_at = _match_alerts(label.occurrences, raised)
+        hits, missed, found, unmatched = _match_alerts(label.occurrences, raised)
         results.append(
             TriggerResult(
                 id=label.id,
@@ -274,7 +335,7 @@ def score_triggers(
                 matched=len(hits),
                 hits=hits,
                 missed=missed,
-                false_at=false_at,
+                false=[_classify(t, found, label.recaps) for t in unmatched],
                 precision=len(hits) / len(raised) if raised else None,
                 recall=len(hits) / len(label.occurrences) if label.occurrences else None,
             )
@@ -286,6 +347,11 @@ def score_triggers(
         triggers=results,
         precision=matched / raised_total if raised_total else None,
         recall=matched / expected if expected else None,
+        macro_precision=_mean([r.precision for r in results]),
+        macro_recall=_mean([r.recall for r in results]),
         timing_error=timing_error([h.error_s for r in results for h in r.hits]),
         false_alerts_per_hour=(raised_total - matched) / (duration_s / 3600) if duration_s else 0.0,
+        false_by_class={
+            kind: sum(f.kind == kind for r in results for f in r.false) for kind in FALSE_CLASSES
+        },
     )

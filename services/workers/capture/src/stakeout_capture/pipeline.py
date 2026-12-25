@@ -36,12 +36,19 @@ SCENES_FILE = "scenes.txt"
 SCENE_WAIT_SECONDS = 5.0
 TIME_MATCH_MS = 2
 RELAY_READ_BYTES = 1 << 16
+# Live capture restarts after 60 s without output, so one run cannot fall further behind than
+# that plus the 30 s or so a live playlist holds.
+MAX_GAP_SECONDS = 90
+MAX_REWIND_SECONDS = 2.5
+# Twitch's keyframe spacing; only keyframes are decoded, so this is the video's usual step.
+KEYFRAME_SECONDS = 2
 
 _SECONDS = FRAME_INTERVAL_MS // 1000
 FRAME_SELECT = (
     f"select='isnan(prev_selected_t)+gt(floor(t/{_SECONDS}),floor(prev_selected_t/{_SECONDS}))'"
 )
 
+SEGMENT_THREADS = "4"
 YOUTUBE_QUALITY = "720p60,720p,480p60,480p,best"
 STREAMLINK_MAX_QUALITY = ">=1080p"
 
@@ -71,6 +78,8 @@ def find_tool(name: str) -> str:
 
 def source_command(platform: str, media_url: str) -> list[str]:
     streamlink = [find_tool("streamlink"), "--stdout", "--loglevel", "warning"]
+    # Low-latency streams send one-second segments, which take longer than that to fetch one by one.
+    streamlink += ["--stream-segment-threads", SEGMENT_THREADS]
     if platform == "youtube":
         return [*streamlink, media_url, YOUTUBE_QUALITY]
     if platform in ("twitch", "hls"):
@@ -79,7 +88,14 @@ def source_command(platform: str, media_url: str) -> list[str]:
     raise ValueError(f"no capture pipeline for platform {platform!r}")
 
 
-def ffmpeg_command(frames_dir: Path) -> list[str]:
+def _without_jumps(expected_step: str) -> str:
+    """A setpts expression that keeps skipped media as a gap but closes up a clock jump."""
+    step = f"st(1,PTS-PREV_INPTS-{expected_step}/TB)"
+    jumped = f"gt({step},{MAX_GAP_SECONDS}/TB)+lt(ld(1),-{MAX_REWIND_SECONDS}/TB)"
+    return f"PTS+st(0,ld(0)-if({jumped},ld(1)))"
+
+
+def ffmpeg_command(frames_dir: Path, platform: str) -> list[str]:
     side = MAX_FRAME_SIDE
     scale = f"scale=w='if(gt(iw,ih),min({side},iw),-2)':h='if(gt(iw,ih),-2,min({side},ih))'"
     encode = f"{scale},format=yuvj420p,settb=1/1000"
@@ -88,8 +104,16 @@ def ffmpeg_command(frames_dir: Path) -> list[str]:
         f"scale={SCENE_WIDTH}:-2,scdet=threshold={SCENE_THRESHOLD * 100:g},"
         f"metadata=mode=print:file={scenes}:direct=1"
     )
+    # Twitch only: the video half relies on its keyframe spacing.
+    clock, video_times, audio_times = [], "", []
+    if platform == "twitch":
+        # ffmpeg's own timestamp correction differs between containers and can shift audio
+        # and video by different amounts.
+        clock = ["-copyts", "-start_at_zero"]
+        video_times = f"setpts='{_without_jumps(str(KEYFRAME_SECONDS))}',"
+        audio_times = ["-af", f"asetpts='{_without_jumps('NB_SAMPLES/SR')}',aresample=async=1"]
     graph = (
-        "[0:v:0]split=3[scheduled][detect][keyframes];"
+        f"[0:v:0]{video_times}split=3[scheduled][detect][keyframes];"
         f"[scheduled]{FRAME_SELECT},{encode}[s];"
         f"[detect]{detect}[d];"
         f"[keyframes]{encode}[k]"
@@ -123,12 +147,14 @@ def ffmpeg_command(frames_dir: Path) -> list[str]:
         "error",
         "-skip_frame:v",
         "nokey",
+        *clock,
         "-i",
         "pipe:0",
         "-filter_complex",
         graph,
         "-map",
         "0:a:0",
+        *audio_times,
         "-ac",
         "1",
         "-ar",
@@ -168,8 +194,9 @@ def wav_bytes(pcm: bytes) -> bytes:
 
 
 class Pipeline:
-    def __init__(self, source: list[str]) -> None:
+    def __init__(self, source: list[str], platform: str) -> None:
         self.source_args = source
+        self.platform = platform
         self.frames = tempfile.TemporaryDirectory(prefix="stakeout-frames-")
         self.frames_dir = Path(self.frames.name)
         (self.frames_dir / KEYFRAMES_DIR).mkdir()
@@ -199,7 +226,7 @@ class Pipeline:
             )
             self._processes.append(source)
             ffmpeg = await asyncio.create_subprocess_exec(
-                *ffmpeg_command(self.frames_dir),
+                *ffmpeg_command(self.frames_dir, self.platform),
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,

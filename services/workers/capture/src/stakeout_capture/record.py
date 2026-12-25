@@ -56,6 +56,7 @@ class StreamInfo:
     url: str
     anchored: bool
     platform: str
+    title: str | None = None
 
 
 @dataclass(frozen=True)
@@ -161,6 +162,7 @@ def provenance(
     session: SessionInfo,
     *,
     anchored: bool = True,
+    title: str | None = None,
 ) -> Provenance:
     versions = session.tool_versions or {}
     return Provenance(
@@ -171,6 +173,7 @@ def provenance(
         ffmpeg_version=versions.get("ffmpeg", "unknown"),
         yt_dlp_version=versions.get("yt-dlp"),
         streamlink_version=versions.get("streamlink"),
+        title=title,
     )
 
 
@@ -192,11 +195,12 @@ async def _sessions(
                 Stream.url,
                 Stream.broadcast_started_at.is_not(None),
                 Stream.platform,
+                Stream.title,
             ).where(Stream.id == stream_pk)
             row = (await conn.execute(query)).first()
             if row is None:
                 raise RecordError(f"no stream with id {stream_pk}")
-            stream = StreamInfo(row[0], row[1], row[2], row[3])
+            stream = StreamInfo(row[0], row[1], row[2], row[3], row[4])
             rows = await conn.execute(
                 select(CaptureSession)
                 .where(CaptureSession.stream_id == stream_pk)
@@ -362,6 +366,7 @@ async def record_replay_set(
             duration,
             session,
             anchored=stream.anchored,
+            title=stream.title,
         )
         chat = None if chat_lines is None else (stream.platform, chat_lines)
         await asyncio.to_thread(_finish_set, staging, set_dir, name, audio, frames, origin, chat)

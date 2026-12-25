@@ -6,9 +6,11 @@ from stakeout_evals.labels import (
     MomentLabel,
     Occurrence,
     QuietRange,
+    Recap,
     TriggerLabel,
 )
 from stakeout_evals.scoring import (
+    FalseAlert,
     HypePoint,
     MomentView,
     find_peaks,
@@ -182,35 +184,48 @@ def test_the_hype_score_with_no_points_has_no_ratios() -> None:
     assert score.precision is None
 
 
-def trigger(id: str, *at: float, tolerance: float = 30) -> TriggerLabel:
-    occurrences = [Occurrence(at=a, tolerance_s=tolerance) for a in at]
+def trigger(id: str, *at: float) -> TriggerLabel:
+    occurrences = [Occurrence(at=a) for a in at]
     return TriggerLabel(id=id, text=f"tell me about {id}", occurrences=occurrences)
 
 
-def test_an_alert_inside_the_tolerance_is_right_and_one_outside_is_false_and_a_miss() -> None:
+def test_an_alert_inside_the_window_is_right_and_one_outside_is_false_and_a_miss() -> None:
     score = score_triggers(
         [trigger("price", 100), trigger("guest", 500)],
-        {"price": [112.0], "guest": [531.0]},
+        {"price": [160.0], "guest": [561.0]},
         duration_s=1800,
     )
     assert (score.precision, score.recall) == (0.5, 0.5)
     price, guest = score.triggers
-    assert (price.matched, price.alerts, price.missed, price.false_at) == (1, 1, [], [])
-    assert (guest.matched, guest.alerts, guest.missed, guest.false_at) == (0, 1, [500.0], [531.0])
+    assert (price.matched, price.alerts, price.missed, price.false) == (1, 1, [], [])
+    assert (guest.matched, guest.alerts, guest.missed) == (0, 1, [500.0])
+    assert guest.false == [FalseAlert(561.0, "other")]
     assert score.false_alerts_per_hour == 2.0
 
 
 def test_each_occurrence_matches_at_most_one_alert() -> None:
     score = score_triggers([trigger("price", 100)], {"price": [95.0, 101.0]}, duration_s=3600)
     assert (score.precision, score.recall) == (0.5, 1.0)
-    assert score.triggers[0].false_at == [101.0]
+    assert score.triggers[0].false == [FalseAlert(101.0, "duplicate")]
 
 
 def test_overlapping_windows_are_matched_so_neither_occurrence_is_lost() -> None:
-    occurrences = [Occurrence(at=100, tolerance_s=60), Occurrence(at=130, tolerance_s=5)]
+    occurrences = [Occurrence(at=100, late_s=60), Occurrence(at=130, late_s=5)]
     label = TriggerLabel(id="a", text="a", occurrences=occurrences)
     score = score_triggers([label], {"a": [128.0, 150.0]}, duration_s=600)
     assert (score.precision, score.recall) == (1.0, 1.0)
+
+
+def test_an_alert_is_credited_to_the_closest_occurrence_not_the_earliest() -> None:
+    score = score_triggers([trigger("a", 135, 185)], {"a": [186.0]}, duration_s=600)
+    [result] = score.triggers
+    assert [(h.at, h.alert_at) for h in result.hits] == [(185.0, 186.0)]
+    assert result.missed == [135.0]
+
+
+def test_the_closest_occurrence_is_not_taken_at_the_cost_of_a_match() -> None:
+    score = score_triggers([trigger("a", 100, 130)], {"a": [128.0, 185.0]}, duration_s=600)
+    assert [(h.at, h.alert_at) for h in score.triggers[0].hits] == [(100.0, 128.0), (130.0, 185.0)]
 
 
 def test_timing_error_is_alert_time_minus_the_occurrence() -> None:
@@ -220,6 +235,35 @@ def test_timing_error_is_alert_time_minus_the_occurrence() -> None:
     assert score.timing_error.median_s == 10.0
     assert score.timing_error.p90_s == pytest.approx(18.0)
     assert score.timing_error.bias_s == 10.0
+
+
+def test_the_window_runs_from_early_s_before_to_late_s_after() -> None:
+    hit = score_triggers([trigger("a", 100, 300)], {"a": [95.0, 360.0]}, duration_s=600)
+    miss = score_triggers([trigger("a", 100, 300)], {"a": [94.0, 361.0]}, duration_s=600)
+    assert (hit.recall, miss.recall) == (1.0, 0.0)
+
+
+def test_false_alerts_are_classed_as_duplicate_recap_or_other() -> None:
+    recaps = [Recap(at=500), Recap(start=900, end=960)]
+    label = TriggerLabel(id="a", text="a", occurrences=[Occurrence(at=100)], recaps=recaps)
+    score = score_triggers([label], {"a": [100.0, 130.0, 530.0, 950.0, 700.0]}, duration_s=3600)
+    assert score.false_by_class == {"duplicate": 1, "recap": 2, "other": 1}
+
+
+def test_a_recap_is_a_point_or_a_segment() -> None:
+    for fields in ({}, {"start": 1}, {"at": 1, "start": 1, "end": 2}):
+        with pytest.raises(ValueError, match="either"):
+            Recap(**fields)
+
+
+def test_macro_scores_weigh_each_trigger_equally() -> None:
+    score = score_triggers(
+        [trigger("busy", 100, 300, 500), trigger("rare", 700)],
+        {"busy": [100.0, 300.0, 500.0]},
+        duration_s=900,
+    )
+    assert (score.recall, score.macro_recall) == (0.75, 0.5)
+    assert score.macro_precision == 1.0
 
 
 def test_any_alert_from_a_negative_trigger_is_false() -> None:

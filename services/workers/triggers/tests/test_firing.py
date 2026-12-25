@@ -46,7 +46,11 @@ async def test_a_confident_yes_fires_one_alert_with_a_deep_link(
         20,
         100.0,
     )
-    assert (alert.title, alert.context, alert.quote) == ("Someone says price", "stub", "price")
+    assert (alert.title, alert.context, alert.quote) == (
+        "Someone says price",
+        "price is said",
+        "price",
+    )
     assert alert.deep_link == "https://www.youtube.com/watch?v=abc123&t=70s"
     assert alert.decision == {"stage": "verifier", "confidence": 0.9}
     assert alert.source_created_at == chunk.created_at
@@ -161,7 +165,7 @@ async def test_concurrent_fire_attempts_make_one_alert(
                 trigger,
                 stage="verifier",
                 confidence=0.9,
-                reason="stub",
+                headline="stub",
                 quote="price",
             )
             for chunk in chunks

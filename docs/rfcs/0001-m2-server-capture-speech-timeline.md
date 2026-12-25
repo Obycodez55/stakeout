@@ -82,7 +82,7 @@ One capture worker process runs one asyncio task per active stream. Each task ow
 | `id` | the `capture_id`: UUIDv7 for live sessions; the run id for replay sessions |
 | `stream_id` | foreign key to `streams.id` |
 | `source` | `server`, `file` (open set; `extension` in M6) |
-| `started_at`, `ended_at`, `ended_reason` | `ended_reason`: `stream_ended`, `pipeline_error`, `worker_lost`, `kill_switch`, `replay_done` |
+| `started_at`, `ended_at`, `ended_reason` | `ended_reason`: `stream_ended`, `pipeline_error`, `worker_lost`, `kill_switch`, `replay_done`, `no_followers` |
 | `stream_time_offset` | §2 below |
 | `last_heartbeat_at`, `last_seq` | updated every 10 s |
 | `tool_versions` | yt-dlp, streamlink, ffmpeg versions (JSON) |
@@ -106,7 +106,7 @@ One capture worker process runs one asyncio task per active stream. Each task ow
 The bus can't bring back a capture that died after its request was acked, so the worker does:
 
 - **Pipeline dies:** end the session (`pipeline_error`) and start a new one after a backoff of 2 s, 5 s, 15 s, 30 s. After 5 sessions die within 10 minutes, mark the stream `error`. If the platform reports the broadcast ended, mark it `ended`.
-- **Worker starts:** sessions with no `ended_at` and a heartbeat older than 30 s are ended (`worker_lost`), and new sessions start for streams still `live`.
+- **Worker starts:** sessions with no `ended_at` and a heartbeat older than 30 s are ended (`worker_lost`), and new sessions start for streams still `live` that someone follows.
 
 Every restart is a new session: fresh `capture_id`, `seq` from 0, offset worked out again from the same anchor, so sessions of one stream never overlap in `stream_time`. The uncaptured stretch is simply missing from `stream_time`; gap marking comes with failover in M6.
 

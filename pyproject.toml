@@ -28,7 +28,7 @@ dev = [
     "import-linter>=2.1",
     "pytest-asyncio>=0.24",
     "ruff>=0.8",
-    "stakeout-shared[anthropic,ollama,groq,mlx]",
+    "stakeout-shared[anthropic,ollama,groq,mlx,deepgram]",
     "stakeout-testing",
     "stakeout-contracts",
     "datamodel-code-generator==0.108.0",
@@ -117,6 +117,11 @@ modules = [
     "stakeout_triggers",
     "stakeout_evals",
     "stakeout_delivery",
+]
+# The offline harnesses run the workers' own functions so they can't drift from them.
+ignore_imports = [
+    "stakeout_evals.* -> stakeout_triggers.*",
+    "stakeout_evals.* -> stakeout_understanding.*",
 ]
 
 [[tool.importlinter.contracts]]

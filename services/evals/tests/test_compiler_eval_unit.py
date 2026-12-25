@@ -77,7 +77,7 @@ def test_an_unsupported_expectation_checks_status_only() -> None:
 async def test_run_samples_counts_passes_and_records_failures(tmp_path: Path) -> None:
     samples = load_samples(SAMPLES)[:3]
 
-    async def compile_one(text: str) -> CompiledTrigger:
+    async def compile_one(text: str, title: str | None) -> CompiledTrigger:
         if text == samples[2].text:
             raise CompilerFailedError("down")
         return compiled(keywords=["price", "release date", "guest"], kind=samples[1].expect.kind)
@@ -88,3 +88,10 @@ async def test_run_samples_counts_passes_and_records_failures(tmp_path: Path) ->
     assert result.results[2].problems == ["compile failed: down"]
     path = write_compiler_report(tmp_path, result, profile="cloud")
     assert json.loads(path.read_text())["passed"] == 2
+
+
+def test_a_wrong_mode_or_a_remembered_name_fails() -> None:
+    assert check_sample(sample(mode="mention"), compiled()) == ["mode is event, expected mention"]
+    assert check_sample(
+        sample(absent_keywords=["curry"]), compiled(keywords=["price", "curry"])
+    ) == ["a keyword has a name it wasn't given: curry"]

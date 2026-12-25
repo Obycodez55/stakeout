@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sqlalchemy import insert, select
+from sqlalchemy import delete, insert, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from structlog.testing import capture_logs
 
@@ -23,7 +23,7 @@ from stakeout_capture.pipeline import CHUNK_BYTES, CapturedFrame
 from stakeout_contracts import CaptureEnded, CaptureRequested, MediaSegment
 from stakeout_shared.bus import CAPTURE_ENDED, CAPTURE_SEGMENT
 from stakeout_shared.capture_switch import set_switch
-from stakeout_shared.db import CaptureSession, Stream, uuid7
+from stakeout_shared.db import CaptureSession, Follow, Stream, User, uuid7
 from stakeout_shared.redis import create_redis
 from stakeout_shared.settings import Settings
 from stakeout_shared.storage import create_s3_client
@@ -148,6 +148,19 @@ def request(
 async def sessions(engine: AsyncEngine) -> list[CaptureSession]:
     async with AsyncSession(engine) as db:
         return list(await db.scalars(select(CaptureSession).order_by(CaptureSession.started_at)))
+
+
+async def follow(engine: AsyncEngine, pk: uuid.UUID) -> uuid.UUID:
+    user = uuid7()
+    async with engine.begin() as conn:
+        await conn.execute(insert(User).values(id=user))
+        await conn.execute(insert(Follow).values(user_id=user, stream_id=pk))
+    return user
+
+
+async def unfollow(engine: AsyncEngine, user: uuid.UUID) -> None:
+    async with engine.begin() as conn:
+        await conn.execute(delete(Follow).where(Follow.user_id == user))
 
 
 async def stream_status(engine: AsyncEngine, pk: uuid.UUID) -> str:
@@ -490,6 +503,7 @@ async def test_lost_sessions_are_ended_and_live_streams_resume(
                 last_heartbeat_at=datetime.now(UTC) - timedelta(seconds=31),
             )
         )
+    await follow(database, pk)
     pipelines = Pipelines(None)
     worker = await make_worker(pipelines)
 
@@ -526,6 +540,105 @@ async def test_a_fresh_session_is_not_taken_over(
     [session] = await sessions(database)
     assert session.id == "elsewhere" and session.ended_at is None
     assert worker.captures == {}
+
+
+class Clock:
+    now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+async def test_capture_stops_once_the_last_follower_leaves_and_a_new_follow_restarts_it(
+    make_worker: MakeWorker, database: AsyncEngine, redis: Any
+) -> None:
+    pk = await add_stream(database)
+    other = await add_stream(database, stream_id="yt:otherVideo1")
+    user = await follow(database, pk)
+    await follow(database, other)
+    clock = Clock()
+    worker = await make_worker(clock=clock)
+    first_request = request()
+    await worker.handle_request(first_request)
+    await worker.handle_request(request(stream_id="yt:otherVideo1"))
+    await eventually(lambda: _count(redis, 4))
+
+    await unfollow(database, user)
+    await worker.tick()
+    clock.now += 44
+    await worker.tick()
+    assert set(worker.captures) == {pk, other}
+
+    clock.now += 1
+    await worker.tick()
+
+    assert set(worker.captures) == {other}
+    by_stream = {s.stream_id: s for s in await sessions(database)}
+    stopped = by_stream[pk]
+    assert stopped.ended_reason == "no_followers"
+    assert stopped.last_seq is not None
+    assert by_stream[other].ended_at is None
+    assert [(e.capture_id, e.reason, e.last_seq) for _, e in await ended(redis)] == [
+        (stopped.id, "no_followers", stopped.last_seq)
+    ]
+    assert await stream_status(database, pk) == "live"
+
+    await worker.tick()
+    await worker.handle_request(first_request)
+    assert len(await sessions(database)) == 2
+
+    await follow(database, pk)
+    await worker.tick()
+
+    assert set(worker.captures) == {pk, other}
+    assert len(await sessions(database)) == 3
+
+
+async def test_a_quick_refollow_or_a_second_follower_keeps_the_capture(
+    make_worker: MakeWorker, database: AsyncEngine
+) -> None:
+    pk = await add_stream(database)
+    first = await follow(database, pk)
+    second = await follow(database, pk)
+    clock = Clock()
+    worker = await make_worker(clock=clock)
+    await worker.handle_request(request())
+
+    await unfollow(database, first)
+    await worker.tick()
+    clock.now += 600
+    await worker.tick()
+    assert set(worker.captures) == {pk}
+
+    await unfollow(database, second)
+    await worker.tick()
+    clock.now += 30
+    again = await follow(database, pk)
+    await worker.tick()
+    await unfollow(database, again)
+    clock.now += 30
+    await worker.tick()
+
+    [session] = await sessions(database)
+    assert session.ended_at is None
+    assert set(worker.captures) == {pk}
+
+
+async def test_a_restarted_worker_leaves_a_stream_nobody_follows(
+    make_worker: MakeWorker, database: AsyncEngine
+) -> None:
+    pk = await add_stream(database)
+    user = await follow(database, pk)
+    first = await make_worker()
+    await first.handle_request(request())
+    await first.shutdown()
+    await unfollow(database, user)
+
+    second = await make_worker()
+    await second.tick()
+
+    assert second.captures == {}
+    assert [s.ended_reason for s in await sessions(database)] == ["worker_lost"]
 
 
 async def test_heartbeats_record_progress(

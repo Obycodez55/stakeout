@@ -1,8 +1,9 @@
 import asyncio
+import contextlib
 import importlib.util
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Collection, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from decimal import Decimal
 from typing import Any
 
@@ -23,6 +24,10 @@ from stakeout_shared.models.base import (
     Structured,
     Transcript,
     Usage,
+    Word,
+    join_wav,
+    wav_seconds,
+    wav_tail,
 )
 from stakeout_shared.models.config import (
     ModelConfigError,
@@ -42,6 +47,7 @@ EXTRA_MODULES = {
     "ollama": "ollama",
     "groq": "groq",
     "mlx": "mlx_whisper",
+    "deepgram": "httpx",
 }
 
 NO_SPEECH_PROB = 0.6
@@ -61,8 +67,14 @@ class InvalidStructuredOutputError(Exception):
 
 
 def is_speech(segment: SpeechSegment) -> bool:
-    silent = segment.no_speech_prob > NO_SPEECH_PROB and segment.avg_logprob < NO_SPEECH_LOGPROB
-    return not silent and segment.compression_ratio <= MAX_COMPRESSION_RATIO
+    silent = (
+        segment.no_speech_prob is not None
+        and segment.avg_logprob is not None
+        and segment.no_speech_prob > NO_SPEECH_PROB
+        and segment.avg_logprob < NO_SPEECH_LOGPROB
+    )
+    ratio = segment.compression_ratio
+    return not silent and (ratio is None or ratio <= MAX_COMPRESSION_RATIO)
 
 
 def _adapter(provider: str, settings: ModelsSettings) -> Adapter:
@@ -76,6 +88,11 @@ def _adapter(provider: str, settings: ModelsSettings) -> Adapter:
 
         groq_key = settings.groq_api_key
         return GroqAdapter(groq_key.get_secret_value() if groq_key else None)
+    if provider == "deepgram":
+        from stakeout_shared.models.deepgram_adapter import DeepgramAdapter
+
+        deepgram_key = settings.deepgram_api_key
+        return DeepgramAdapter(deepgram_key.get_secret_value() if deepgram_key else None)
     if provider == "mlx":
         from stakeout_shared.models.mlx_adapter import MlxAdapter
 
@@ -163,22 +180,59 @@ class Models:
             if isinstance(adapter, SpeechAdapter):
                 await adapter.prepare(ref.model)
 
+    def uses_prompt(self, role: str) -> bool:
+        return bool(getattr(self._first(role), "uses_prompt", True))
+
+    def times_words(self, role: str) -> bool:
+        return bool(getattr(self._first(role), "word_times", False))
+
+    def takes_terms(self, role: str) -> bool:
+        return bool(getattr(self._first(role), "takes_terms", False))
+
+    def _first(self, role: str) -> Adapter:
+        return self._adapters[self._chain(role).models[0].provider]
+
     async def transcribe(
         self,
         role: str,
         wav: bytes,
         *,
+        context: bytes | None = None,
         prompt: str | None = None,
+        terms: Sequence[str] = (),
         stream_id: uuid.UUID | None = None,
     ) -> Transcript:
+        """`context` is the audio just before `wav`. It and word times are only used when the
+        first provider times words, and then every provider that can do so answers the same way.
+        Word times count from the start of `wav`, so words in the context are negative."""
+        timed = self.times_words(role)
         language: list[str | None] = []
+        words: list[list[Word] | None] = []
 
         async def attempt(ref: ModelRef, spent: list[Usage]) -> list[SpeechSegment]:
             adapter = self._adapters[ref.provider]
             if not isinstance(adapter, SpeechAdapter):
                 raise ProviderError(f"{ref.provider} can't transcribe", config_error=True)
-            result = await adapter.transcribe(ref.model, wav, prompt)
-            spent.append(Usage(audio_seconds=result.audio_seconds))
+            audio, lead = wav, 0.0
+            can_time = getattr(adapter, "word_times", False) or getattr(
+                adapter, "times_on_request", False
+            )
+            if context is not None and timed and can_time:
+                most = getattr(adapter, "context_seconds", None)
+                tail = context if most is None else wav_tail(context, most)
+                audio, lead = join_wav(tail, wav), wav_seconds(tail)
+            result = await adapter.transcribe(ref.model, audio, prompt, terms, timed=timed)
+            heard = result.words
+            if heard is None and timed and all(s.words is not None for s in result.segments):
+                heard = [w for s in result.segments if is_speech(s) for w in s.words or ()]
+            words.append(
+                None
+                if heard is None
+                else [Word(w.text, w.start - lead, w.end - lead) for w in heard]
+            )
+            spent.append(
+                Usage(audio_seconds=result.audio_seconds, keyterm_seconds=result.keyterm_seconds)
+            )
             language.append(result.language)
             return result.segments
 
@@ -189,6 +243,7 @@ class Models:
             has_speech=bool(text),
             language=language[-1] if text else None,
             model_call_id=call_id,
+            words=words[-1],
         )
 
     def _chain(self, role: str) -> RoleChain:
@@ -224,9 +279,13 @@ class Models:
         for index, ref in enumerate(chain.models):
             spent: list[Usage] = []
             started = time.monotonic()
+            # A local model runs one call at a time, and the wait for it mustn't count as the
+            # call timing out.
+            queue = getattr(self._adapters[ref.provider], "queue", None)
             try:
-                async with asyncio.timeout(chain.timeout_seconds):
-                    result = await attempt(ref, spent)
+                async with queue or contextlib.nullcontext():
+                    async with asyncio.timeout(chain.timeout_seconds):
+                        result = await attempt(ref, spent)
             except (ProviderError, InvalidStructuredOutputError, TimeoutError) as exc:
                 error = str(exc) or f"timed out after {chain.timeout_seconds}s"
                 errors.append(f"{ref}: {error}")

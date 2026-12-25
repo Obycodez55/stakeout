@@ -242,7 +242,7 @@ When a user creates a trigger, a strong-tier call compiles it into:
 
 Plain-English triggers read transcript windows directly, not moments; the fuser is off this path ([ADR-0005](adr/0005-triggers-read-transcript-windows.md)).
 
-1. **Prefilter** (no model): keyword/pattern match and hype threshold. Most windows stop here.
+1. **Prefilter** (no model): keyword/pattern match and hype threshold. Most windows stop here. Every 30 s all word-based triggers go through anyway, for events nobody names.
 2. **Fast-tier verifier:** "Does this evidence satisfy the trigger? Answer yes/no/unsure with a confidence and a one-line reason."
 3. **Strong-tier confirmation** only when the result is unsure or close to the threshold.
 4. **Dedupe and cooldowns:** one event fires one alert; repeating triggers respect a cooldown.

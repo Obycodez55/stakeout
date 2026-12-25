@@ -194,7 +194,7 @@ async def test_the_window_runs_when_its_third_chunk_arrives(
     assert system == FUSER_PROMPT.system
     assert '<transcript untrusted="true" part="new">' in prompt
     [call] = await rows(database, ModelCall)
-    assert (call.role, call.prompt_version, call.stream_id) == ("fuser", "fuser@2", stream_pk)
+    assert (call.role, call.prompt_version, call.stream_id) == ("fuser", "fuser@4", stream_pk)
     [run] = await rows(database, FuserRun)
     assert (run.stream_id, run.capture_id, run.window_last_seq) == (stream_pk, CAPTURE_ID, 2)
     assert run.model_call_id == call.id
@@ -409,6 +409,39 @@ async def test_a_moment_that_ended_over_a_minute_ago_is_closed_to_extension(
     assert len(await rows(database, FuserRun)) == 2
     assert "- m1 kind=" in chat.calls[1][1]
     assert "(extendable)" not in chat.calls[1][1]
+
+
+async def test_a_moment_that_has_run_three_minutes_is_closed_to_extension(
+    fuser: Fuser, database: AsyncEngine, stream_pk: uuid.UUID, chat: FakeChat
+) -> None:
+    async with database.begin() as conn:
+        run = await conn.scalar(
+            insert(FuserRun)
+            .values(stream_id=stream_pk, capture_id=CAPTURE_ID, window_last_seq=35)
+            .returning(FuserRun.id)
+        )
+        await conn.execute(
+            insert(Moment).values(
+                stream_id=stream_pk,
+                stream_time_start=0.0,
+                stream_time_end=180.0,
+                kind="scene",
+                title="Long talk",
+                detail="",
+                evidence=[],
+                confidence=0.5,
+                fuser_run_id=run,
+            )
+        )
+    await store(database, stream_pk, range(36, 39))
+    chat.script.append({"actions": [{"action": "extend", "moment_id": "m1"}]})
+
+    await fuser.on_chunk(chunk(38))
+
+    [moment] = await moments(database)
+    assert moment.stream_time_end == 180.0
+    assert "- m1 kind=" in chat.calls[0][1]
+    assert "(extendable)" not in chat.calls[0][1]
 
 
 async def test_a_moment_of_another_stream_cannot_be_extended(

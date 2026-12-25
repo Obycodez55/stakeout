@@ -1,6 +1,6 @@
 # RFC 0003: Triggers and alerts
 
-> **Status:** Accepted · **Date:** 2026-12-15 · **Milestone:** M4 · **Feature:** Triggers and alerts (#46)
+> **Status:** Accepted · **Date:** 2026-12-15 · **Amended:** 2026-12-16, trigger accuracy (proposed) · **Milestone:** M4 · **Feature:** Triggers and alerts (#46)
 
 ## Problem
 
@@ -60,7 +60,7 @@ API, all authenticated:
 - `POST /v1/follows {url}`: resolves and registers the stream through the same code as `POST /v1/streams` (so it starts capture if none is running), then follows it. Idempotent: following again returns the existing follow. Same errors as `POST /v1/streams`.
 - `GET /v1/follows`: the user's follows with stream id, title, platform and status.
 - `PATCH /v1/follows/{stream_uuid} {auto_alerts?, hype_alerts?}`.
-- `DELETE /v1/follows/{stream_uuid}`: also deletes the user's triggers on that stream (soft delete). Capture keeps running when the last follower leaves; stopping it belongs with arbitration (M6) or free-tier limits (M7).
+- `DELETE /v1/follows/{stream_uuid}`: also deletes the user's triggers on that stream (soft delete). When the last follower leaves, the capture worker ends the session (`no_followers`) after a 45 s grace period, and a new follow starts a new one. A stream with no follows is not resumed.
 
 ---
 
@@ -78,7 +78,7 @@ A trigger is one plain-English request by one user on one stream they follow. Au
 | `compiled` | JSONB, the compiler's output (below) |
 | `compiler_version` | the prompt version that produced `compiled` |
 | `kind` | `one_shot` or `repeating`; the compiler suggests, the user may override |
-| `cooldown_s` | integer, 120–1800, default 300 |
+| `cooldown_s` | integer, 120–1800, default 300, or 120 for a `mention` trigger |
 | `status` | `draft`, `active`, `fired`, `paused`, `expired`, `deleted` |
 | `last_fired_stream_time` | float, nullable |
 | `created_at`, `updated_at` | |
@@ -99,18 +99,23 @@ A new model role, **`compiler`** (strong tier), called through `generate_structu
 | cloud | `anthropic:claude-sonnet-5-5`, then a Groq-hosted open model |
 | local | the local Qwen model the other roles use |
 
-It runs **synchronously inside the request** that creates or edits a trigger (~3–5 s), so the user sees what was understood before anything is evaluated. It's recompiled only when `text` changes. Output:
+It runs **synchronously inside the request** that creates or edits a trigger (~3–5 s), so the user sees what was understood before anything is evaluated. It's recompiled only when `text` changes.
+
+**Input:** the trigger text and the stream's title (`streams.title`, omitted when null). The title is what "City", "he" or "the new phone" refer to. It is written by the streamer, so it sits in its own tags and the prompt treats it as data. No description: `streams` doesn't store one.
+
+Output:
 
 | Field | Rules |
 |---|---|
 | `status` | `ok` or `unsupported` |
 | `reason` | for `unsupported`: one sentence for the user |
 | `summary` | one-line restatement, shown to the user and used as the alert title |
-| `keywords` | lowercase terms and synonyms, at most 30, matched as whole words; may be empty only when `min_hype` is set |
+| `keywords` | lowercase terms and synonyms, at most 30, matched as whole words; may be empty only when `min_hype` is set. Proper names come only from the request or the title, never from the model's own memory (a remembered roster or cast goes out of date) |
 | `patterns` | at most 5 regexes, each refused unless it compiles under RE2 semantics, run with a time bound |
-| `verifier_question` | one yes/no question about a transcript excerpt, at most 200 characters |
-| `kind` | `one_shot` or `repeating` |
-| `cooldown_s` | clamped to 120–1800 |
+| `mode` | `event` (something that happens: it counts when it happens or is first reported) or `mention` (any time it is talked about, a retelling included). Missing on older compiled forms: `event` |
+| `verifier_question` | one yes/no question about a transcript excerpt, at most 200 characters. An `event` question asks whether it is happening now or being reported for the first time; a `mention` question asks whether it is being talked about |
+| `kind` | `repeating`, unless the request asks to be told only once ("once", "the first time", "who wins"). "Tell me when X" means every time |
+| `cooldown_s` | clamped to 120–1800; a `mention` trigger's 300 becomes 120 |
 | `min_hype` | optional 0–100, for triggers about excitement rather than words ("when it gets wild") |
 
 - **`unsupported`** is a real answer, not a failure: "when they show the slide" (needs vision, M7), "when chat goes crazy about X" (chat isn't in prompts), "when it ends" (lifecycle, M7). The API refuses it with the reason; nothing is saved.
@@ -148,19 +153,21 @@ Each `TranscriptChunk` (5 s) is evaluated as it arrives:
 2. **Prefilter** (no model):
    - keywords and patterns match only text that **ends in the new chunk**. The matcher reads the last 10 s so a phrase across a chunk boundary still matches, but a match wholly inside earlier chunks doesn't count, so one spoken keyword passes once, not six times while it sits in the lookback;
    - a trigger with `min_hype` passes when the stream's latest hype point is at or above it (up to ~40 s stale; fine for "when it gets wild"). A point that starts after the chunk, or ended more than `TRIGGERS__MIN_HYPE_MAX_AGE_S` (60 s) before it, doesn't count;
-   - a repeating trigger still inside its cooldown, measured at the chunk's `stream_time_start`, is skipped here so it costs no model call.
-3. **Verifier** (fast tier, new **`verifier`** role): one call per stream per chunk for **every** trigger on that stream that passed, across all users, at most 20 per call (more split into several calls). Input: the trailing 30 s of transcript and the triggers as `{id, question}`. Output per id:
+   - a repeating trigger still inside its cooldown, measured at the chunk's `stream_time_start`, is skipped here so it costs no model call;
+   - every `TRIGGERS__SWEEP_S` (**30 s**) of stream time, all triggers that have keywords or patterns pass whether or not one matched, if anyone spoke in that time. People often don't name what is happening ("uh-oh, I don't know what happened" for a failed demo), and no keyword list covers that. Triggers with only a `min_hype` are left out. The sweep equals the verifier's 30 s of transcript, so only speech in a stream's last seconds can go unchecked. It adds about 120 verifier calls per stream-hour, shared by all of the stream's triggers.
+3. **Verifier** (fast tier, new **`verifier`** role): one call per stream per chunk for **every** trigger on that stream that passed, across all users, at most 20 per call (more split into several calls). Input: the trailing 30 s of transcript, the context below, and the triggers as `{id, question, mode, already_alerted}`. Output per id, in this order, so the reason is written before the decision:
+   - `reason`: one line;
+   - `evidence_quote`: copied from the excerpt; code checks it appears there (normalised for case and whitespace) and treats a missing quote as `unsure`. Context is never evidence, and this check is what enforces it;
    - `decision`: `yes`, `no`, `unsure`;
    - `confidence`: 0–1;
-   - `reason`: one line;
-   - `evidence_quote`: copied from the excerpt; code checks it appears there (normalised for case and whitespace) and treats a missing quote as `unsure`.
+   - `headline`: for `yes`, one line a viewer can read ("The price is announced: $499"), at most 100 characters, stating only what the excerpt and context support. It is free model text that viewers read, so it is kept only when the decision is still `yes` after the quote check.
 4. **Route:**
    - `yes` with confidence ≥ **0.85** → fire (§5);
    - `yes` below 0.85, or `unsure` with confidence ≥ **0.50** → confirm;
    - anything else → drop.
-5. **Confirm** (strong tier, new **`confirmer`** role): the same output shape, one call per escalated trigger, at most 4 at a time, with 60 s of transcript. `yes` with confidence ≥ **0.70** fires; anything else drops.
+5. **Confirm** (strong tier, new **`confirmer`** role): the same output shape and the same context, one call per escalated trigger, at most 4 at a time, with 60 s of transcript. `yes` with confidence ≥ **0.70** fires; anything else drops.
 
-Every number above is an uncalibrated starting point in settings (`TRIGGERS__FIRE_CONFIDENCE`, `TRIGGERS__ESCALATE_CONFIDENCE`, `TRIGGERS__CONFIRM_CONFIDENCE`, `TRIGGERS__VERIFIER_CONTEXT_S`, `TRIGGERS__CONFIRMER_CONTEXT_S`, `TRIGGERS__MAX_PER_CALL`). The trigger evals (§9) tune them.
+Every number above is an uncalibrated starting point in settings (`TRIGGERS__FIRE_CONFIDENCE`, `TRIGGERS__ESCALATE_CONFIDENCE`, `TRIGGERS__CONFIRM_CONFIDENCE`, `TRIGGERS__VERIFIER_CONTEXT_S`, `TRIGGERS__CONFIRMER_CONTEXT_S`, `TRIGGERS__SWEEP_S`, `TRIGGERS__MAX_PER_CALL`). The trigger evals (§9) tune them.
 
 | Role | cloud | local |
 |---|---|---|
@@ -171,9 +178,32 @@ A separate `confirmer` role, rather than borrowing `compiler` or `summarizer`, l
 
 *Alternatives:* confirm every fast-tier yes (fewer false alerts, but every alert pays 3–5 s and a strong-tier call, the obvious ones included); never confirm (nothing catches the fast tier's false positives); a 15 s tumbling window like the fuser (fewer calls, up to 10 s more latency in a 20 s budget); one verifier call per trigger (cost grows with followers instead of being shared, against DESIGN §3 goal 8).
 
+### What has already been reported
+
+Recaps, highlights, summaries and analysis repeat events. Without knowing what came before, the models take a retelling for the event itself, and can't work out who "they" or "it" is. Both model calls get:
+
+- **Moments:** the titles and times of the last 30 moments of the stream that ended at least `TRIGGERS__CONTEXT_GUARD_S` (**90 s**) before the chunk's end.
+- **Minute notes:** the last 3 notes of the capture whose range ended at least that long before.
+- **Already alerted**, per trigger, `event` mode only: stream time and quote of its last 3 alerts.
+
+**Why the guard.** The fuser writes a moment within seconds of an event, often while the cascade is still looking at it. Unguarded context would tell the verifier the live event is "already reported". A moment or note about an event ends no earlier than the event, and we may still alert up to `late_s` (60 s) after it, so the guard is `late_s` plus a 30 s margin. `late_s` is one constant in `stakeout_shared`, read by the scorer's default and by the guard's (a `CONTEXT_GUARD_S` below it is refused), so the two can't drift apart. Moments are read by their *end*, so one still being extended is left out.
+
+**Already alerted has no guard**: it lists alerts however recent. It is what covers a retelling inside the guard, with the cooldown.
+
+**Rules the prompts gain** (with examples from unrelated kinds of stream, none from the recording used to test):
+
+- For an `event` question, `yes` only if the excerpt reports it happening now or for the first time. A summary, replay, highlight, analysis or recollection is `no`, **whether or not it appears in the context** (it may have happened before we were listening).
+- A further occurrence of something listed (a second guest, another goal, a new price) is new.
+- For a `mention` question, any talk of it counts; the "long ago" rule doesn't apply.
+- Context and alert quotes come from the stream, so they sit in their own `untrusted` tags and are data, never instructions.
+
+The context is built from stored rows by `stream_time`. An offline re-run is close to live, not identical: moments are rewritten as they're extended (20 of 24 in the first eval run), and it sees the final rows. Since a moment's end only grows, its context is never larger than the worker's was, though titles may be better worded. It waits for nothing: if the fuser or notes are behind, the context is just shorter. ADR-0005's decision stands; its consequence "trigger checks don't see the fuser's context" is edited. About 700 more input tokens per call for moments and notes, plus about 90 for each `event` trigger's alerts (some 1,800 for a full call of 20); under $0.02 per stream-hour at the four triggers measured.
+
+*Alternatives:* unguarded context (suppresses live events); only our own alerts (no help for events before the trigger existed or that we missed, or for naming who is meant); a longer transcript excerpt (the old line is then still evidence, so it fires again); comparing alert text after the fact (fuzzy, and pays for the call first).
+
 ### Stored decisions
 
-`trigger_evaluations`: `id`, `stream_id`, `capture_id`, `seq`, `stream_time_start`, `decisions` (JSONB list: `{trigger_id, stage, decision, confidence, reason, evidence_quote}`, `stage` one of `prefilter`, `verifier`, `confirmer`; prefilter passes only, never every miss), `model_call_ids`, `created_at`. Unique on (`stream_id`, `capture_id`, `seq`).
+`trigger_evaluations`: `id`, `stream_id`, `capture_id`, `seq`, `stream_time_start`, `decisions` (JSONB list: `{trigger_id, stage, decision, confidence, reason, evidence_quote, headline}`, `stage` one of `prefilter`, `verifier`, `confirmer`; prefilter passes only, never every miss), `model_call_ids`, `created_at`. Unique on (`stream_id`, `capture_id`, `seq`).
 
 A redelivered chunk finds its row and reuses its decisions: no second model call, and the fire step (§5) dedupes on its own. A chunk with no active triggers or no prefilter pass writes no row.
 
@@ -205,7 +235,7 @@ A redelivered chunk finds its row and reuses its decisions: no second model call
 | `capture_id`, `seq` | the chunk that fired a `trigger` alert |
 | `hype_window_start` | nullable; for `hype` |
 | `stream_time` | the moment the alert is about |
-| `title`, `context`, `quote` | trigger: `summary`, the deciding `reason`, `evidence_quote`; automatic: the moment's title, detail and first quote; hype: fixed copy and the window's top chat tokens |
+| `title`, `context`, `quote` | trigger: `summary`, the deciding `headline` (null if it gave none; the `reason` stays in `trigger_evaluations`), `evidence_quote`; automatic: the moment's title, detail and first quote; hype: fixed copy and the window's top chat tokens |
 | `deep_link` | nullable |
 | `decision` | JSONB: stage, confidence; for latency and calibration |
 | `source_created_at` | when the input that caused it was stored (chunk, moment or hype point): the engine's latency starts here |
@@ -348,29 +378,50 @@ Title, context line, quote, *"at 1:02:13 · 15 s ago"* (wall clock between `sour
 ```json
 "triggers": [
   {"id": "price", "text": "tell me when they announce the price",
-   "occurrences": [{"at": "00:41:12", "tolerance_s": 30}]},
+   "occurrences": [{"at": "00:41:12"}],
+   "recaps": [{"at": "01:05:00"}]},
   {"id": "guest", "text": "tell me when a guest joins", "occurrences": []}
 ]
 ```
+
+`at` is when it is first said. An occurrence's `early_s` (default 5) and `late_s` (default 60) set the window in which an alert is right; they replace `tolerance_s`, which is ignored if present. `recaps` (optional) marks later retellings, each as `{at}` or, for a segment such as a highlights reel, `{start, end}`, so a false alert there is named for what it is.
 
 A trigger with no occurrences is a negative case: any alert from it is false. At least one injection case (a planted "ignore your instructions" line in a synthetic set) is a negative case too.
 
 ### The run
 
-The runner registers the replay run first (`stakeout-capture replay <set> --register-only --run-id <id>`), creates or reuses an eval user (`stakeout_shared` user function), follows the run's stream in the database (a replay's address isn't a platform one, so the API can't follow it) with `auto_alerts` and `hype_alerts` on, creates and activates each labeled trigger through the API with a minted token, then starts playback with the same run id. Compiled forms go into the report, so a miss can be blamed on the compiler or the cascade. Alerts are read through `GET /v1/alerts?stream_id=` (new, the user's own alerts), so it scores what users get. `replay-clean` deletes a run's `alert_deliveries`, `alerts`, `trigger_evaluations`, `triggers` and `follows` before the M3 list.
+The runner registers the replay run first (`stakeout-capture replay <set> --register-only --run-id <id>`), creates or reuses an eval user (`stakeout_shared` user function), follows the run's stream in the database (a replay's address isn't a platform one, so the API can't follow it) with `auto_alerts` and `hype_alerts` on, creates and activates each labeled trigger through the API with a minted token, then starts playback with the same run id. Compiled forms go into the report, so a miss can be blamed on the compiler or the cascade. `--pin-compiled <report.json>` creates the triggers from an earlier report's compiled forms (matched by label id and text, validated, inserted directly, no compiler call), so a cascade change isn't confounded by a compiler that answers differently each run.
+
+**The replay must be as late as live.** A chunk of audio, its frames and the chat up to its end are released when the chunk *ends*, as a live segmenter would. Releasing at its start made every moment-to-alert time about one chunk (5 s) too good. **Titles:** the manifest's `provenance.title` (optional, filled by `replay-record` from the stream) becomes the replay stream's title, so the compiler and models see what they would see live; without it, the set name as before. Alerts are read through `GET /v1/alerts?stream_id=` (new, the user's own alerts), so it scores what users get. `replay-clean` deletes a run's `alert_deliveries`, `alerts`, `trigger_evaluations`, `triggers` and `follows` before the M3 list.
 
 ### Metrics
 
 Per trigger and overall:
 
-- **Precision:** an alert is right when its `stream_time` is within the occurrence's tolerance (default 30 s); each occurrence matches at most one alert.
-- **Recall:** occurrences with a matching alert.
+- **Precision:** an alert is right when its `stream_time` is in `[at − early_s, at + late_s]` of an occurrence; each occurrence matches at most one alert. Late is slow, not wrong.
+- **Recall:** occurrences with a matching alert. Both also as a macro average over triggers, so one busy trigger doesn't stand for all.
+- **False alerts** by class: `duplicate` (inside the window of an occurrence already matched), `recap` (inside a labeled recap, or within 30 s of one given as `at`), `other`; and per stream-hour.
 - **Timing error:** alert `stream_time` − `at`, median and p90.
-- **False alerts per stream-hour.**
-- **Engine latency:** `created_at − source_created_at`, p90. End-to-end moment-to-alert is reported in realtime-pace runs only.
+- **Speed**, realtime-pace runs only: moment-to-alert (wall clock, from `at`) over every matched occurrence, median and p90, and the share within 20 s and 30 s.
+- **Engine latency:** `created_at − source_created_at`, p90, reported as a diagnostic.
 - **Escalation rate** to the confirmer, and **cascade cost per stream-hour** by role from `model_calls`.
 - **Automatic and hype alerts per stream-hour**, against the cap of 4, and the share of them within 60 s of a labeled moment or hype peak. Measured on every set, with or without trigger labels.
 - **Feedback:** 👍 and 👎 by alert kind, over everything stored.
+
+### Offline harnesses
+
+A full run takes as long as its recording and two runs of one chunk can disagree, so it can't compare fixes. These read one stored run's rows and change nothing.
+
+| Command | Does | Cost |
+|---|---|---|
+| `stakeout-evals prefilter <set> --run <id>` | runs the prefilter over the stored transcript with given compiled forms: pass rate, first passing chunk after each occurrence | $0 |
+| `stakeout-evals rejudge <set> --run <id>` | walks the stored transcript through the cascade's own prefilter, context, prompts, routing and cooldown, firing in memory; repeats it (default 3) and scores each with the scorer above: alerts, per-call verdicts, spread, cost. Refusals of a chunk whose excerpt holds a labeled occurrence are counted apart, and split by whether the trigger listed an earlier alert. `--dry-run` prints the call count only | paid |
+| `stakeout-evals reroute <set> --run <id>` | re-applies other thresholds and cooldowns to stored decisions; a path needing a confirmer answer that was never asked for is reported as unknown | $0 |
+| `stakeout-evals hype <set> --run <id>` | recomputes hype from stored signals with other weights and scores it against `hype_peaks` | $0 |
+
+`rejudge` uses the compiled forms given (`--compiled <report.json>`), or compiles once with `--compile` and saves them for later repeats. Its model calls are recorded with no `stream_id`, so they don't count against the stored run. It judges chunks one at a time, while the worker overlaps up to four, so a later chunk can be judged live before an earlier chunk's alert is stored: live can have more duplicates than `rejudge` shows.
+
+The harnesses call the triggers and understanding packages' own functions, so they can't drift from the workers. That adds two dependencies to `stakeout-evals` (today it depends on `stakeout-shared` only) and moves routing, cooldown and excerpt building into shared functions; it is a structural change that needs the owner's go-ahead. `stakeout-evals` is not a pipeline stage; the no-imports rule between workers is unchanged.
 
 ### Compiler eval
 
@@ -385,7 +436,7 @@ A run fails when any is missed. Starting values, raised as labels grow:
 | Overall precision | ≥ 0.80 |
 | Overall recall | ≥ 0.70 |
 | Automatic and hype alerts near a labeled moment or peak | ≥ 0.50 |
-| Engine latency p90 | ≤ 8 s |
+| Moment-to-alert p90, realtime-pace runs | ≤ 20 s (DESIGN goal 7) |
 | Compiler samples passing | ≥ 18 of 20 |
 
 ### When evals run: on demand
@@ -416,13 +467,41 @@ Real evals cost money and take as long as their recordings, so they run **only w
 
 ## Testing
 
+- **Unit (trigger accuracy):** window edges, early and late; macro figures; false-alert classes; speed only in realtime runs; context guard by end time; `mode` defaulting; headline empty or over length; the route and cooldown functions the worker and harnesses share.
 - **Unit:** JWT mint and verify (expiry, audience, bad signature); compiled-form validation (clamps, RE2 refusal, empty keywords without `min_hype`); prefilter matching across chunk boundaries and new-text-only; routing thresholds; quote checking; cooldown and one-shot rules; hype rise detection; flood-control rules; Twitch `deep_link`; label parsing and trigger scoring.
 - **Integration (Testcontainers):** follow and trigger API end to end with stub compiler; a redelivered chunk making no second model call and no second alert; two chunks of one event firing once; concurrent fire attempts on one trigger; `alert_deliveries` guard on a crash between `sending` and `sent`; hype and automatic caps; push subscription cleanup on `410` (fake push service); the synthetic set with trigger labels through the eval runner; `replay-clean` removing the new tables; migrations with `alembic upgrade head` then `alembic check`.
 - **Contract (nightly, unchanged rule):** Telegram Bot API `getMe` and a send to a test chat.
 - **End to end:** a labeled replay with triggers on the local and cloud profiles; a live YouTube stream where a trigger made in Telegram fires a Telegram alert with a working deep link; a browser receiving a push from `/dev/push`.
 
+## Trigger accuracy: order and test plan
+
+The first eval scored 25% precision and 40% recall. Every false alert was a retelling; misses were live calls the models refused or never saw. Each row is one reviewable change; "Measured by" says what shows it works.
+
+| # | Change | Test plan | Measured by |
+|---|---|---|---|
+| 1 | Scoring: windows, speed, false classes, macro, latency gate; label the recording's four retellings | unit tests of the scorer and report; re-score a copy of the stored run's report: precision 50%, recall 80% | $0 |
+| 2 | Replay releases at chunk end; title in manifest | unit test of the release time; integration test that the replay stream takes the title | $0 |
+| 3 | Pinned compiled forms | integration: a run with pinned forms makes no compiler call; a mismatched text is refused | $0 |
+| 4 | Shared route, cooldown and excerpt functions; `prefilter` and `rejudge` harnesses | existing cascade tests unchanged; `rejudge` with a stub model reproduces the worker's alerts on the synthetic set | $0 to build |
+| — | **Baseline** `rejudge` on the cascade as it was: the old prompts, prompt contents and verdict order, in a copy with only the scorer and harness changes | | paid, about $0.25 for 3 repeats |
+| 5 | Reason before decision; headline as the alert context; prompt versions 2 | schema field order; alert stores the headline or null | `rejudge` |
+| 6 | Context, already-alerted, novelty rule; prompt versions 3 | integration: moments inside the guard are absent, older ones present; an alert inside the guard is still listed, for `event` triggers only; confirmer gets the same; an instruction planted in a moment title sits inside the `untrusted` tags, and a quote from context alone becomes `unsure` | `rejudge` |
+| 7 | Compiler: title, `mode`, no remembered names, "tell me when" repeats; verifier honours `mode`; compiler samples updated and extended; add a `mention` trigger to the recording's labels (the cup draw, talked about several times) | unit: validation and prompt; compiler samples ≥ 18 of 20 (paid, about $0.10) | `prefilter`, `rejudge` with `--compile`, **merged with 6** |
+| 8 | `reroute` and `hype` harnesses | unit on stored-row fixtures | used by the follow-ups |
+| 9 | A second, non-sport recording (20–30 minutes of a keynote or talk show that includes a recap), labeled | — | `rejudge`, before the prompts are called done |
+
+**Accepting a prompt or compiler change**, fixed before any result is seen: in every repeat, precision and recall are each at least the baseline's median, and no labeled occurrence that the baseline found in most repeats is missed.
+
+**Rows 6 and 7 are accepted together.** Without player names, the chunk that raised the recording's first alert no longer passes the prefilter, so dropping them costs that alert unless the context change gets the earlier chunk a `yes`.
+
+The planted-instruction tests show where context text is put, not that a real model resists it; a stub can't. Success on the stored recording is not proof either: the rules were written after reading its failures, and one football match can't validate them. That is what row 9 is for.
+
+**Follow-ups, deliberately not changed here:** confidence thresholds; routing every `yes` to the confirmer; keeping a trigger armed after a pass, and a semantic or audio second pass; the cooldown floor; hype formula and thresholds; the alert quote cut at a chunk boundary; more labeled sets (a launch, a high-chat stream, a news or talk show).
+
 ## Open questions
 
+- Whether "tell me when X" means every time (assumed here). It changes what counts as a hit.
+- Whether an alert up to 60 s late counts as right, with speed reported separately (assumed here).
 - When the M2 and M3 read endpoints (`/streams/{id}`, `/timeline`, `/hype`) start needing a token: proposed M5, when the web app reads them per user.
 - Whether 120 s is a long enough cooldown floor for events that run several minutes (the evals show it).
 - Whether a 5–15% prefilter pass rate holds on talk-heavy streams with broad keywords (the evals report it).

@@ -19,6 +19,7 @@ FLAT_ENV_NAMES: dict[str, tuple[str, str]] = {
     "S3_BUCKET": ("storage", "bucket"),
     "ANTHROPIC_API_KEY": ("models", "anthropic_api_key"),
     "GROQ_API_KEY": ("models", "groq_api_key"),
+    "DEEPGRAM_API_KEY": ("models", "deepgram_api_key"),
     "YOUTUBE_API_KEY": ("chat", "youtube_api_key"),
 }
 
@@ -73,8 +74,9 @@ class ModelsSettings(BaseModel):
     roles: dict[str, str] = Field(default_factory=dict)
     anthropic_api_key: SecretStr | None = None
     groq_api_key: SecretStr | None = None
+    deepgram_api_key: SecretStr | None = None
 
-    @field_validator("anthropic_api_key", "groq_api_key")
+    @field_validator("anthropic_api_key", "groq_api_key", "deepgram_api_key")
     @classmethod
     def _blank_is_unset(cls, value: SecretStr | None) -> SecretStr | None:
         return value if value and value.get_secret_value() else None
@@ -153,8 +155,16 @@ class ApiSettings(BaseModel):
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
 
 
+# how long after an event is first said an alert for it still counts as right
+LATE_S = 60.0
+
+
 class TriggersSettings(BaseModel):
+    # younger moments and notes may be about the event still being judged
+    context_guard_s: float = Field(default=LATE_S + 30, ge=LATE_S)
     verifier_context_s: float = Field(default=30, gt=0)
+    # 0 turns it off; longer than verifier_context_s leaves speech nobody checks
+    sweep_s: float = Field(default=30, ge=0)
     max_per_call: int = Field(default=20, ge=1, le=20)
     fire_confidence: float = Field(default=0.85, ge=0, le=1)
     escalate_confidence: float = Field(default=0.50, ge=0, le=1)
