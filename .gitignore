@@ -32,6 +32,10 @@ replays/_synthetic/*
 *.m4a
 *.opus
 
+# Playwright
+test-results/
+playwright-report/
+
 # Eval results
 evals/results/
 
@@ -40,3 +44,4 @@ evals/results/
 .idea/
 .vscode/*
 !.vscode/extensions.json
+next-env.d.ts

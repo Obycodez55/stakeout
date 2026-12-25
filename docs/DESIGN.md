@@ -254,7 +254,7 @@ Title, one-line context, a quote or on-screen text as evidence, stream time, a d
 
 ## 9. Delivery and the companion app
 
-- **Companion web app (Next.js PWA):** live timeline (via SSE), hype graph over the whole stream, moment cards with deep links, "What did I miss?" slider, ask-anything box with timestamped answers, trigger management, and a recap page after the stream.
+- **Companion web app (Next.js PWA):** live timeline (via SSE, one bus reader per API process, [ADR-0007](adr/0007-one-bus-reader-per-api-process-for-live-events.md)), hype graph over the whole stream, moment cards with deep links, "What did I miss?" slider, ask-anything box with timestamped answers, trigger management, and a recap page after the stream.
 - **Web push** (VAPID) for alerts.
 - **Telegram bot:** connect your account, follow streams, receive alerts, 👍/👎 feedback, `/missed 20m` catch-ups.
 - **Feedback** from every channel feeds the evaluation dataset.
@@ -265,7 +265,10 @@ Title, one-line context, a quote or on-screen text as evidence, stream time, a d
 
 | Table | Purpose |
 |---|---|
-| `users` | Accounts and linked identities (Telegram) |
+| `users` | Accounts: Telegram identity and web email |
+| `auth_identities` | Sign-in identities per user (Google) |
+| `auth_verification_tokens` | Magic-link tokens, single use |
+| `telegram_link_codes` | One-time codes linking Telegram to a web account |
 | `streams` | Canonical `stream_id`, platform, URL, title, status (scheduled/live/ended) |
 | `capture_sessions` | Source type, owner (for extension), health, primary/standby |
 | `segments` | Segment metadata (audio and frames live in object storage) |
@@ -278,7 +281,7 @@ Title, one-line context, a quote or on-screen text as evidence, stream time, a d
 | `fuser_runs` | One row per fused transcript window, so a redelivered window is never fused twice |
 | `model_calls` | Every model call: role, provider, model, tokens, cost, latency, outcome |
 | `hype_points` | Hype score time series |
-| `follows` | User ↔ stream |
+| `follows` | User ↔ stream, with alert kinds and channels |
 | `triggers` | User triggers + compiled form |
 | `trigger_evaluations` | Cascade decisions per transcript chunk, so a redelivered chunk is never re-evaluated |
 | `alerts` | Fired alerts, latency |
@@ -297,7 +300,7 @@ Media (audio chunks, frames) goes to S3-compatible object storage with short ret
 | Pipeline and API | **Python 3.12**, **FastAPI**, `asyncio` workers | Best ecosystem for media, STT and the Anthropic SDK |
 | Python tooling | **uv** workspace, Ruff, mypy, pytest | Fast, modern, simple |
 | Web app | **Next.js** (App Router) + **TypeScript**, Tailwind, shadcn/ui, Framer Motion | Polished UI fast; PWA support |
-| Charts | uPlot or visx | Smooth live hype graph |
+| Charts | uPlot | Small canvas chart built for live time series |
 | Browser extension | **WXT** (Manifest V3) + TypeScript | Modern extension framework with hot reload |
 | JS tooling | **pnpm** workspaces | Monorepo for web, extension, generated types |
 | Monorepo commands | **`just`** (root `justfile`) over the uv and pnpm workspaces ([ADR-0004](adr/0004-monorepo-tooling.md)) | One entry point for both languages, no build system to learn |
@@ -311,8 +314,8 @@ Media (audio chunks, frames) goes to S3-compatible object storage with short ret
 | AI models | **Provider-agnostic model layer** (§11.1): Anthropic, OpenAI, Groq, Google and local models behind one interface; each job picks its model by replay evals | No lock-in; best price/quality per job |
 | Live updates | SSE (web app), authenticated WebSocket (extension ingest) | Simple and reliable |
 | Notifications | Telegram Bot API (aiogram), Web Push (pywebpush) | Free, instant |
-| Auth | Auth.js in the web app (Google sign-in + magic link); JWTs verified by the API | Minimal custom auth code |
-| Local infrastructure | Docker Compose (Postgres, Redis, MinIO) only | Containers for stateful services; our code runs natively |
+| Auth | Auth.js in the web app (Google sign-in + magic link over SMTP: Mailpit locally, Resend in production), minting short-lived JWTs the API verifies ([ADR-0006](adr/0006-web-app-calls-the-api-with-short-lived-tokens.md)) | Minimal custom auth code |
+| Local infrastructure | Docker Compose (Postgres, Redis, MinIO, Mailpit) only | Containers for stateful services; our code runs natively |
 | Hosting (v1) | One VPS (e.g. Hetzner) running Docker Compose; Cloudflare for DNS and R2; web app on Vercel or the same VPS | Low cost (~$5–20/mo) |
 | Observability | Sentry (errors), structured logs, latency metrics per stage | Find and fix problems fast |
 | CI | GitHub Actions: lint, type-check, tests, replay regression suite | Every change checked against replays |
@@ -422,7 +425,7 @@ Free tier: a cap of a few stream-hours per user per week for streams nobody else
 - **Metrics per run:** trigger precision and recall, timing error, false-alert rate, end-to-end latency, cost per stream-hour.
 - **Regression evals on demand:** every pull request runs the synthetic set with stub models ($0, structure only); real labeled sets run when someone starts them, locally or by a hand-started workflow ([RFC 0003](rfcs/0003-m4-triggers-alerts.md) §9).
 - **Live feedback loop:** 👍/👎 from users flows into new labeled cases.
-- **Unit and integration tests:** pytest (services), Vitest and Playwright (web app, extension).
+- **Unit and integration tests:** pytest (services), Vitest and Playwright (web app, extension). Every PR runs a full-stack Playwright smoke of the web app with stub models ($0) ([RFC 0004](rfcs/0004-m5-companion-web-app.md)).
 
 ---
 

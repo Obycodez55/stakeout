@@ -9,6 +9,7 @@ from pydantic import SecretStr
 from stakeout_shared.settings import get_settings
 
 AUDIENCE = "stakeout-api"
+INTERNAL_AUDIENCE = "stakeout-internal"
 ALGORITHM = "HS256"
 
 
@@ -17,27 +18,38 @@ class InvalidTokenError(Exception):
 
 
 def mint_token(
-    secret: SecretStr, user_id: uuid.UUID, ttl: timedelta, now: datetime | None = None
+    secret: SecretStr,
+    subject: uuid.UUID | str,
+    ttl: timedelta,
+    now: datetime | None = None,
+    audience: str = AUDIENCE,
 ) -> str:
     issued = (now or datetime.now(UTC)).replace(microsecond=0)
     return jwt.encode(
-        {"sub": str(user_id), "iat": issued, "exp": issued + ttl, "aud": AUDIENCE},
+        {"sub": str(subject), "iat": issued, "exp": issued + ttl, "aud": audience},
         secret.get_secret_value(),
         algorithm=ALGORITHM,
     )
 
 
-def verify_token(secret: SecretStr, token: str) -> uuid.UUID:
+def verify_subject(secret: SecretStr, token: str, audience: str = AUDIENCE) -> str:
     try:
         claims = jwt.decode(
             token,
             secret.get_secret_value(),
             algorithms=[ALGORITHM],
-            audience=AUDIENCE,
+            audience=audience,
             options={"require": ["sub", "iat", "exp", "aud"]},
         )
-        return uuid.UUID(claims["sub"])
-    except (jwt.InvalidTokenError, ValueError) as exc:
+    except jwt.InvalidTokenError as exc:
+        raise InvalidTokenError(str(exc)) from exc
+    return str(claims["sub"])
+
+
+def verify_token(secret: SecretStr, token: str) -> uuid.UUID:
+    try:
+        return uuid.UUID(verify_subject(secret, token))
+    except ValueError as exc:
         raise InvalidTokenError(str(exc)) from exc
 
 
@@ -53,7 +65,7 @@ def parse_ttl(text: str) -> timedelta:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(prog="python -m stakeout_shared.auth")
+    parser = argparse.ArgumentParser(prog="just token")
     parser.add_argument("user_id", type=uuid.UUID)
     parser.add_argument("--ttl", default="1h")
     args = parser.parse_args()

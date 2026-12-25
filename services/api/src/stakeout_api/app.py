@@ -3,15 +3,21 @@ from contextlib import asynccontextmanager
 from functools import partial
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 
 from stakeout_api.alerts import router as alerts_router
+from stakeout_api.auth import router as auth_router
 from stakeout_api.errors import install_error_handlers
+from stakeout_api.events import Hub
+from stakeout_api.events import router as events_router
 from stakeout_api.follows import router as follows_router
 from stakeout_api.health import router as health_router
-from stakeout_api.push import dev_router as push_dev_router
+from stakeout_api.internal_auth import router as internal_auth_router
 from stakeout_api.push import router as push_router
 from stakeout_api.streams import Resolve
 from stakeout_api.streams import router as streams_router
+from stakeout_api.telegram import router as telegram_router
+from stakeout_api.timeline import router as timeline_router
 from stakeout_api.triggers import Compile
 from stakeout_api.triggers import router as triggers_router
 from stakeout_shared.compiler import COMPILER_ROLE, compile_trigger
@@ -37,9 +43,12 @@ def create_app(
             app.state.compile = partial(compile_trigger, models)
         else:
             app.state.compile = compile
+        app.state.hub = Hub(app.state.redis, app.state.engine)
+        await app.state.hub.start()
         try:
             yield
         finally:
+            await app.state.hub.stop()
             if models is not None:
                 await models.aclose()
             await app.state.redis.aclose()
@@ -47,12 +56,21 @@ def create_app(
 
     app = FastAPI(title="Stakeout", lifespan=lifespan)
     install_error_handlers(app)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.api.origins,
+        allow_methods=["GET", "POST", "PATCH", "DELETE"],
+        allow_headers=["Authorization", "Last-Event-ID"],
+    )
     app.include_router(health_router)
+    app.include_router(auth_router)
+    app.include_router(internal_auth_router)
     app.include_router(streams_router)
+    app.include_router(timeline_router)
+    app.include_router(events_router)
     app.include_router(follows_router)
     app.include_router(triggers_router)
     app.include_router(alerts_router)
     app.include_router(push_router)
-    if settings.push.dev_page:
-        app.include_router(push_dev_router)
+    app.include_router(telegram_router)
     return app

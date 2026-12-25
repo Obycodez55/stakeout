@@ -13,9 +13,11 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from stakeout_shared.db import Base, create_engine
 from stakeout_shared.settings import (
+    FLAT_ENV_NAMES,
     AuthSettings,
     DatabaseSettings,
     RedisSettings,
+    ReplayOnlySettings,
     Settings,
     StorageSettings,
 )
@@ -23,6 +25,23 @@ from stakeout_shared.storage import create_s3_client, ensure_bucket
 
 MINIO_ACCESS_KEY = "stakeout-test"
 MINIO_SECRET_KEY = "stakeout-test-secret"
+
+
+@pytest.fixture(autouse=True)
+def _no_developer_settings(
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    # contract tests call real providers with the developer's own keys
+    if request.node.get_closest_marker("contract"):
+        return
+    groups = {g.upper() for g in (*Settings.model_fields, *ReplayOnlySettings.model_fields)}
+    for name in list(os.environ):
+        if name.upper() in FLAT_ENV_NAMES or name.upper().split("__")[0] in groups:
+            monkeypatch.delenv(name)
+    # .env is read from the working directory, here and in subprocesses
+    monkeypatch.chdir(tmp_path_factory.mktemp("cwd"))
 
 
 @pytest.fixture(scope="session")

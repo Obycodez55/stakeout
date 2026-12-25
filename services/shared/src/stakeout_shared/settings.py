@@ -145,6 +145,14 @@ class AuthSettings(BaseModel):
         return value
 
 
+class ApiSettings(BaseModel):
+    cors_origins: str = "http://localhost:3000"
+
+    @property
+    def origins(self) -> list[str]:
+        return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+
 class TriggersSettings(BaseModel):
     verifier_context_s: float = Field(default=30, gt=0)
     max_per_call: int = Field(default=20, ge=1, le=20)
@@ -168,6 +176,12 @@ class TriggersSettings(BaseModel):
 class TelegramSettings(BaseModel):
     bot_token: SecretStr | None = None
     api_url: str = "http://localhost:8000"
+    bot_username: str | None = None
+
+    @field_validator("bot_username")
+    @classmethod
+    def _blank_username_is_unset(cls, value: str | None) -> str | None:
+        return value or None
 
     @field_validator("bot_token")
     @classmethod
@@ -183,7 +197,6 @@ class PushSettings(BaseModel):
     vapid_public_key: str | None = None
     vapid_private_key: SecretStr | None = None
     vapid_subject: str | None = None
-    dev_page: bool = False
 
     @field_validator("vapid_public_key", "vapid_private_key", "vapid_subject", mode="before")
     @classmethod
@@ -248,6 +261,7 @@ class Settings(_EnvSettings):
     chat: ChatSettings = Field(default_factory=ChatSettings)
     hype: HypeSettings = Field(default_factory=HypeSettings)
     auth: AuthSettings = Field(default_factory=AuthSettings)
+    api: ApiSettings = Field(default_factory=ApiSettings)
     triggers: TriggersSettings = Field(default_factory=TriggersSettings)
     telegram: TelegramSettings = Field(default_factory=TelegramSettings)
     delivery: DeliverySettings = Field(default_factory=DeliverySettings)

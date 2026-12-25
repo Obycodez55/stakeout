@@ -17,6 +17,7 @@ from aiogram.types import (
     TelegramObject,
 )
 from pydantic import SecretStr
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from stakeout_shared.auth import mint_token
@@ -26,6 +27,12 @@ from stakeout_shared.db import (
     TRIGGER_PAUSED,
     find_telegram_user,
     upsert_telegram_user,
+)
+from stakeout_shared.telegram_link import (
+    LinkOutcome,
+    LinkResult,
+    link_telegram,
+    offer_telegram_link,
 )
 
 TOKEN_TTL = timedelta(minutes=5)
@@ -38,6 +45,17 @@ HELP = (
     "/settings - automatic and hype alerts\n"
     "/unfollow - stop following a stream"
 )
+
+LINK_REPLIES = {
+    LinkOutcome.CONNECTED: "Connected to your Stakeout account.",
+    LinkOutcome.ALREADY_CONNECTED: "Already connected.",
+    LinkOutcome.TAKEN: (
+        "This Telegram account is connected to another Stakeout account. Disconnect it there first."
+    ),
+    LinkOutcome.EXPIRED: (
+        "That link has expired. Open Settings in Stakeout and press Connect Telegram again."
+    ),
+}
 
 log = structlog.get_logger("stakeout.delivery.bot")
 
@@ -76,6 +94,30 @@ class Api:
                 message = "Something went wrong. Try again in a minute."
             raise Refused(message)
         return response.json() if response.content else None
+
+
+def _count(number: int, noun: str) -> str:
+    return f"{number} {noun}{'' if number == 1 else 's'}"
+
+
+def _link_reply(linked: LinkResult) -> str:
+    if linked.outcome is LinkOutcome.MERGED:
+        # Triggers are what /alert makes, so they are "alerts" to the person reading this.
+        moved = f"{_count(linked.streams, 'stream')} and {_count(linked.triggers, 'alert')}"
+        return f"Connected. {moved} moved to your account."
+    return LINK_REPLIES[linked.outcome]
+
+
+def _link_question(offer: LinkResult) -> str:
+    if offer.outcome is LinkOutcome.MERGED:
+        moved = f"{_count(offer.streams, 'stream')} and {_count(offer.triggers, 'alert')}"
+        effect = f"Your {moved} will move to it, and this can't be undone."
+    else:
+        effect = "Its alerts will come here."
+    return (
+        f"Connect this chat to the Stakeout account {offer.account}? {effect} "
+        "Only press Connect if that account is yours."
+    )
 
 
 def _keyboard(*rows: list[tuple[str, str]]) -> InlineKeyboardMarkup:
@@ -187,10 +229,35 @@ def create_router(engine: AsyncEngine, api: Api) -> Router:
             await message.answer(str(event.exception))
 
     @router.message(Command("start"))
-    async def start(message: Message) -> None:
+    async def start(message: Message, command: CommandObject) -> None:
         assert message.from_user is not None
-        await upsert_telegram_user(engine, message.from_user.id, message.chat.id)
+        user, chat = message.from_user.id, message.chat.id
+        if command.args:
+            offer = await offer_telegram_link(engine, command.args, user)
+            if offer.outcome in (LinkOutcome.CONNECTED, LinkOutcome.MERGED):
+                button = _keyboard([("Connect", f"link:{command.args}")])
+                await message.answer(_link_question(offer), reply_markup=button)
+                return
+            if offer.outcome is LinkOutcome.ALREADY_CONNECTED:
+                # Alerts start again if the chat was dropped for having blocked the bot.
+                await upsert_telegram_user(engine, user, chat)
+            await message.answer(_link_reply(offer))
+            return
+        await upsert_telegram_user(engine, user, chat)
         await message.answer(HELP)
+
+    @router.callback_query(F.data.startswith("link:"))
+    async def link(query: CallbackQuery) -> None:
+        assert query.data is not None
+        message = await _shown(query)
+        code = query.data.removeprefix("link:")
+        try:
+            linked = await link_telegram(engine, code, query.from_user.id, message.chat.id)
+        except SQLAlchemyError:
+            log.exception("bot.link_failed")
+            await message.answer("That didn't work. Press Connect again.")
+            return
+        await message.edit_text(_link_reply(linked))
 
     @router.message(Command("follow"))
     async def follow(message: Message, command: CommandObject) -> None:

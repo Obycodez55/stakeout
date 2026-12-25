@@ -4,13 +4,13 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from stakeout_api.auth import CurrentUser
 from stakeout_api.errors import ApiError
-from stakeout_shared.db import Alert, Feedback
+from stakeout_shared.db import Alert, Feedback, Moment
 
 router = APIRouter(prefix="/v1")
 
@@ -94,3 +94,35 @@ async def give_feedback(
             )
         )
     return FeedbackOut(alert_id=alert_id, rating=body.rating)
+
+
+class MomentFeedbackIn(BaseModel):
+    rating: Literal[1, -1, 0]
+
+
+class MomentFeedbackOut(BaseModel):
+    moment_id: uuid.UUID
+    rating: int | None
+
+
+@router.post("/moments/{moment_id}/feedback")
+async def rate_moment(
+    moment_id: uuid.UUID, body: MomentFeedbackIn, request: Request, user: CurrentUser
+) -> MomentFeedbackOut:
+    async with AsyncSession(request.app.state.engine) as db, db.begin():
+        if await db.scalar(select(Moment.id).where(Moment.id == moment_id)) is None:
+            raise ApiError(404, "MOMENT_NOT_FOUND", "That moment is gone.", {"id": str(moment_id)})
+        if body.rating == 0:
+            await db.execute(
+                delete(Feedback).where(Feedback.user_id == user, Feedback.moment_id == moment_id)
+            )
+        else:
+            await db.execute(
+                insert(Feedback)
+                .values(user_id=user, moment_id=moment_id, rating=body.rating, channel="web")
+                .on_conflict_do_update(
+                    index_elements=[Feedback.user_id, Feedback.moment_id],
+                    set_={"rating": body.rating, "channel": "web", "updated_at": func.now()},
+                )
+            )
+    return MomentFeedbackOut(moment_id=moment_id, rating=body.rating or None)

@@ -157,19 +157,24 @@ def test_telegram_settings() -> None:
 @pytest.mark.usefixtures("flat_env")
 def test_push_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     assert PushSettings().vapid_private_key is None
-    assert PushSettings().dev_page is False
     blank = PushSettings(vapid_public_key="", vapid_private_key="", vapid_subject="")
-    assert blank.model_dump(exclude={"dev_page"}) == {
+    assert blank.model_dump() == {
         "vapid_public_key": None,
         "vapid_private_key": None,
         "vapid_subject": None,
     }
 
     monkeypatch.setenv("PUSH__VAPID_PRIVATE_KEY", "very-private")
-    monkeypatch.setenv("PUSH__DEV_PAGE", "true")
     settings = get_settings()
 
-    assert settings.push.dev_page is True
     assert "very-private" not in repr(settings)
     with pytest.raises(ValueError, match="mailto:"):
         PushSettings(vapid_subject="someone@example.com")
+
+
+@pytest.mark.usefixtures("flat_env")
+def test_cors_origins_are_a_comma_separated_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert Settings().api.origins == ["http://localhost:3000"]
+    monkeypatch.setenv("API__CORS_ORIGINS", "https://a.example, https://b.example")
+
+    assert Settings().api.origins == ["https://a.example", "https://b.example"]

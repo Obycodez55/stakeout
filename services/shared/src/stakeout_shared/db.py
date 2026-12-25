@@ -40,6 +40,8 @@ TRIGGER_PAUSED = "paused"
 TRIGGER_EXPIRED = "expired"
 TRIGGER_DELETED = "deleted"
 TRIGGER_REPEATING = "repeating"
+# Active and paused triggers one user may have on one stream.
+MAX_SAVED_TRIGGERS = 10
 
 ALERT_TRIGGER = "trigger"
 ALERT_AUTOMATIC = "automatic"
@@ -116,8 +118,42 @@ class User(Base):
     id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True, default=uuid7)
     telegram_user_id: Mapped[int | None] = mapped_column(BigInteger, unique=True)
     telegram_chat_id: Mapped[int | None] = mapped_column(BigInteger)
+    email: Mapped[str | None] = mapped_column(Text, unique=True)
+    email_verified_at: Mapped[datetime | None] = _timestamp()
     created_at: Mapped[datetime] = _timestamp(server_default=func.now())
     updated_at: Mapped[datetime] = _timestamp(server_default=func.now(), onupdate=func.now())
+
+
+class AuthIdentity(Base):
+    __tablename__ = "auth_identities"
+    __table_args__ = (UniqueConstraint("provider", "provider_account_id"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True, default=uuid7)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    provider: Mapped[str] = mapped_column(Text)
+    provider_account_id: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = _timestamp(server_default=func.now())
+
+
+class AuthVerificationToken(Base):
+    __tablename__ = "auth_verification_tokens"
+    __table_args__ = (UniqueConstraint("identifier", "token"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True, default=uuid7)
+    identifier: Mapped[str] = mapped_column(Text)
+    token: Mapped[str] = mapped_column(Text)
+    expires_at: Mapped[datetime] = _timestamp()
+
+
+class TelegramLinkCode(Base):
+    __tablename__ = "telegram_link_codes"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True, default=uuid7)
+    code_hash: Mapped[str] = mapped_column(Text, unique=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    expires_at: Mapped[datetime] = _timestamp()
+    used_at: Mapped[datetime | None] = _timestamp()
+    created_at: Mapped[datetime] = _timestamp(server_default=func.now())
 
 
 class Follow(Base):
@@ -129,6 +165,8 @@ class Follow(Base):
     stream_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("streams.id"))
     auto_alerts: Mapped[bool | None] = mapped_column(Boolean)
     hype_alerts: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
+    push: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
+    telegram: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
     created_at: Mapped[datetime] = _timestamp(server_default=func.now())
 
 
@@ -424,6 +462,26 @@ async def ensure_user(engine: AsyncEngine, user_id: uuid.UUID) -> None:
         await connection.execute(
             insert(User).values(id=user_id).on_conflict_do_nothing(index_elements=[User.id])
         )
+
+
+async def upsert_email_user(
+    engine: AsyncEngine, email: str, email_verified_at: datetime | None
+) -> tuple[uuid.UUID, bool]:
+    new_id = uuid7()
+    statement = insert(User).values(
+        id=new_id, email=email.lower(), email_verified_at=email_verified_at
+    )
+    statement = statement.on_conflict_do_update(
+        index_elements=[User.email],
+        set_={
+            "email_verified_at": func.coalesce(
+                User.email_verified_at, statement.excluded.email_verified_at
+            )
+        },
+    )
+    async with engine.begin() as connection:
+        user_id = (await connection.execute(statement.returning(User.id))).scalar_one()
+    return user_id, user_id == new_id
 
 
 async def upsert_telegram_user(

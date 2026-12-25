@@ -259,22 +259,26 @@ The design, in full, is in [docs/DESIGN.md](docs/DESIGN.md). The reasons behind 
 
 Stakeout is a monorepo. The Python services are in a uv workspace, and the web app and extension are in a pnpm workspace.
 
-**Prerequisites:** Docker, Python 3.12, [uv](https://docs.astral.sh/uv/), [just](https://just.systems), [mprocs](https://github.com/pvolok/mprocs), ffmpeg, streamlink and yt-dlp. Node.js and pnpm are needed for the web app and extension.
+**Prerequisites:** Docker, Python 3.12, [uv](https://docs.astral.sh/uv/), [just](https://just.systems), [mprocs](https://github.com/pvolok/mprocs), ffmpeg, streamlink and yt-dlp. Node.js 24 and pnpm are needed for the web app and extension; `corepack enable` provides the pinned pnpm.
 
-### Run the backend
+### Run it locally
 
 ```bash
+uv sync                  # Python packages
+pnpm install             # web app packages
 cp .env.example .env      # fill in the keys you use; never commit .env
 just infra-up            # Postgres, Redis and MinIO in Docker
 just db-upgrade          # apply migrations
-just dev                 # API and every worker, under mprocs
+just dev                 # API, every worker and the web app, under mprocs
 ```
 
-The API listens on `http://127.0.0.1:8000`. Check it with `curl localhost:8000/health`.
+The API listens on `http://127.0.0.1:8000`. Check it with `curl localhost:8000/health`. The web app is at `http://localhost:3000`.
+
+To sign in to the web app, set `AUTH_SECRET` and `AUTH__JWT_SECRET` in `.env`. Sign-in emails land in Mailpit at `http://localhost:8025`.
 
 ### Follow a live stream
 
-Following a stream needs a signed-in user. Set `AUTH__JWT_SECRET` (at least 32 bytes) in `.env` and restart `just dev`. Then create a user and a token, which lasts an hour:
+Paste the link into the web app, or use the API. In the API, following a stream needs a signed-in user. Set `AUTH__JWT_SECRET` (at least 32 bytes) in `.env` and restart `just dev`. Then create a user and a token, which lasts an hour:
 
 ```bash
 USER_ID=$(docker compose -f infra/docker-compose.yml exec -T postgres \
@@ -298,7 +302,8 @@ Several URL forms for the same stream resolve to one `stream_id`, so followers s
 Triggers use the same token. To receive alerts, also set in `.env`:
 
 - `TELEGRAM__BOT_TOKEN`, from [@BotFather](https://t.me/BotFather), for the Telegram bot.
-- The `PUSH__VAPID_` settings, for web push. `just vapid-keys` prints a key pair, and `PUSH__DEV_PAGE=true` serves a test page at `/dev/push`.
+- `TELEGRAM__BOT_USERNAME`, the bot's username without the @, for connecting Telegram to a web account.
+- The `PUSH__VAPID_` settings, for web push. `just vapid-keys` prints a key pair. Turn alerts on for a browser under Settings in the web app.
 
 The `bot` pane exits if the Telegram token or the secret is missing, and `delivery` exits if neither Telegram nor push is set up.
 
@@ -315,11 +320,13 @@ just replay _synthetic   # play it at realtime pace, onto the bus
 
 | Command | What it does |
 |---|---|
-| `just lint` | Ruff, format check, mypy and import-linter |
+| `just lint` | Ruff, mypy and import-linter, plus the web app's lint, format and type checks |
 | `just fmt` | Auto-fix and format |
 | `just test` | Unit and integration tests (Testcontainers for Postgres, Redis and MinIO) |
 | `just test-unit` | Unit tests only, no containers |
 | `just test-contract` | Contract tests against real platform APIs (nightly) |
+| `just web-e2e` | Browser tests; run `just web-e2e-install` once first |
+| `just gen-api-client` | Regenerate the web app's API types after an API change |
 | `just gen-contracts` | Regenerate Python models from `packages/contracts` |
 | `just replay-build <video> <name>` | Turn a local video file into a replay set |
 | `just replay-record <stream-id> <name>` | Save a live capture session as a replay set |
@@ -334,8 +341,8 @@ Settings come from environment variables, and `.env.example` shows every one.
 - **Models:** `MODELS__PROFILE` (`local` or `cloud`) and per-role overrides such as `MODELS__ROLES__NOTES`.
 - **Providers:** `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GROQ_API_KEY`, `GOOGLE_API_KEY`, `DEEPGRAM_API_KEY`.
 - **Chat:** `YOUTUBE_API_KEY` (read-only public chat).
-- **Auth:** `AUTH__JWT_SECRET`.
-- **Delivery:** `TELEGRAM__BOT_TOKEN`, `PUSH__VAPID_PUBLIC_KEY`, `PUSH__VAPID_PRIVATE_KEY`, `PUSH__VAPID_SUBJECT`.
+- **Auth:** `AUTH__JWT_SECRET`, and for the web app `AUTH_SECRET`, `AUTH_GOOGLE_ID` and `AUTH_GOOGLE_SECRET`.
+- **Delivery:** `TELEGRAM__BOT_TOKEN`, `TELEGRAM__BOT_USERNAME`, `PUSH__VAPID_PUBLIC_KEY`, `PUSH__VAPID_PRIVATE_KEY`, `PUSH__VAPID_SUBJECT`.
 - **Capture:** `CAPTURE__SERVER__<PLATFORM>__ENABLED` sets the default per platform. The runtime switch overrides it.
 
 Keys come only from the environment or a secret manager. None are committed.

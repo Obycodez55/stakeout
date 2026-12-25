@@ -93,6 +93,8 @@ Design and slices: [RFC 0003](rfcs/0003-m4-triggers-alerts.md). Telegram creates
 | 5.4 | Hype graph | Live hype chart across the whole stream; tap a peak to jump to its moments | Graph updates live and links to moments |
 | 5.5 | Notification settings | Web push opt-in, Telegram linking from the web app, per-stream alert settings | Users control which alerts go where |
 
+Design and slices: [RFC 0004](rfcs/0004-m5-companion-web-app.md). Accounts stay in the API (Auth.js uses a custom adapter over internal endpoints); the browser calls the API directly with 10-minute tokens; reads now need a token; 👍/👎 on moment cards joins M5; the work is tracked as fourteen sub-issues, with the API pieces (accounts, stream preview, live events, alert channels, Telegram linking) built apart from the screens that use them.
+
 ---
 
 ## M6 — Browser extension and source handover

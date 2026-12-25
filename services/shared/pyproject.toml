@@ -24,6 +24,13 @@ ollama = ["ollama>=0.6.5"]
 groq = ["groq>=0.30"]
 mlx = ["mlx-whisper>=0.4.2; sys_platform == 'darwin' and platform_machine == 'arm64'"]
 
+[project.scripts]
+stakeout-bus-tail = "stakeout_shared.bus:main"
+stakeout-capture-switch = "stakeout_shared.capture_switch:main"
+stakeout-dlq = "stakeout_shared.dlq:main"
+stakeout-ensure-bucket = "stakeout_shared.storage:main"
+stakeout-token = "stakeout_shared.auth:main"
+
 [tool.uv.sources]
 stakeout-contracts = { workspace = true }
 

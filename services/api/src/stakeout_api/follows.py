@@ -29,6 +29,8 @@ class FollowOut(BaseModel):
     stream: FollowedStream
     auto_alerts: bool | None
     hype_alerts: bool
+    push: bool
+    telegram: bool
     created_at: datetime
 
 
@@ -39,6 +41,8 @@ class FollowList(BaseModel):
 class FollowPatch(BaseModel):
     auto_alerts: bool | None = None
     hype_alerts: bool = True
+    push: bool = True
+    telegram: bool = True
 
 
 def _out(follow: Follow, stream: Stream) -> FollowOut:
@@ -54,6 +58,8 @@ def _out(follow: Follow, stream: Stream) -> FollowOut:
         ),
         auto_alerts=follow.auto_alerts,
         hype_alerts=follow.hype_alerts,
+        push=follow.push,
+        telegram=follow.telegram,
         created_at=follow.created_at,
     )
 

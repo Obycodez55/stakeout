@@ -17,6 +17,7 @@ from stakeout_shared.compiler import (
     CompilerFailedError,
 )
 from stakeout_shared.db import (
+    MAX_SAVED_TRIGGERS,
     TRIGGER_ACTIVE,
     TRIGGER_DELETED,
     TRIGGER_DRAFT,
@@ -28,7 +29,6 @@ from stakeout_shared.db import (
 )
 
 MAX_TEXT_LENGTH = 300
-MAX_SAVED_TRIGGERS = 10
 # each compile is a strong-tier model call
 MAX_COMPILES_PER_HOUR = 20
 SAVED = (TRIGGER_ACTIVE, TRIGGER_PAUSED)

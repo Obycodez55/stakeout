@@ -17,6 +17,7 @@ from sqlalchemy import insert, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from structlog.testing import capture_logs
 
+from stakeout_capture import live as live_module
 from stakeout_capture.live import CaptureWorker, broadcast_live, make_pipeline
 from stakeout_capture.pipeline import CHUNK_BYTES, CapturedFrame
 from stakeout_contracts import CaptureEnded, CaptureRequested, MediaSegment
@@ -456,6 +457,24 @@ async def test_a_broadcast_that_ended_ends_the_stream(
     assert [e.reason for _, e in await ended(redis)] == ["stream_ended"]
 
 
+async def test_the_stream_reads_ended_by_the_time_capture_ended_is_published(
+    make_worker: MakeWorker, database: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pk = await add_stream(database)
+    seen: list[str] = []
+
+    async def record(*args: Any, **kwargs: Any) -> None:
+        seen.append(await stream_status(database, pk))
+
+    monkeypatch.setattr(live_module, "publish_capture_ended", record)
+    worker = await make_worker(Pipelines(1), live=False)
+
+    await worker.handle_request(request())
+    await eventually(lambda: _no_captures(worker))
+
+    assert seen == ["ended"]
+
+
 async def test_lost_sessions_are_ended_and_live_streams_resume(
     make_worker: MakeWorker, database: AsyncEngine, redis: Any
 ) -> None:
@@ -576,7 +595,8 @@ async def test_a_local_hls_stream_is_captured_until_it_ends(
     redis: Any,
     local_hls: Callable[..., str],
 ) -> None:
-    url = local_hls(18)
+    # Capture joins at the live edge, so a slow start on a busy machine eats into the length.
+    url = local_hls(28)
     await eventually(lambda: _playlist_ready(url))
     pk = await add_stream(database, stream_id="hls:0123456789abcdef", platform="hls", url=url)
     async with create_s3_client(settings.storage) as s3:

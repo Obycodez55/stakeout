@@ -8,7 +8,7 @@ Rules every part of the codebase follows without re-deciding them each time. The
 
 | | Python | TypeScript |
 |---|---|---|
-| Version | 3.12 (pinned in `.python-version`) | Node 22 LTS (pinned in `.nvmrc` and `engines`) |
+| Version | 3.12 (pinned in `.python-version`) | Node 24 LTS (pinned in `.nvmrc` and `engines`); pnpm pinned by `packageManager` |
 | Packages | uv workspace | pnpm workspace |
 | Lint + format | Ruff (lint and format) | ESLint + Prettier |
 | Types | mypy, strict on `services/` | `tsc --noEmit`, `strict: true` |
@@ -16,7 +16,7 @@ Rules every part of the codebase follows without re-deciding them each time. The
 
 - Lockfiles (`uv.lock`, `pnpm-lock.yaml`) are committed; CI installs from them only (`uv sync --frozen`, `pnpm install --frozen-lockfile`).
 - **`just` is the only entry point** ([ADR-0004](adr/0004-monorepo-tooling.md)). Every command a developer or CI runs is a `justfile` recipe (`just dev`, `just test`, `just lint`, `just gen-contracts`, `just replay <dir>`), so CI and local runs do the same thing. A new command gets a recipe, not a line in a README.
-- **Local stack:** Docker Compose runs only Postgres, Redis and MinIO. The API, workers and web app run natively under mprocs (`mprocs.yaml`), one pane per process. A new worker is added to `mprocs.yaml` in the same PR that creates it.
+- **Local stack:** Docker Compose runs only Postgres, Redis, MinIO and Mailpit (catches magic-link emails). The API, workers and web app run natively under mprocs (`mprocs.yaml`), one pane per process. A new worker is added to `mprocs.yaml` in the same PR that creates it.
 - Developer tools outside the workspaces: `just`, `mprocs`, `ffmpeg` and `gitleaks`, installed with Homebrew.
 - Pre-commit hook: format and lint staged files, then a gitleaks scan of staged changes (skipped if gitleaks isn't installed; CI scans everything anyway).
 - Generated code (contract types) is committed and checked for drift in CI.
@@ -34,7 +34,7 @@ Rules every part of the codebase follows without re-deciding them each time. The
 - **Open sets stay open.** A set of values expected to grow (platform prefixes in `stream_id`, `source`, frame `reason`, codecs, sample rates) is written as known values plus a string fallback, so an unknown value parses. Adding a value to an open set is additive; consumers must accept unknown values. A consumer that meets a value it can't act on logs `bus.unknown_value` (its handler calls `log_unknown_value`, since only the handler knows which values it acts on) and acks; it never dead-letters it. Formats such as the `stream_id` prefix are validated by their producers, not by the shared contract. Truly closed facts (required fields, `seq ≥ 0`, `duration > 0`) stay strict.
 - Schemas never set `additionalProperties: false`; generated Pydantic models ignore extra fields. Strictness against typos belongs in producer tests.
 - **The only versioning mechanism is a new type name** (e.g. `MediaSegment2`) for a change that can't be made additively, published alongside the old one during the switchover.
-- Python models are generated with datamodel-code-generator (pinned; flags in `pyproject.toml`, no timestamp header) into `packages/contracts/python`. TypeScript types arrive with their first TypeScript consumer.
+- Python models are generated with datamodel-code-generator (pinned; flags in `pyproject.toml`, no timestamp header) into `packages/contracts/python`. TypeScript types arrive with their first TypeScript consumer (the extension). The web app reads only the API, so its types come from the API's OpenAPI schema instead: `just gen-api-client` regenerates `packages/api-client`, committed and drift-checked in CI.
 - Every message on the bus carries `stream_id` and, where it describes the stream, `stream_time`.
 - Stream names on the bus: `stakeout.<stage>.<event>` (e.g. `stakeout.capture.segment`), one Redis stream per event type, shared by every live stream. Each consuming stage has its own consumer group; ordering within one `stream_id` is the consumer's job (`seq`, `stream_time`).
 - **Envelope:** each entry has exactly `type` (the contract name), `id` (a deterministic message id, the dedupe key) and `data` (the payload as JSON). Envelope fields follow the same additive rule. Publish time is the Redis entry id.
@@ -85,7 +85,7 @@ Rules every part of the codebase follows without re-deciding them each time. The
 
 ## API *(when it lands)*
 
-- Every route is under `/v1/`, except `GET /health`.
+- Every route is under `/v1/`, except `GET /health` and `/internal/`, which only our own servers call with a `stakeout-internal` token.
 - Errors have one shape, applied globally: `{ "error": { "code": "SUBJECT_CONDITION", "message": "...", "details": {} } }`. Clients branch on `code`, never on `message`. Messages are written for the user.
 - Lists are cursor-paginated: `cursor` (opaque) and `limit` (1–100, default 20); responses return `{ items, next_cursor }`. Never offset pagination: timelines are high-write.
 - Live updates use SSE at `/v1/streams/{id}/events`. Event payloads follow the same additive rules as contracts.
@@ -178,7 +178,7 @@ Add `-f allow_long=true` for over 60 minutes in total; `gh run watch` follows th
 
 - Path filters run only the jobs a change affects (Python, TypeScript, contracts, docs-only). A contracts change runs both languages' jobs.
 - One workflow, `ci.yml`, on every PR and every push to `main`. Its final job, **`ci`**, is the required check: it depends on the others and fails if any of them failed, so jobs can be split or renamed without touching branch protection.
-- Jobs: secret scan (gitleaks, full history) · lint + type-check (both languages) · unit + integration tests · contract drift check · migration drift check *(when it lands)* · synthetic replay check · Docker build *(when it lands)*.
+- Jobs: secret scan (gitleaks, full history) · lint + type-check (both languages) · unit + integration tests · contract and API-client drift check · migration drift check *(when it lands)* · synthetic replay check · web end-to-end smoke (Playwright, full stack, stub models) · Docker build *(when it lands)*.
 - `nightly.yml`: contract tests, dependency audit.
 - `trigger-evals.yml`: real replay evals, started by hand (`workflow_dispatch`), with media from the private R2 bucket ([how to run it](#trigger-evals-on-github)).
 - **Every job sets `timeout-minutes`.** Concurrency groups cancel superseded runs on the same PR.

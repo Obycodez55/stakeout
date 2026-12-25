@@ -163,6 +163,11 @@ def _timestamp(value: object) -> datetime | None:
     return started if _now() - started <= MAX_BROADCAST_AGE else None
 
 
+def _title(info: dict[str, Any]) -> str | None:
+    # yt-dlp appends the current date and time to a live stream's "title".
+    return info.get("fulltitle") or info.get("title")
+
+
 async def resolve_youtube(parsed: ParsedUrl, fetch: Fetch) -> ResolvedStream:
     info = await asyncio.to_thread(fetch, parsed.url)
     video_id = str(info["id"])
@@ -170,7 +175,7 @@ async def resolve_youtube(parsed: ParsedUrl, fetch: Fetch) -> ResolvedStream:
         stream_id=f"yt:{video_id}",
         platform="youtube",
         url=parsed.url,
-        title=info.get("title"),
+        title=_title(info),
         live=info.get("live_status") == "is_live",
         broadcast_started_at=_timestamp(info.get("release_timestamp")),
         media_url=youtube_watch_url(video_id),
@@ -184,7 +189,7 @@ async def resolve_twitch(parsed: ParsedUrl, fetch: Fetch) -> ResolvedStream:
         stream_id=f"twitch:{channel}/{info['id']}",
         platform="twitch",
         url=parsed.url,
-        title=info.get("title"),
+        title=_title(info),
         live=info.get("live_status") == "is_live",
         broadcast_started_at=_timestamp(info.get("timestamp")),
         media_url=parsed.url,

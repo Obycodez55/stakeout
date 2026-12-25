@@ -177,7 +177,7 @@ async def _redrive(redis: Redis, args: argparse.Namespace, bus: BusSettings) -> 
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="python -m stakeout_shared.dlq")
+    parser = argparse.ArgumentParser(prog="just dlq")
     sub = parser.add_subparsers(dest="command", required=True)
     listing = sub.add_parser("list", help="count dead letters per stage and show the newest")
     listing.add_argument("stage", nargs="?")

@@ -15,6 +15,7 @@ from stakeout_shared.settings import HypeSettings
 
 HYPE = HypeSettings()
 
+TOKEN = "eval-token"
 STREAM = "0197f7a0-0000-7000-8000-000000000001"
 
 
@@ -42,13 +43,14 @@ async def test_moments_are_collected_across_pages() -> None:
     seen: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers["Authorization"] == f"Bearer {TOKEN}"
         seen.append(str(request.url.params.get("cursor")))
         if request.url.params.get("cursor") is None:
             return httpx.Response(200, json={"items": [moment(1), moment(2)], "next_cursor": "c2"})
         return httpx.Response(200, json={"items": [moment(3)], "next_cursor": None})
 
     async with client(handler) as http:
-        moments = await fetch_moments(http, STREAM)
+        moments = await fetch_moments(http, STREAM, TOKEN)
 
     assert [m.id for m in moments] == ["m1", "m2", "m3"]
     assert moments[0].quotes == ["Q1"]
@@ -63,10 +65,11 @@ def point(n: int, score: int = 10) -> dict[str, Any]:
 async def test_hype_points_are_fetched() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == f"/v1/streams/{STREAM}/hype"
+        assert request.headers["Authorization"] == f"Bearer {TOKEN}"
         return httpx.Response(200, json={"items": [point(0), point(1, 80)]})
 
     async with client(handler) as http:
-        hype = await fetch_hype(http, STREAM)
+        hype = await fetch_hype(http, STREAM, TOKEN)
 
     assert hype.available
     assert [p.score for p in hype.points] == [10, 80]
@@ -79,7 +82,7 @@ async def test_a_missing_hype_route_is_reported_not_raised() -> None:
         )
 
     async with client(handler) as http:
-        hype = await fetch_hype(http, STREAM)
+        hype = await fetch_hype(http, STREAM, TOKEN)
 
     assert not hype.available
     assert hype.reason is not None and "/hype" in hype.reason
@@ -93,7 +96,7 @@ async def test_a_missing_stream_is_an_error() -> None:
 
     async with client(handler) as http:
         with pytest.raises(httpx.HTTPStatusError):
-            await fetch_hype(http, STREAM)
+            await fetch_hype(http, STREAM, TOKEN)
 
 
 def test_hype_is_complete_once_the_last_full_window_has_a_point() -> None:

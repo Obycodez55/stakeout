@@ -190,6 +190,29 @@ async def test_patch_can_reset_auto_alerts_to_null(client: AsyncClient) -> None:
     assert response.json()["auto_alerts"] is None
 
 
+async def test_patch_turns_an_alert_channel_off_for_one_follow(client: AsyncClient) -> None:
+    follow = (await client.post("/v1/follows", json={"url": URL})).json()
+    stream = follow["stream"]["id"]
+    assert (follow["push"], follow["telegram"]) == (True, True)
+
+    response = await client.patch(f"/v1/follows/{stream}", json={"push": False})
+
+    assert (response.json()["push"], response.json()["telegram"]) == (False, True)
+    kept = await client.patch(f"/v1/follows/{stream}", json={"telegram": False})
+    assert (kept.json()["push"], kept.json()["telegram"]) == (False, False)
+    [listed] = (await client.get("/v1/follows")).json()["items"]
+    assert (listed["push"], listed["telegram"]) == (False, False)
+
+
+@pytest.mark.parametrize("channel", ["push", "telegram"])
+async def test_a_channel_cannot_be_set_to_null(client: AsyncClient, channel: str) -> None:
+    stream = (await client.post("/v1/follows", json={"url": URL})).json()["stream"]["id"]
+
+    response = await client.patch(f"/v1/follows/{stream}", json={channel: None})
+
+    assert response.status_code == 422
+
+
 async def test_patch_of_a_stream_i_do_not_follow_is_not_found(client: AsyncClient) -> None:
     response = await client.patch(f"/v1/follows/{uuid.uuid4()}", json={"hype_alerts": False})
 
