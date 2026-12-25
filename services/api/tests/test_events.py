@@ -299,8 +299,6 @@ async def test_a_reconnect_receives_what_it_missed_on_its_stream(api: Api) -> No
     missed_moment = await api.publish_moment("yt:4t4AQ15yj1M", moment_id)
     await api.publish_hype("yt:other", 10)
     missed_hype = await api.publish_hype("yt:4t4AQ15yj1M", 10)
-    # Entries on different bus streams have no order within one millisecond.
-    await asyncio.sleep(0.002)
     missed_status = await api.publish_ended("yt:4t4AQ15yj1M")
 
     async with api.events(pk, user, last_event_id=last_seen) as frames:
@@ -312,12 +310,15 @@ async def test_a_reconnect_receives_what_it_missed_on_its_stream(api: Api) -> No
             repeats.append(entry)
 
     # The 5 s overlap replays the event already seen.
-    assert [(name, entry) for name, _, entry in replayed] == [
+    assert {(name, entry) for name, _, entry in replayed} == {
         ("hype", last_seen),
         ("moment", missed_moment),
         ("hype", missed_hype),
         ("status", missed_status),
-    ]
+    }
+    # Entries on different bus streams have no order within one millisecond.
+    times = [int(entry.partition("-")[0]) for _, _, entry in replayed]
+    assert times == sorted(times)
     assert set(repeats) <= {missed_moment, missed_hype, missed_status}
 
 
