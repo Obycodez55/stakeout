@@ -31,7 +31,7 @@ dev = [
     "stakeout-shared[anthropic,ollama,groq,mlx]",
     "stakeout-testing",
     "stakeout-contracts",
-    "datamodel-code-generator==0.108.0",
+    "datamodel-code-generator==0.115.0",
     "stakeout-api",
     "httpx>=0.27",
     "stakeout-capture",
