@@ -2,6 +2,7 @@ import uuid
 from datetime import datetime, timedelta
 from typing import Any
 
+import structlog
 from redis.asyncio import Redis
 from sqlalchemy import case, exists, func, select, update
 from sqlalchemy.dialects.postgresql import insert
@@ -24,9 +25,12 @@ from stakeout_shared.db import (
 from stakeout_shared.db import Alert as AlertRow
 from stakeout_shared.db import TranscriptChunk as TranscriptRow
 from stakeout_shared.platforms import deep_link
-from stakeout_shared.settings import BusSettings
+from stakeout_shared.settings import BusSettings, TriggersSettings
+from stakeout_triggers import flood
 
 _FINAL = (TRIGGER_EXPIRED, TRIGGER_DELETED)
+
+log = structlog.get_logger("stakeout.triggers.alerts")
 
 
 def cooling(trigger: Trigger, stream_time: float) -> bool:
@@ -50,12 +54,20 @@ async def fire(
     chunk: TranscriptChunk,
     trigger_id: uuid.UUID,
     *,
+    settings: TriggersSettings,
     stage: str,
     confidence: float,
     headline: str | None,
     quote: str,
 ) -> Alert | None:
     async with AsyncSession(engine, expire_on_commit=False) as db, db.begin():
+        # Triggers of one person share a limit. Keyed by stream because an account merge can change
+        # the person, and taken before any row lock so it can't deadlock with that merge.
+        await db.execute(
+            select(
+                func.pg_advisory_xact_lock(func.hashtextextended(f"trigger-alerts:{stream.id}", 0))
+            )
+        )
         trigger = await db.scalar(select(Trigger).where(Trigger.id == trigger_id).with_for_update())
         if trigger is None:
             return None
@@ -73,6 +85,10 @@ async def fire(
             return None
         if cooling(trigger, chunk.stream_time_start):
             return None
+        limited = await flood.trigger_alert(db, trigger, chunk.stream_time_start, settings)
+        if limited == "drop":
+            log.info("trigger_alert.dropped", trigger_id=str(trigger.id))
+            return None
         mark_fired(trigger, chunk.stream_time_start)
         return await insert_alert(
             db,
@@ -88,6 +104,7 @@ async def fire(
             quote=quote,
             decision={"stage": stage, "confidence": confidence},
             source_created_at=chunk.created_at,
+            quiet=limited == "quiet",
         )
 
 

@@ -457,6 +457,7 @@ class Cascade:
             stream,
             chunk,
             uuid.UUID(d["trigger_id"]),
+            settings=self.settings,
             stage=d["stage"],
             confidence=d["confidence"],
             headline=d.get("headline"),

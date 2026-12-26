@@ -178,6 +178,7 @@ async def test_concurrent_fire_attempts_make_one_alert(
                 stream,
                 chunk,
                 trigger,
+                settings=TriggersSettings(),
                 stage="verifier",
                 confidence=0.9,
                 headline="stub",

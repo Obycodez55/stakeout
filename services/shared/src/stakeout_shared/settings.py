@@ -177,6 +177,12 @@ class TriggersSettings(BaseModel):
     confirmer_context_s: float = Field(default=60, gt=0)
     expiry_grace_s: float = Field(default=60, ge=0)
     min_hype_max_age_s: float = Field(default=60, ge=0)
+    # two alerts from one trigger closer than this in stream time make one
+    trigger_gap_s: float = Field(default=15, ge=0)
+    # past either cap an alert is saved quietly
+    trigger_per_window: int = Field(default=3, ge=0)
+    trigger_window_s: float = Field(default=300, gt=0)
+    trigger_per_hour: int = Field(default=20, ge=0)
     hype_score: int = Field(default=80, ge=0, le=100)
     hype_quiet_score: int = Field(default=50, ge=0, le=100)
     hype_quiet_s: int = Field(default=180, gt=0)
