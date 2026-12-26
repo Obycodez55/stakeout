@@ -1,3 +1,4 @@
+import uuid
 from collections.abc import Sequence
 from typing import Literal
 
@@ -51,6 +52,27 @@ def _over(others: Sequence[float], stream_time: float, limit: int, window_s: flo
     )
 
 
+def limit(
+    nearby: Sequence[tuple[uuid.UUID | None, float, bool]],
+    trigger_id: uuid.UUID,
+    stream_time: float,
+    settings: TriggersSettings,
+) -> Literal["notify", "quiet", "drop"]:
+    """`nearby` is (trigger, stream time, quiet) for one person's trigger alerts on one stream."""
+    if any(
+        other == trigger_id and abs(stream_time - at) < settings.trigger_gap_s
+        for other, at, _ in nearby
+    ):
+        return "drop"
+    own = [at for other, at, quiet in nearby if other == trigger_id and not quiet]
+    every = [at for _, at, quiet in nearby if not quiet]
+    if _over(own, stream_time, settings.trigger_per_window, settings.trigger_window_s) or _over(
+        every, stream_time, settings.trigger_per_hour, _HOUR_S
+    ):
+        return "quiet"
+    return "notify"
+
+
 # The caller holds the stream's trigger alert lock until its insert commits.
 async def trigger_alert(
     db: AsyncSession, trigger: Trigger, stream_time: float, settings: TriggersSettings
@@ -65,16 +87,5 @@ async def trigger_alert(
             Alert.stream_time < stream_time + reach,
         )
     )
-    nearby = result.all()
-    if any(
-        other == trigger.id and abs(stream_time - at) < settings.trigger_gap_s
-        for other, at, _ in nearby
-    ):
-        return "drop"
-    own = [at for other, at, quiet in nearby if other == trigger.id and not quiet]
-    every = [at for _, at, quiet in nearby if not quiet]
-    if _over(own, stream_time, settings.trigger_per_window, settings.trigger_window_s) or _over(
-        every, stream_time, settings.trigger_per_hour, _HOUR_S
-    ):
-        return "quiet"
-    return "notify"
+    nearby = [(other, at, quiet) for other, at, quiet in result]
+    return limit(nearby, trigger.id, stream_time, settings)

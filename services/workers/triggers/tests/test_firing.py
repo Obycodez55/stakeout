@@ -134,7 +134,7 @@ async def test_a_crash_between_storing_the_decision_and_firing_still_alerts(
 async def test_one_event_heard_in_two_chunks_alerts_once(
     seeded: Seeded, cascade: Cascade, database: AsyncEngine, redis: Redis, kind: str
 ) -> None:
-    await seeded.trigger("price", kind=kind, cooldown_s=120)
+    await seeded.trigger("price", kind=kind)
 
     await cascade.on_chunk(await seeded.chunk(0, "the price is out"))
     await cascade.on_chunk(await seeded.chunk(1, "yes that price"))
@@ -143,10 +143,10 @@ async def test_one_event_heard_in_two_chunks_alerts_once(
     assert len(await published(redis)) == 1
 
 
-async def test_a_repeating_trigger_fires_again_after_its_cooldown(
+async def test_a_repeating_trigger_fires_again_for_something_new(
     seeded: Seeded, cascade: Cascade, database: AsyncEngine
 ) -> None:
-    trigger = await seeded.trigger("price", kind="repeating", cooldown_s=120)
+    trigger = await seeded.trigger("price", kind="repeating")
 
     await cascade.on_chunk(await seeded.chunk(0, "price"))
     await cascade.on_chunk(await seeded.chunk(24, "price"))
@@ -165,8 +165,8 @@ async def test_a_repeating_trigger_fires_again_after_its_cooldown(
 async def test_concurrent_fire_attempts_make_one_alert(
     seeded: Seeded, database: AsyncEngine, kind: str
 ) -> None:
-    trigger = await seeded.trigger("price", kind=kind, cooldown_s=120)
-    chunks = [await seeded.chunk(seq, "price") for seq in range(8)]
+    trigger = await seeded.trigger("price", kind=kind)
+    chunks = [await seeded.chunk(seq, "price") for seq in range(3)]
     async with AsyncSession(database) as db:
         stream = await db.scalar(select(Stream))
     assert stream is not None

@@ -64,6 +64,7 @@ class FakeVerifier:
                     "reason": "stub",
                     "evidence_quote": word if found else "",
                     "headline": f"{word} is said" if found else "",
+                    "new": True,
                 }
             )
         return {"results": results}
@@ -165,15 +166,20 @@ def verdicts(row: Any, stage: str = "verifier") -> dict[uuid.UUID, str]:
     return {uuid.UUID(d["trigger_id"]): d["decision"] for d in row.decisions if d["stage"] == stage}
 
 
-def answer(id: str, decision: str, quote: str, confidence: float = 0.9) -> dict[str, Any]:
+def answer(
+    id: str, decision: str, quote: str, confidence: float = 0.9, new: bool | None = None
+) -> dict[str, Any]:
     return {
         "id": id,
         "decision": decision,
         "confidence": confidence,
         "reason": "r",
         "evidence_quote": quote,
+        **({} if new is None else {"new": new}),
     }
 
 
-def said(decision: str, confidence: float, quote: str = "price") -> dict[str, Any]:
-    return {"results": [answer("t1", decision, quote, confidence)]}
+def said(
+    decision: str, confidence: float, quote: str = "price", new: bool | None = None
+) -> dict[str, Any]:
+    return {"results": [answer("t1", decision, quote, confidence, new)]}

@@ -90,7 +90,7 @@ The core idea: **the timeline is the product.** Alerts, summaries, Q&A and recap
                                             ▼
                               ┌──────── Trigger engine ────┐
                               │ cheap filters → Haiku → Sonnet│
-                              │ dedupe, cooldowns, confidence │
+                              │ new-or-same, limits, confidence│
                               └─────────────┬───────────────┘
                                             ▼
                       Delivery: companion web app (SSE) · web push · Telegram
@@ -236,7 +236,7 @@ A sharp rise above baseline triggers "Should I tune in?" (with cooldowns).
 When a user creates a trigger, a strong-tier call compiles it into:
 - keywords/synonyms and patterns for cheap prefiltering (transcript, on-screen text, chat),
 - a precise yes/no question for the verifier,
-- the trigger's type (one-shot or repeating) and a cooldown.
+- the trigger's type (one-shot or repeating).
 
 ### 8.3 Evaluation cascade (per transcript window)
 
@@ -245,7 +245,8 @@ Plain-English triggers read transcript windows directly, not moments; the fuser 
 1. **Prefilter** (no model): keyword/pattern match and hype threshold. Most windows stop here. Every 30 s all word-based triggers go through anyway, for events nobody names.
 2. **Fast-tier verifier:** "Does this evidence satisfy the trigger? Answer yes/no/unsure with a confidence and a one-line reason."
 3. **Strong-tier confirmation** only when the result is unsure or close to the threshold.
-4. **Dedupe and cooldowns:** one event fires one alert; repeating triggers respect a cooldown.
+4. **New or the same:** the verifier and confirmer see the trigger's alerts from the last 30 minutes (at most 10) and say whether this is a different result, a next stage or another instance, or the same event again ([ADR-0008](adr/0008-the-model-decides-what-is-new.md)). For 300 s after an alert both have to say it is new, and the trigger is judged at most once every 15 s; a match in between is judged at the next check.
+5. **Limits:** code drops a second alert from one trigger within 15 s, and saves quietly past 3 notifications per trigger in 5 minutes or 20 per person per stream in an hour ([RFC 0005](rfcs/0005-stream-understanding.md) §1–§2).
 
 ### 8.4 Alert payload
 Title, one-line context, a quote or on-screen text as evidence, stream time, a deep link (e.g. YouTube `?t=` / DVR position), and 👍/👎 buttons for feedback.

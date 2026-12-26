@@ -195,7 +195,7 @@ async def test_a_new_user_follows_a_stream_and_saves_a_trigger(
     draft = await chat.say("/alert when they announce a giveaway")
     assert "Summary of when they announce a giveaway" in draft.text
     assert "giveaway, raffle" in draft.text
-    assert "every time" in draft.text
+    assert "Alerts: every time something new happens" in draft.text
     assert await column(database, Trigger.status) == [("draft",)]
 
     saved = await chat.press(draft, "Save")

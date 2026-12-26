@@ -177,6 +177,10 @@ class TriggersSettings(BaseModel):
     confirmer_context_s: float = Field(default=60, gt=0)
     expiry_grace_s: float = Field(default=60, ge=0)
     min_hype_max_age_s: float = Field(default=60, ge=0)
+    # for this long after a trigger's alert, a second model has to agree that an event is new
+    double_check_s: float = Field(default=300, ge=0)
+    # and the trigger is judged at most this often
+    check_gap_s: float = Field(default=15, ge=0)
     # two alerts from one trigger closer than this in stream time make one
     trigger_gap_s: float = Field(default=15, ge=0)
     # past either cap an alert is saved quietly

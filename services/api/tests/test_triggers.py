@@ -438,3 +438,10 @@ async def test_compiles_are_limited_per_user_and_stream(
         assert (response.status_code, response.json()["error"]["code"]) == (429, "COMPILE_LIMIT")
     assert len(compiler.calls) == MAX_COMPILES_PER_HOUR
     assert (await patch(client, trigger, status="active")).status_code == 200
+
+
+async def test_cooldown_is_still_in_the_contract_but_marked_deprecated(client: AsyncClient) -> None:
+    schemas = (await client.get("/openapi.json")).json()["components"]["schemas"]
+
+    for name in ("TriggerOut", "TriggerPatch"):
+        assert schemas[name]["properties"]["cooldown_s"]["deprecated"] is True

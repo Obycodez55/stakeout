@@ -125,7 +125,6 @@ def stored_trigger() -> Trigger:
         id=uuid.uuid4(),
         compiled=record("score", "goal").compiled,
         kind="repeating",
-        cooldown_s=120,
     )
 
 
@@ -179,3 +178,54 @@ async def test_a_re_run_checks_without_a_keyword_every_30_seconds_as_the_worker_
 
     assert result.alerts == {"fail": [25.0]}
     assert verifier_calls(played, records, TriggersSettings(sweep_s=0)) == 0
+
+
+class Saying(Judge):
+    """Answers yes to every question, taking each call's `new` from a list."""
+
+    def __init__(self, *new: bool | None) -> None:
+        super().__init__()
+        self.new = list(new)
+
+    async def generate_structured(self, role: str, prompt: str, *_: Any, **kwargs: Any) -> Any:
+        self.roles.append(role)
+        self.prompts.append(prompt)
+        asked = [json.loads(line) for line in prompt.splitlines() if line.startswith('{"id"')]
+        new = self.new.pop(0)
+        results = [
+            {
+                "id": q["id"],
+                "decision": "yes",
+                "confidence": 0.95,
+                "reason": "",
+                "evidence_quote": "goal",
+                "new": new,
+            }
+            for q in asked
+        ]
+        return Structured(VerifierOutput.model_validate({"results": results}), uuid.uuid4())
+
+
+async def replayed(played: Run, judge: Judge, settings: TriggersSettings = SETTINGS) -> Any:
+    labels, records = [label("score", 0.0)], [record("score", "goal", kind="repeating")]
+    return await walk(played, labels, records, judge, settings, nothing_reported)  # type: ignore[arg-type]
+
+
+async def test_a_re_run_judges_every_15_seconds_after_an_alert_and_takes_both_models_word() -> None:
+    judge = Saying(None, True, True, True, False)
+
+    result = await replayed(run(*["a goal"] * 7), judge)
+
+    # judged at 0, 15 and 30 s; the later two go to the confirmer
+    assert judge.roles == ["verifier", "verifier", "confirmer", "verifier", "confirmer"]
+    assert result.alerts == {"score": [0.0, 15.0]}
+    assert "<alerted" in judge.prompts[1]
+
+
+async def test_a_re_run_saves_alerts_past_the_cap_as_quiet() -> None:
+    settings = TriggersSettings(double_check_s=0, trigger_per_window=2)
+
+    result = await replayed(run(*["a goal"] * 10), Saying(*[True] * 10), settings)
+
+    assert result.alerts == {"score": [0.0, 15.0, 30.0, 45.0]}
+    assert result.quiet == {"score": [30.0, 45.0]}

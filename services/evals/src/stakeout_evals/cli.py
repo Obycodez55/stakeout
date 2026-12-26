@@ -155,14 +155,7 @@ async def _rejudge(args: argparse.Namespace, settings: Settings) -> int:
             return 0
         if args.command == "reroute":
             stored, decisions = await load_decisions(engine, run.stream.id, labels.triggers)
-            result = reroute(
-                run,
-                labels.triggers,
-                stored,
-                decisions,
-                settings.triggers,
-                cooldown_s=args.cooldown,
-            )
+            result = reroute(run, labels.triggers, stored, decisions, settings.triggers)
             print(format_reroute(result))
             return 0
         roles = [COMPILER_ROLE, VERIFIER_ROLE, CONFIRMER_ROLE]
@@ -276,7 +269,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     command = sub.add_parser("reroute", help="re-apply thresholds to a stored run's decisions")
     command.add_argument("set")
     command.add_argument("--run", required=True)
-    command.add_argument("--cooldown", type=int, help="seconds, for every repeating trigger")
     command = sub.add_parser("hype", help="score a stored run's hype again with other weights")
     command.add_argument("set")
     command.add_argument("--run", required=True)

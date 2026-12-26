@@ -13,7 +13,6 @@ COMPILER_ROLE = "compiler"
 COOLDOWN_MIN_S = 120
 COOLDOWN_MAX_S = 1800
 COOLDOWN_DEFAULT_S = 300
-MENTION_COOLDOWN_S = 120
 BARE_NUMBER = re.compile(
     r"\d+|nil|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve"
 )
@@ -51,7 +50,6 @@ class CompilerOutput(BaseModel):
     mode: str | None = None
     verifier_question: str | None = None
     kind: str | None = None
-    cooldown_s: int | None = None
     min_hype: int | None = None
 
 
@@ -136,10 +134,6 @@ def validate_compiled(raw: CompilerOutput | dict[str, Any]) -> CompiledTrigger:
         keywords = _drop_bare_numbers(keywords)
     if not keywords and out.min_hype is None:
         raise CompileValidationError("keywords: empty, and there is no min_hype to rely on")
-    cooldown = COOLDOWN_DEFAULT_S if out.cooldown_s is None else out.cooldown_s
-    # The model answers 300 unprompted, which hides most repeat talk of a subject.
-    if mode == "mention" and cooldown == COOLDOWN_DEFAULT_S:
-        cooldown = MENTION_COOLDOWN_S
     return CompiledTrigger(
         status="ok",
         summary=summary,
@@ -148,7 +142,6 @@ def validate_compiled(raw: CompilerOutput | dict[str, Any]) -> CompiledTrigger:
         mode=mode,
         verifier_question=question,
         kind=kind,
-        cooldown_s=min(max(cooldown, COOLDOWN_MIN_S), COOLDOWN_MAX_S),
         min_hype=out.min_hype,
     )
 

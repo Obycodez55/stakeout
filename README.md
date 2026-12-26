@@ -104,7 +104,7 @@ A 0–100 score for every 10 seconds of the stream, shown as a live graph.
 
 - keywords and patterns for cheap prefiltering,
 - a precise yes/no question for verification,
-- a type (one-shot or repeating) and a cooldown.
+- a type (one-shot or repeating).
 
 **Evaluation cascade.** Each transcript window passes through three stages, and most stop early:
 
@@ -116,7 +116,7 @@ A 0–100 score for every 10 seconds of the stream, shown as a live graph.
 
 **Lifecycle alerts:** stream started, and stream ended (with the recap).
 
-**Dedupe:** one real event produces exactly one alert. Repeating triggers respect their cooldown.
+**Dedupe:** one real event produces exactly one alert. Repeating triggers alert again only for something new.
 
 **What an alert contains:** a title, one line of context, the quote or on-screen text as evidence, the stream time, a deep link to that second (for example YouTube's `?t=` or the Twitch DVR position), and 👍 / 👎 buttons.
 
@@ -215,7 +215,7 @@ These are the targets Stakeout is designed and tested against. The eval harness 
                                             ▼
                               ┌──────── Triggers ───────────┐
                               │ Prefilter → verifier → strong│
-                              │ Dedupe, cooldowns, confidence│
+                              │ New-or-same, limits          │
                               └─────────────┬────────────────┘
                                             ▼
                     Delivery: web app (SSE) · web push · Telegram

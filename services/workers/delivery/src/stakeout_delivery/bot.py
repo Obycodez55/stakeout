@@ -140,10 +140,7 @@ def _pick(follows: list[dict[str, Any]], action: str) -> InlineKeyboardMarkup:
 def _draft(trigger: dict[str, Any]) -> tuple[str, InlineKeyboardMarkup]:
     compiled = trigger["compiled"]
     watching = ", ".join(compiled["keywords"]) or "how excited the stream gets"
-    if trigger["kind"] == "one_shot":
-        fires = "once"
-    else:
-        fires = f"every time, at most every {trigger['cooldown_s'] // 60} min"
+    fires = "once" if trigger["kind"] == "one_shot" else "every time something new happens"
     text = f"{compiled['summary']}\n\nListening for: {watching}\nAlerts: {fires}"
     buttons = [("Save", f"save:{trigger['id']}"), ("Edit", f"edit:{trigger['id']}")]
     return text, _keyboard(buttons)

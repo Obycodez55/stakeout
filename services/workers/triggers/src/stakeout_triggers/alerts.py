@@ -1,4 +1,5 @@
 import uuid
+from collections.abc import Collection
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -27,25 +28,18 @@ from stakeout_shared.db import TranscriptChunk as TranscriptRow
 from stakeout_shared.platforms import deep_link
 from stakeout_shared.settings import BusSettings, TriggersSettings
 from stakeout_triggers import flood
+from stakeout_triggers.context import load_alerted, unseen
 
 _FINAL = (TRIGGER_EXPIRED, TRIGGER_DELETED)
 
 log = structlog.get_logger("stakeout.triggers.alerts")
 
 
-def cooling(trigger: Trigger, stream_time: float) -> bool:
-    last = trigger.last_fired_stream_time
-    return (
-        trigger.kind == TRIGGER_REPEATING
-        and last is not None
-        and stream_time < last + trigger.cooldown_s
-    )
-
-
 def mark_fired(trigger: Trigger, stream_time: float) -> None:
     if trigger.kind != TRIGGER_REPEATING:
         trigger.status = TRIGGER_FIRED
-    trigger.last_fired_stream_time = stream_time
+    last = trigger.last_fired_stream_time
+    trigger.last_fired_stream_time = stream_time if last is None else max(last, stream_time)
 
 
 async def fire(
@@ -59,6 +53,7 @@ async def fire(
     confidence: float,
     headline: str | None,
     quote: str,
+    seen: Collection[str] | None = None,
 ) -> Alert | None:
     async with AsyncSession(engine, expire_on_commit=False) as db, db.begin():
         # Triggers of one person share a limit. Keyed by stream because an account merge can change
@@ -83,8 +78,13 @@ async def fire(
             return alert_message(stream, stored)
         if trigger.status != TRIGGER_ACTIVE:
             return None
-        if cooling(trigger, chunk.stream_time_start):
-            return None
+        # Another worker may have alerted since the models were asked whether this is new.
+        if seen is not None:
+            at, within = chunk.stream_time_start, settings.double_check_s
+            alerted = await load_alerted(db, [trigger.id], at, within)
+            if unseen(alerted[trigger.id], seen, at, within):
+                log.info("trigger_alert.stale", trigger_id=str(trigger.id))
+                return None
         limited = await flood.trigger_alert(db, trigger, chunk.stream_time_start, settings)
         if limited == "drop":
             log.info("trigger_alert.dropped", trigger_id=str(trigger.id))

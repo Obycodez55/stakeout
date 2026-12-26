@@ -15,19 +15,10 @@ from stakeout_shared.db import Alert as AlertRow
 from stakeout_shared.db import Follow, Stream, User
 from stakeout_shared.settings import TriggersSettings
 from stakeout_shared.telegram_link import LinkOutcome, create_link_code, link_telegram
-from stakeout_triggers import alerts as alerts_module
-from stakeout_triggers import cascade as cascade_module
 from stakeout_triggers.alerts import fire
 from stakeout_triggers.cascade import Cascade
 
 pytestmark = pytest.mark.integration
-
-
-@pytest.fixture(autouse=True)
-def no_cooldown_wait(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The wait would hide the limits, and every chunk older than a trigger's last alert.
-    for module in (alerts_module, cascade_module):
-        monkeypatch.setattr(module, "cooling", lambda trigger, stream_time: False)
 
 
 class Firing:

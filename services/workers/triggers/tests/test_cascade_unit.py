@@ -26,6 +26,7 @@ def test_the_model_writes_its_reason_and_quote_before_the_decision() -> None:
         "evidence_quote",
         "decision",
         "confidence",
+        "new",
         "headline",
     ]
 

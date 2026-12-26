@@ -62,6 +62,8 @@ async def test_a_passing_chunk_stores_the_verifiers_decision(
         "reason": "stub",
         "evidence_quote": "price",
         "headline": "price is said",
+        "new": True,
+        "seen": [],
     }
     async with database.connect() as conn:
         call = (await conn.execute(select(ModelCall))).one()
@@ -141,14 +143,9 @@ async def test_every_30_seconds_all_triggers_are_checked_without_a_keyword(
     assert len(fake.calls) == 1
 
 
-async def test_a_sweep_skips_silence_and_triggers_still_cooling_down(
-    seeded: Seeded, cascade: Cascade, fake: FakeVerifier
-) -> None:
-    await seeded.trigger("price", kind="repeating", cooldown_s=120, last_fired_stream_time=20.0)
-    for seq in range(6):
-        await cascade.on_chunk(await seeded.chunk(seq, "small talk"))
+async def test_a_sweep_skips_silence(seeded: Seeded, cascade: Cascade, fake: FakeVerifier) -> None:
     await seeded.trigger("guest")
-    for seq in range(6, 12):
+    for seq in range(12):
         await cascade.on_chunk(await seeded.chunk(seq, ""))
 
     assert fake.calls == []
@@ -194,17 +191,6 @@ async def test_min_hype_ignores_a_point_that_is_stale_or_ahead_of_the_chunk(
     await cascade.on_chunk(await seeded.chunk(20, "oh wow"))
 
     assert bool(await seeded.evaluations()) is passes
-
-
-async def test_a_repeating_trigger_in_cooldown_costs_no_call(
-    seeded: Seeded, cascade: Cascade, fake: FakeVerifier
-) -> None:
-    await seeded.trigger("price", kind="repeating", cooldown_s=120, last_fired_stream_time=0.0)
-
-    await cascade.on_chunk(await seeded.chunk(23, "price"))
-    assert fake.calls == []
-    await cascade.on_chunk(await seeded.chunk(24, "price"))
-    assert len(fake.calls) == 1
 
 
 async def test_more_triggers_than_fit_one_call_are_split(

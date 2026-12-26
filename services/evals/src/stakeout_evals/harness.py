@@ -21,6 +21,7 @@ from stakeout_evals.scoring import TriggerScore, score_hype, score_triggers
 from stakeout_shared.compiler import COMPILER_VERSION, compile_trigger, validate_compiled
 from stakeout_shared.db import (
     TRIGGER_ACTIVE,
+    TRIGGER_REPEATING,
     HypePoint,
     ModelCall,
     Stream,
@@ -30,18 +31,26 @@ from stakeout_shared.db import (
 )
 from stakeout_shared.models import Models
 from stakeout_shared.settings import HypeSettings, TriggersSettings
-from stakeout_triggers.alerts import cooling, mark_fired
+from stakeout_triggers.alerts import mark_fired
 from stakeout_triggers.cascade import (
     BOUNDARY_WINDOW_S,
+    Check,
     ask,
     boundary_text,
-    confirms,
     excerpt_of,
     passes,
-    route,
+    schedule,
+    settle,
     sweeps,
 )
-from stakeout_triggers.context import ALERTED_MAX, Context, Said, load_reported
+from stakeout_triggers.context import (
+    Alerted,
+    Context,
+    is_recent,
+    load_reported,
+    recent_alerts,
+)
+from stakeout_triggers.flood import limit
 from stakeout_understanding.hype import score_from_z
 
 DEFAULT_REPEATS = 3
@@ -113,7 +122,6 @@ def _triggers(records: Sequence[TriggerRecord]) -> dict[str, Trigger]:
             text=record.text,
             compiled=compiled.model_dump(),
             kind=compiled.kind,
-            cooldown_s=compiled.cooldown_s,
             status=TRIGGER_ACTIVE,
             last_fired_stream_time=None,
         )
@@ -199,7 +207,7 @@ def prefilter(
 
 
 def verifier_calls(run: Run, records: Sequence[TriggerRecord], settings: TriggersSettings) -> int:
-    # nothing fires here, so no cooldown or one-shot takes a trigger out: an upper bound
+    # nothing fires here, so no one-shot or spacing takes a check out: an upper bound
     triggers = _triggers(records)
     return sum(
         len(list(batched(_passing(run, i, triggers, settings), settings.max_per_call)))
@@ -215,9 +223,66 @@ def _holds_occurrence(label: TriggerLabel, chunk: TranscriptChunk, context_s: fl
 Reported = Callable[[TranscriptChunk], Awaitable[Context]]
 
 
+class Replay:
+    """The alert engine's memory for one walk: what was checked, what alerted, and the limits."""
+
+    def __init__(
+        self, run: Run, triggers: Mapping[str, Trigger], settings: TriggersSettings
+    ) -> None:
+        self.run = run
+        self.triggers = triggers
+        self.settings = settings
+        self.alerts: dict[str, list[float]] = {label_id: [] for label_id in triggers}
+        self.quiet: dict[str, list[float]] = {label_id: [] for label_id in triggers}
+        self.said: dict[str, list[Alerted]] = {label_id: [] for label_id in triggers}
+        self.checks: dict[tuple[str, str], list[Check]] = {}
+        self.sent: list[tuple[uuid.UUID, float, bool]] = []
+
+    def judged(self, index: int) -> list[str]:
+        chunk = self.run.chunks[index]
+        passed = _passing(self.run, index, self.triggers, self.settings)
+        judged = []
+        for label_id, trigger in self.triggers.items():
+            if trigger.status != TRIGGER_ACTIVE:
+                continue
+            checks = self.checks.setdefault((label_id, chunk.capture_id), [])
+            recent = trigger.kind == TRIGGER_REPEATING and is_recent(
+                self.said[label_id], chunk.stream_time_start, self.settings.double_check_s
+            )
+            step = schedule(chunk, checks, self.settings, passed=label_id in passed, recent=recent)
+            if step is None:
+                continue
+            checks.append(Check(chunk.stream_time_start, index, step == "judge"))
+            if step == "judge":
+                judged.append(label_id)
+        return judged
+
+    def alerted(self, label_id: str, chunk: TranscriptChunk) -> list[Alerted]:
+        return recent_alerts(
+            self.said[label_id], chunk.stream_time_start, self.settings.double_check_s
+        )
+
+    def fire(self, label_id: str, chunk: TranscriptChunk, d: Mapping[str, Any]) -> None:
+        trigger, at = self.triggers[label_id], chunk.stream_time_start
+        if trigger.status != TRIGGER_ACTIVE:
+            return
+        limited = limit(self.sent, trigger.id, at, self.settings)
+        if limited == "drop":
+            return
+        mark_fired(trigger, at)
+        self.sent.append((trigger.id, at, limited == "quiet"))
+        self.alerts[label_id].append(at)
+        if limited == "quiet":
+            self.quiet[label_id].append(at)
+        quote = d.get("evidence_quote") or ""
+        headline = d.get("headline") or ""
+        self.said[label_id].append(Alerted(str(len(self.sent)), at, headline, quote))
+
+
 @dataclass
 class Walk:
     alerts: dict[str, list[float]]
+    quiet: dict[str, list[float]]
     decisions: list[dict[str, Any]]
     call_ids: list[uuid.UUID]
     refused_first: int = 0
@@ -235,20 +300,12 @@ async def walk(
     triggers = _triggers(records)
     label_of = {trigger.id: label_id for label_id, trigger in triggers.items()}
     by_id = {label.id: label for label in labels}
-    result = Walk({label_id: [] for label_id in triggers}, [], [])
-
-    said: dict[str, list[Said]] = {label_id: [] for label_id in triggers}
-
-    def fire(label_id: str, chunk: TranscriptChunk, quote: str) -> None:
-        trigger = triggers[label_id]
-        if trigger.status == TRIGGER_ACTIVE and not cooling(trigger, chunk.stream_time_start):
-            mark_fired(trigger, chunk.stream_time_start)
-            result.alerts[label_id].append(chunk.stream_time_start)
-            said[label_id].append(Said(chunk.stream_time_start, quote))
+    replay = Replay(run, triggers, settings)
+    result = Walk(replay.alerts, replay.quiet, [], [])
 
     for index, chunk in enumerate(run.chunks):
-        passed = _passing(run, index, triggers, settings)
-        if not passed:
+        judged = replay.judged(index)
+        if not judged:
             continue
         excerpt = excerpt_of(
             _earlier(run, index, settings.verifier_context_s),
@@ -257,10 +314,10 @@ async def walk(
         )
         context = replace(
             await reported(chunk),
-            alerted={triggers[i].id: said[i][-ALERTED_MAX:] for i in passed},
+            alerted={triggers[i].id: replay.alerted(i, chunk) for i in judged},
         )
         verdicts: list[dict[str, Any]] = []
-        for batch in batched(passed, settings.max_per_call):
+        for batch in batched(judged, settings.max_per_call):
             asked = {f"t{i}": triggers[label_id] for i, label_id in enumerate(batch, 1)}
             decisions, call_id = await ask(
                 models, "verifier", run.stream, asked, excerpt, context, stream_id=None
@@ -271,9 +328,10 @@ async def walk(
         alerted_before = {label_id for label_id, at in result.alerts.items() if at}
         for d in verdicts:
             label_id = label_of[uuid.UUID(d["trigger_id"])]
-            routed = route(d, settings)
+            at = chunk.stream_time_start
+            routed = settle(d, replay.alerted(label_id, chunk), at, settings)
             accepted = routed == "fire"
-            entry = {"seq": chunk.seq, "at": chunk.stream_time_start, "trigger": label_id, **d}
+            entry = {"seq": chunk.seq, "at": at, "trigger": label_id, **d}
             result.decisions.append(entry)
             if routed == "escalate" and triggers[label_id].status == TRIGGER_ACTIVE:
                 context_s = settings.confirmer_context_s
@@ -290,11 +348,12 @@ async def walk(
                 if call_id is not None:
                     result.call_ids.append(call_id)
                 result.decisions.append({**entry, **confirmed})
-                accepted = confirms(confirmed, settings)
+                alerted = replay.alerted(label_id, chunk)
+                accepted = settle(confirmed, alerted, at, settings) == "fire"
                 if accepted:
-                    fire(label_id, chunk, confirmed["evidence_quote"])
+                    replay.fire(label_id, chunk, confirmed)
             elif accepted:
-                fire(label_id, chunk, d["evidence_quote"])
+                replay.fire(label_id, chunk, d)
             holds = _holds_occurrence(by_id[label_id], chunk, settings.verifier_context_s)
             if holds and not accepted:
                 if label_id in alerted_before:
@@ -351,6 +410,7 @@ async def rejudge(
             {
                 "score": asdict(score),
                 "calls": len(w.call_ids),
+                "quiet": w.quiet,
                 "cost_usd": str(await call_cost(engine, w.call_ids)),
                 "refused_before_any_alert": w.refused_first,
                 "refused_after_an_alert": w.refused_after_alert,
@@ -395,44 +455,57 @@ async def load_decisions(
     return triggers, decisions
 
 
+def _stored(
+    decisions: Decisions,
+    key: tuple[str, int, uuid.UUID],
+    stage: str,
+    alerted: Sequence[Alerted],
+) -> dict[str, Any] | None:
+    found = decisions.get((*key, stage))
+    if found is None:
+        return None
+    # the alerts it saw have other ids than this walk's
+    return {**found, "stage": stage, "seen": [a.id for a in alerted]}
+
+
 def reroute(
     run: Run,
     labels: Sequence[TriggerLabel],
     stored: Mapping[str, Trigger],
     decisions: Decisions,
     settings: TriggersSettings,
-    *,
-    cooldown_s: int | None = None,
 ) -> dict[str, Any]:
     triggers = {
         label_id: Trigger(
             id=t.id,
             compiled=t.compiled,
             kind=t.kind,
-            cooldown_s=t.cooldown_s if cooldown_s is None else cooldown_s,
             status=TRIGGER_ACTIVE,
             last_fired_stream_time=None,
         )
         for label_id, t in stored.items()
     }
-    alerts: dict[str, list[float]] = {label_id: [] for label_id in triggers}
+    replay = Replay(run, triggers, settings)
     unknown: dict[str, list[float]] = {label_id: [] for label_id in triggers}
     for index, chunk in enumerate(run.chunks):
-        for label_id in _passing(run, index, triggers, settings):
+        for label_id in replay.judged(index):
             trigger = triggers[label_id]
             key = (chunk.capture_id, chunk.seq, trigger.id)
-            verdict = decisions.get((*key, "verifier"))
-            routed = None if verdict is None else route(verdict, settings)
-            confirmed = decisions.get((*key, "confirmer")) if routed == "escalate" else None
-            if verdict is None or (routed == "escalate" and confirmed is None):
-                unknown[label_id].append(chunk.stream_time_start)
-            elif routed == "fire" or (confirmed is not None and confirms(confirmed, settings)):
-                mark_fired(trigger, chunk.stream_time_start)
-                alerts[label_id].append(chunk.stream_time_start)
+            alerted = replay.alerted(label_id, chunk)
+            at = chunk.stream_time_start
+            verdict = _stored(decisions, key, "verifier", alerted)
+            routed = None if verdict is None else settle(verdict, alerted, at, settings)
+            if routed == "escalate":
+                verdict = _stored(decisions, key, "confirmer", alerted)
+                routed = None if verdict is None else settle(verdict, alerted, at, settings)
+            if verdict is None:
+                unknown[label_id].append(at)
+            elif routed == "fire":
+                replay.fire(label_id, chunk, verdict)
     scored = [label for label in labels if label.id in triggers]
     return {
-        "score": asdict(score_triggers(scored, alerts, duration_s=run.duration_s)),
-        "alerts": alerts,
+        "score": asdict(score_triggers(scored, replay.alerts, duration_s=run.duration_s)),
+        "alerts": replay.alerts,
         "unknown": unknown,
     }
 

@@ -104,7 +104,7 @@ window (≈10–20 s of transcript, frame notes, chat stats)
   → prefilter: keywords, embedding similarity to the trigger, chat/audio spikes   (no model call)
   → verifier (fast tier): match? confidence? evidence?                            (~1–2 s)
   → confirmation (strong tier), only for a borderline yes or a confident unsure    (~3–5 s)
-  → dedupe + cooldown → alert
+  → new, or already alerted? (part of both answers) → limits in code → alert
 ```
 
 The cascade is the main cost and latency design. Each stage's thresholds are tuned on replays (§9).
@@ -197,8 +197,8 @@ Transcripts, chat and on-screen text are written by **strangers**. A streamer or
 
 - Stream content is always data: delimited, labeled as untrusted, never placed in the system prompt.
 - Calls that read stream content have no side-effecting tools. Q&A tools are read-only and scoped to one stream.
-- Outputs are schema-constrained. An alert is a validated decision checked by code (trigger exists, user follows the stream, cooldown passed), not text the model wrote.
-- Rate limits and cooldowns cap the damage of any single bad decision.
+- Outputs are schema-constrained. An alert is a validated decision checked by code (trigger exists, user follows the stream, inside the alert limits), not text the model wrote.
+- Rate limits and alert limits cap the damage of any single bad decision.
 - An **injection eval set** (replays with planted attacks) runs with the other evals.
 
 ### Hallucination
