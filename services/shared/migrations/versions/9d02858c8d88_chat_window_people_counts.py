@@ -1,7 +1,7 @@
 """chat window people counts
 
 Revision ID: 9d02858c8d88
-Revises: 119c64c08334
+Revises: 338617249630
 Create Date: 2026-12-26 16:45:30.125857
 """
 
@@ -11,7 +11,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "9d02858c8d88"
-down_revision: str | None = "119c64c08334"
+down_revision: str | None = "338617249630"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
