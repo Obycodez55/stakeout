@@ -116,7 +116,7 @@ Design and slices: [RFC 0004](rfcs/0004-m5-companion-web-app.md). Accounts stay 
 | # | Phase | Build | Done when |
 |---|---|---|---|
 | 7.1 | Vision | `vision` role on frames → `frame_notes`, merged into moments (on-screen text, who's on screen) | Slides and on-screen text show up in moments |
-| 7.2 | Layered memory | Segment summaries (~10 min) and a rolling stream summary | Summaries stay accurate over a 3-hour replay |
+| 7.2 | Layered memory | Segment summaries (~10 min), on top of the running story designed in [RFC 0005](rfcs/0005-stream-understanding.md) | Summaries stay accurate over a 3-hour replay |
 | 7.3 | "What did I miss?" | Catch-ups for any range, in the API, web app and Telegram (`/missed 20m`) | Catch-ups return in ~1–2 seconds and match the timeline |
 | 7.4 | Ask anything | Embeddings (pgvector) over transcript and moments; answers with timestamp citations | Answers cite correct timestamps on a labeled question set |
 | 7.5 | Recaps | Post-stream recap: summary, top moments, searchable transcript page | Every ended stream gets a recap page and alert |
