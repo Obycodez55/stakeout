@@ -34,9 +34,10 @@ from stakeout_triggers.alerts import alert_message, fire, publish_alert
 from stakeout_triggers.context import (
     Alerted,
     Context,
+    History,
     Said,
     is_recent,
-    load_alerted,
+    load_histories,
     load_reported,
     unseen,
 )
@@ -269,13 +270,17 @@ def confirms(d: dict[str, Any], settings: TriggersSettings) -> bool:
 
 
 def settle(
-    d: dict[str, Any], alerted: Sequence[Alerted], at: float, settings: TriggersSettings
+    d: dict[str, Any], history: History, at: float, settings: TriggersSettings
 ) -> Literal["fire", "escalate"] | None:
     """What one model's verdict leads to, given the trigger's alerts as they stand now."""
+    # once a conversation has ended, its alerts no longer hold anything back
+    alerted = () if history.open is False else history.alerted
     recent = is_recent(alerted, at, settings.double_check_s)
     new = d.get("new")
     if d["stage"] == "confirmer":
         if not confirms(d, settings) or (alerted and new is False):
+            return None
+        if history.open and new is not True:
             return None
         stale = unseen(alerted, d.get("seen", ()), at, settings.double_check_s)
         return None if recent and (new is None or stale) else "fire"
@@ -284,7 +289,11 @@ def settle(
         return routed
     if new is False:
         return None
-    return "escalate" if recent or new is None else routed
+    return "escalate" if history.open or recent or new is None else routed
+
+
+def spaced(history: History, at: float, settings: TriggersSettings) -> bool:
+    return bool(history.open) or is_recent(history.alerted, at, settings.double_check_s)
 
 
 @dataclass(frozen=True)
@@ -452,13 +461,13 @@ class Cascade:
                     )
                 )
             }
-            alerted = await self._alerted(db, list(verdicts), chunk)
+            histories = await self._histories(db, list(verdicts), chunk)
         escalated: list[uuid.UUID] = []
         for trigger_id, d in verdicts.items():
             if trigger_id in made:
                 await publish_alert(self.redis, self.bus, made[trigger_id])
                 continue
-            routed = settle(d, alerted[trigger_id], chunk.stream_time_start, self.settings)
+            routed = settle(d, histories[trigger_id], chunk.stream_time_start, self.settings)
             if routed == "fire":
                 await self._fire(stream, chunk, d)
             elif routed == "escalate":
@@ -469,12 +478,10 @@ class Cascade:
         if escalated:
             await self._confirm(stream, chunk, escalated)
 
-    async def _alerted(
+    async def _histories(
         self, db: AsyncSession, triggers: Sequence[uuid.UUID], chunk: TranscriptChunk
-    ) -> dict[uuid.UUID, list[Alerted]]:
-        return await load_alerted(
-            db, triggers, chunk.stream_time_start, self.settings.double_check_s
-        )
+    ) -> dict[uuid.UUID, History]:
+        return await load_histories(db, triggers, chunk.stream_time_start, self.settings)
 
     async def _schedule(
         self,
@@ -502,7 +509,7 @@ class Cascade:
                     check = Check(at, created_at.timestamp(), d["stage"] == "verifier")
                     checks.setdefault(d["trigger_id"], []).append(check)
         repeating = [t.id for t in triggers if t.kind == TRIGGER_REPEATING]
-        alerted = await self._alerted(db, repeating, chunk)
+        histories = await self._histories(db, repeating, chunk)
         judged, waiting = [], []
         for t in triggers:
             step = schedule(
@@ -510,8 +517,8 @@ class Cascade:
                 checks.get(str(t.id), []),
                 self.settings,
                 passed=t in passed,
-                recent=is_recent(
-                    alerted.get(t.id, ()), chunk.stream_time_start, self.settings.double_check_s
+                recent=spaced(
+                    histories.get(t.id, History()), chunk.stream_time_start, self.settings
                 ),
             )
             if step == "judge":
@@ -529,8 +536,8 @@ class Cascade:
     ) -> Context:
         before = chunk.stream_time_end - self.settings.context_guard_s
         reported = await load_reported(db, stream, chunk.capture_id, before)
-        alerted = await self._alerted(db, [t.id for t in triggers], chunk)
-        return replace(reported, alerted=alerted)
+        histories = await self._histories(db, [t.id for t in triggers], chunk)
+        return replace(reported, alerted={i: h.alerted for i, h in histories.items()})
 
     async def _confirm(
         self, stream: Stream, chunk: TranscriptChunk, escalated: list[uuid.UUID]
@@ -608,8 +615,8 @@ class Cascade:
     ) -> None:
         trigger_id = uuid.UUID(d["trigger_id"])
         async with AsyncSession(self.engine) as db:
-            alerted = await self._alerted(db, [trigger_id], chunk)
-        if settle(d, alerted[trigger_id], chunk.stream_time_start, self.settings) == "fire":
+            histories = await self._histories(db, [trigger_id], chunk)
+        if settle(d, histories[trigger_id], chunk.stream_time_start, self.settings) == "fire":
             await self._fire(stream, chunk, d)
 
     async def _fire(self, stream: Stream, chunk: TranscriptChunk, d: dict[str, Any]) -> None:

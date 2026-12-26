@@ -3,11 +3,22 @@
 import uuid
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from stakeout_shared.db import ALERT_TRIGGER, SUMMARY_MINUTE, Alert, Moment, Summary
+from stakeout_shared.db import (
+    ALERT_TRIGGER,
+    SUMMARY_MINUTE,
+    Alert,
+    HypePoint,
+    Moment,
+    Summary,
+    Trigger,
+    TriggerEvaluation,
+)
+from stakeout_shared.settings import TriggersSettings
 
 MOMENTS_MAX = 30
 NOTES_MAX = 3
@@ -27,6 +38,15 @@ class Alerted:
     at: float
     headline: str
     quote: str
+
+
+@dataclass(frozen=True)
+class History:
+    """A trigger's past alerts as one check sees them."""
+
+    alerted: Sequence[Alerted] = ()
+    # None for a trigger that has no conversations
+    open: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -77,19 +97,114 @@ def unseen(alerts: Iterable[Alerted], seen: Collection[str], at: float, within_s
     return is_recent((a for a in alerts if a.id not in seen), at, within_s)
 
 
-async def load_alerted(
-    db: AsyncSession, triggers: Sequence[uuid.UUID], at: float, ahead_s: float
+def present_spans(
+    compiled: Mapping[str, Any],
+    said_yes: Iterable[float],
+    hype: Iterable[tuple[float, float, int]],
+) -> list[tuple[float, float]] | None:
+    """When a trigger's subject was there, or None if each match stands on its own."""
+    mention, level = compiled.get("mode") == "mention", compiled.get("min_hype")
+    if not mention and level is None:
+        return None
+    spans = [(at, at) for at in said_yes] if mention else []
+    if level is not None:
+        spans += [(start, end) for start, end, score in hype if score >= level]
+    return spans
+
+
+def conversation(
+    alerts: Sequence[Alerted], present: Iterable[tuple[float, float]], at: float, end_s: float
+) -> list[Alerted]:
+    """The alerts already sent in the conversation `at` belongs to."""
+    spans = sorted([(at, at), *present, *((a.at, a.at) for a in alerts)])
+    first, reach = spans[0]
+    for start, end in spans[1:]:
+        if start - reach >= end_s:
+            if first <= at <= reach:
+                break
+            first = start
+        reach = max(reach, end)
+    return sorted((a for a in alerts if first <= a.at <= reach), key=lambda a: a.at)
+
+
+def history_of(
+    alerts: Sequence[Alerted],
+    present: Sequence[tuple[float, float]] | None,
+    at: float,
+    settings: TriggersSettings,
+) -> History:
+    recent = recent_alerts(alerts, at, settings.double_check_s)
+    if present is None:
+        return History(recent)
+    current = conversation(alerts, present, at, settings.conversation_end_s)
+    # an open conversation can be older than the recent alerts, and the models still compare with it
+    shown = sorted({*recent, *current}, key=lambda a: a.at)[-ALERTED_MAX:]
+    return History(shown, bool(current))
+
+
+async def _alerts(
+    db: AsyncSession, triggers: Sequence[uuid.UUID], *within: ColumnElement[bool]
 ) -> dict[uuid.UUID, list[Alerted]]:
     rows = await db.execute(
         select(Alert.trigger_id, Alert.id, Alert.stream_time, Alert.context, Alert.quote).where(
-            Alert.kind == ALERT_TRIGGER,
-            Alert.trigger_id.in_(triggers),
-            Alert.stream_time >= at - ALERTED_FOR_S,
-            Alert.stream_time < at + ahead_s,
+            Alert.kind == ALERT_TRIGGER, Alert.trigger_id.in_(triggers), *within
         )
     )
     found: dict[uuid.UUID, list[Alerted]] = {trigger: [] for trigger in triggers}
     for trigger, alert, stream_time, headline, quote in rows:
         assert trigger is not None
         found[trigger].append(Alerted(str(alert), stream_time, headline or "", quote or ""))
+    return found
+
+
+async def load_alerted(
+    db: AsyncSession, triggers: Sequence[uuid.UUID], at: float, ahead_s: float
+) -> dict[uuid.UUID, list[Alerted]]:
+    found = await _alerts(
+        db, triggers, Alert.stream_time >= at - ALERTED_FOR_S, Alert.stream_time < at + ahead_s
+    )
     return {trigger: recent_alerts(alerts, at, ahead_s) for trigger, alerts in found.items()}
+
+
+async def _present(
+    db: AsyncSession, trigger: Trigger, since: float, until: float
+) -> list[tuple[float, float]] | None:
+    compiled = trigger.compiled
+    said_yes: Sequence[float] = []
+    hype: list[tuple[float, float, int]] = []
+    if compiled.get("mode") == "mention":
+        yes = {"trigger_id": str(trigger.id), "stage": "verifier", "decision": "yes"}
+        said_yes = list(
+            await db.scalars(
+                select(TriggerEvaluation.stream_time_start).where(
+                    TriggerEvaluation.stream_id == trigger.stream_id,
+                    TriggerEvaluation.stream_time_start.between(since, until),
+                    TriggerEvaluation.decisions.contains([yes]),
+                )
+            )
+        )
+    if (level := compiled.get("min_hype")) is not None:
+        rows = await db.execute(
+            select(HypePoint.window_start, HypePoint.window_end, HypePoint.score).where(
+                HypePoint.stream_id == trigger.stream_id,
+                HypePoint.window_end >= since,
+                HypePoint.window_start <= until,
+                HypePoint.score >= level,
+            )
+        )
+        hype = [(start, end, score) for start, end, score in rows]
+    return present_spans(compiled, said_yes, hype)
+
+
+async def load_histories(
+    db: AsyncSession, triggers: Sequence[uuid.UUID], at: float, settings: TriggersSettings
+) -> dict[uuid.UUID, History]:
+    alerts = await _alerts(db, triggers)
+    histories = {}
+    for trigger in await db.scalars(select(Trigger).where(Trigger.id.in_(triggers))):
+        own = alerts[trigger.id]
+        times = [at, *(a.at for a in own)]
+        # with no alert there is no conversation to keep open, so nothing more is read
+        present = await _present(db, trigger, min(times), max(times)) if own else None
+        histories[trigger.id] = history_of(own, present, at, settings)
+    return histories

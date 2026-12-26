@@ -41,14 +41,16 @@ from stakeout_triggers.cascade import (
     passes,
     schedule,
     settle,
+    spaced,
     sweeps,
 )
 from stakeout_triggers.context import (
     Alerted,
     Context,
-    is_recent,
+    History,
+    history_of,
     load_reported,
-    recent_alerts,
+    present_spans,
 )
 from stakeout_triggers.flood import limit
 from stakeout_understanding.hype import score_from_z
@@ -235,6 +237,7 @@ class Replay:
         self.alerts: dict[str, list[float]] = {label_id: [] for label_id in triggers}
         self.quiet: dict[str, list[float]] = {label_id: [] for label_id in triggers}
         self.said: dict[str, list[Alerted]] = {label_id: [] for label_id in triggers}
+        self.said_yes: dict[str, list[float]] = {label_id: [] for label_id in triggers}
         self.checks: dict[tuple[str, str], list[Check]] = {}
         self.sent: list[tuple[uuid.UUID, float, bool]] = []
 
@@ -246,8 +249,8 @@ class Replay:
             if trigger.status != TRIGGER_ACTIVE:
                 continue
             checks = self.checks.setdefault((label_id, chunk.capture_id), [])
-            recent = trigger.kind == TRIGGER_REPEATING and is_recent(
-                self.said[label_id], chunk.stream_time_start, self.settings.double_check_s
+            recent = trigger.kind == TRIGGER_REPEATING and spaced(
+                self.history(label_id, chunk), chunk.stream_time_start, self.settings
             )
             step = schedule(chunk, checks, self.settings, passed=label_id in passed, recent=recent)
             if step is None:
@@ -257,10 +260,17 @@ class Replay:
                 judged.append(label_id)
         return judged
 
-    def alerted(self, label_id: str, chunk: TranscriptChunk) -> list[Alerted]:
-        return recent_alerts(
-            self.said[label_id], chunk.stream_time_start, self.settings.double_check_s
+    def heard(self, label_id: str, chunk: TranscriptChunk, verdict: Mapping[str, Any]) -> None:
+        if verdict["decision"] == "yes":
+            self.said_yes[label_id].append(chunk.stream_time_start)
+
+    def history(self, label_id: str, chunk: TranscriptChunk) -> History:
+        present = present_spans(
+            self.triggers[label_id].compiled,
+            self.said_yes[label_id],
+            ((p.window_start, p.window_end, p.score) for p in self.run.hype),
         )
+        return history_of(self.said[label_id], present, chunk.stream_time_start, self.settings)
 
     def fire(self, label_id: str, chunk: TranscriptChunk, d: Mapping[str, Any]) -> None:
         trigger, at = self.triggers[label_id], chunk.stream_time_start
@@ -314,7 +324,7 @@ async def walk(
         )
         context = replace(
             await reported(chunk),
-            alerted={triggers[i].id: replay.alerted(i, chunk) for i in judged},
+            alerted={triggers[i].id: replay.history(i, chunk).alerted for i in judged},
         )
         verdicts: list[dict[str, Any]] = []
         for batch in batched(judged, settings.max_per_call):
@@ -328,8 +338,9 @@ async def walk(
         alerted_before = {label_id for label_id, at in result.alerts.items() if at}
         for d in verdicts:
             label_id = label_of[uuid.UUID(d["trigger_id"])]
+            replay.heard(label_id, chunk, d)
             at = chunk.stream_time_start
-            routed = settle(d, replay.alerted(label_id, chunk), at, settings)
+            routed = settle(d, replay.history(label_id, chunk), at, settings)
             accepted = routed == "fire"
             entry = {"seq": chunk.seq, "at": at, "trigger": label_id, **d}
             result.decisions.append(entry)
@@ -348,8 +359,8 @@ async def walk(
                 if call_id is not None:
                     result.call_ids.append(call_id)
                 result.decisions.append({**entry, **confirmed})
-                alerted = replay.alerted(label_id, chunk)
-                accepted = settle(confirmed, alerted, at, settings) == "fire"
+                history = replay.history(label_id, chunk)
+                accepted = settle(confirmed, history, at, settings) == "fire"
                 if accepted:
                     replay.fire(label_id, chunk, confirmed)
             elif accepted:
@@ -491,13 +502,15 @@ def reroute(
         for label_id in replay.judged(index):
             trigger = triggers[label_id]
             key = (chunk.capture_id, chunk.seq, trigger.id)
-            alerted = replay.alerted(label_id, chunk)
             at = chunk.stream_time_start
-            verdict = _stored(decisions, key, "verifier", alerted)
-            routed = None if verdict is None else settle(verdict, alerted, at, settings)
+            history = replay.history(label_id, chunk)
+            verdict = _stored(decisions, key, "verifier", history.alerted)
+            if verdict is not None:
+                replay.heard(label_id, chunk, verdict)
+            routed = None if verdict is None else settle(verdict, history, at, settings)
             if routed == "escalate":
-                verdict = _stored(decisions, key, "confirmer", alerted)
-                routed = None if verdict is None else settle(verdict, alerted, at, settings)
+                verdict = _stored(decisions, key, "confirmer", history.alerted)
+                routed = None if verdict is None else settle(verdict, history, at, settings)
             if verdict is None:
                 unknown[label_id].append(at)
             elif routed == "fire":

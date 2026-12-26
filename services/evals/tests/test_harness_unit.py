@@ -2,6 +2,8 @@ import json
 import uuid
 from typing import Any
 
+import pytest
+
 from stakeout_evals.harness import Run, prefilter, rehype, reroute, verifier_calls, walk
 from stakeout_evals.labels import HypePeakLabel, Labels, Occurrence, TriggerLabel
 from stakeout_evals.report import TriggerRecord
@@ -229,3 +231,71 @@ async def test_a_re_run_saves_alerts_past_the_cap_as_quiet() -> None:
 
     assert result.alerts == {"score": [0.0, 15.0, 30.0, 45.0]}
     assert result.quiet == {"score": [30.0, 45.0]}
+
+
+def mention(label_id: str, keyword: str) -> TriggerRecord:
+    made = record(label_id, keyword, kind="repeating")
+    assert made.compiled is not None
+    return made.model_copy(update={"compiled": {**made.compiled, "mode": "mention"}})
+
+
+# talk at 0 s and again at 90 s, with silence between
+TWICE = ("a goal", *[""] * 17, "a goal")
+
+
+@pytest.mark.parametrize(("end_s", "alerts"), [(60, [0.0, 90.0]), (120, [0.0])])
+async def test_a_re_run_ends_a_conversation_as_the_worker_does(
+    end_s: float, alerts: list[float]
+) -> None:
+    settings = TriggersSettings(sweep_s=0, conversation_end_s=end_s)
+
+    result = await walk(
+        run(*TWICE),
+        [label("score", 0.0)],
+        [mention("score", "goal")],
+        Saying(False, False),  # type: ignore[arg-type]
+        settings,
+        nothing_reported,
+    )
+
+    assert result.alerts == {"score": alerts}
+
+
+@pytest.mark.parametrize(("end_s", "alerts"), [(60, [0.0, 90.0]), (120, [0.0])])
+def test_reroute_compares_conversation_lengths_from_the_stored_answers(
+    end_s: float, alerts: list[float]
+) -> None:
+    trigger = stored_trigger()
+    trigger.compiled = {**trigger.compiled, "mode": "mention"}
+    decisions = {}
+    for seq in (0, 18):
+        verdict = {"decision": "yes", "confidence": 0.95, "new": False}
+        decisions[("r", seq, trigger.id, "verifier")] = verdict
+    settings = TriggersSettings(sweep_s=0, conversation_end_s=end_s)
+
+    result = reroute(run(*TWICE), [label("score", 0.0)], {"score": trigger}, decisions, settings)
+
+    assert result["alerts"] == {"score": alerts}
+    assert result["unknown"] == {"score": []}
+
+
+@pytest.mark.parametrize(("level", "alerts"), [(90, [0.0]), (95, [0.0, 90.0])])
+def test_reroute_reads_an_exciting_stretch_from_the_stored_hype(
+    level: int, alerts: list[float]
+) -> None:
+    trigger = stored_trigger()
+    trigger.compiled = {**trigger.compiled, "min_hype": level}
+    decisions = {}
+    for seq in (0, 18):
+        verdict = {"decision": "yes", "confidence": 0.95, "new": False}
+        decisions[("r", seq, trigger.id, "verifier")] = verdict
+    played = run(*TWICE)
+    played.hype.extend(
+        HypePoint(window_start=start, window_end=start + 10, score=90, components={})
+        for start in range(0, 100, 10)
+    )
+    settings = TriggersSettings(sweep_s=0, conversation_end_s=60)
+
+    result = reroute(played, [label("score", 0.0)], {"score": trigger}, decisions, settings)
+
+    assert result["alerts"] == {"score": alerts}

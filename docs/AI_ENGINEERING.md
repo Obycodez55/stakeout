@@ -103,7 +103,7 @@ Terms: **zero-shot** is instructions only. **Few-shot** adds worked examples. A 
 window (≈10–20 s of transcript, frame notes, chat stats)
   → prefilter: keywords, embedding similarity to the trigger, chat/audio spikes   (no model call)
   → verifier (fast tier): match? confidence? evidence?                            (~1–2 s)
-  → confirmation (strong tier), only for a borderline yes or a confident unsure    (~3–5 s)
+  → confirmation (strong tier), for a borderline answer, or to agree it's new      (~3–5 s)
   → new, or already alerted? (part of both answers) → limits in code → alert
 ```
 
