@@ -44,3 +44,11 @@ def test_required_fields(field: str) -> None:
 def test_counts_cannot_be_negative() -> None:
     with pytest.raises(ValidationError):
         ChatWindow.model_validate({**WINDOW, "message_count": -1})
+
+
+def test_people_counts_are_optional() -> None:
+    assert ChatWindow.model_validate(WINDOW).people_60s is None
+    window = ChatWindow.model_validate({**WINDOW, "people_60s": 12, "people_20m": 90})
+    assert (window.people_60s, window.people_20m) == (12, 90)
+    with pytest.raises(ValidationError):
+        ChatWindow.model_validate({**WINDOW, "people_60s": -1})

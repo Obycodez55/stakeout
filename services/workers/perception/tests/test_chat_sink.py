@@ -1,5 +1,6 @@
 import uuid
 from collections.abc import AsyncIterator
+from dataclasses import replace
 
 import pytest
 from redis.asyncio import Redis
@@ -87,6 +88,28 @@ async def test_an_unavailable_window_keeps_its_flag(
     await sink.write(stream_pk, STREAM_ID, "youtube", closed(0, [], available=False))
     [message] = await read_history(redis, PERCEPTION_CHAT, ChatWindow)
     assert not message.chat_available
+
+
+async def test_the_people_counts_are_stored_and_published_when_there_are_any(
+    database: AsyncEngine, redis: Redis, settings: Settings, stream_pk: uuid.UUID
+) -> None:
+    sink = ChatWindowSink(database, redis, settings.bus)
+    await sink.write(stream_pk, STREAM_ID, "youtube", closed(0, ["lol"]))
+    await sink.write(
+        stream_pk, STREAM_ID, "youtube", replace(closed(10, ["lol"]), people_60s=9, people_20m=40)
+    )
+    without, with_counts = await read_history(redis, PERCEPTION_CHAT, ChatWindow)
+    assert (with_counts.people_60s, with_counts.people_20m) == (9, 40)
+    assert (without.people_60s, without.people_20m) == (None, None)
+    entries = await redis.xrange(PERCEPTION_CHAT) or []
+    assert [b"people_" in fields[b"data"] for _, fields in entries if fields] == [False, True]
+    async with database.connect() as conn:
+        stored = await conn.execute(
+            select(ChatWindowRow.people_60s, ChatWindowRow.people_20m).order_by(
+                ChatWindowRow.window_start
+            )
+        )
+        assert [tuple(r) for r in stored] == [(None, None), (9, 40)]
 
 
 def test_the_message_id_is_stream_and_window_start() -> None:

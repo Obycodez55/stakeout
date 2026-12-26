@@ -105,6 +105,11 @@ class HypeSettings(BaseModel):
     hold_seconds: float = Field(default=30, ge=0)
     baseline_windows: int = Field(default=120, ge=1)
     warmup_windows: int = Field(default=18, ge=1)
+    short_baseline_windows: int = Field(default=6, ge=1)
+    short_baseline_min_people: int = Field(default=8, ge=0)
+    slow_chat_median_people: int = Field(default=4, ge=0)
+    slow_chat_min_people: int = Field(default=5, ge=0)
+    min_people_20m: int = Field(default=5, ge=0)
     clip_low: float = -3.0
     clip_high: float = 6.0
     epsilon: float = Field(default=0.1, gt=0)

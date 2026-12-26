@@ -427,6 +427,8 @@ class ChatWindow(Base):
     chat_available: Mapped[bool] = mapped_column(Boolean)
     message_count: Mapped[int] = mapped_column(Integer)
     unique_authors: Mapped[int] = mapped_column(Integer)
+    people_60s: Mapped[int | None] = mapped_column(Integer)
+    people_20m: Mapped[int | None] = mapped_column(Integer)
     emote_count: Mapped[int] = mapped_column(Integer)
     top_emotes: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
     top_tokens: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)

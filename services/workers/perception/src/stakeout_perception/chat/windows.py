@@ -1,11 +1,14 @@
 import math
 from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from stakeout_perception.chat.stats import WindowMessage, WindowStats, window_stats
 
 WINDOW_SECONDS = 10
 GRACE_SECONDS = 15
+MINUTE_SECONDS = 60
+TWENTY_MINUTES_SECONDS = 20 * 60
 
 
 @dataclass(frozen=True)
@@ -14,6 +17,36 @@ class ClosedWindow:
     window_end: int
     chat_available: bool
     stats: WindowStats
+    people_60s: int | None = None
+    people_20m: int | None = None
+
+
+class PeopleCounter:
+    def __init__(self) -> None:
+        self.windows: dict[int, frozenset[str] | None] = {}
+
+    def add(
+        self, window_start: int, authors: Iterable[str] | None
+    ) -> tuple[int | None, int | None]:
+        """Authors is None for a window without chat."""
+        self.windows[window_start] = None if authors is None else frozenset(authors)
+        oldest = max(self.windows) - TWENTY_MINUTES_SECONDS
+        for start in [s for s in self.windows if s <= oldest]:
+            del self.windows[start]
+        return (
+            self._count(window_start, MINUTE_SECONDS),
+            self._count(window_start, TWENTY_MINUTES_SECONDS),
+        )
+
+    def _count(self, window_start: int, span: int) -> int | None:
+        end = window_start + WINDOW_SECONDS
+        people: set[str] = set()
+        for start in range(end - span, end, WINDOW_SECONDS):
+            authors = self.windows.get(start)
+            if authors is None:
+                return None
+            people |= authors
+        return len(people)
 
 
 @dataclass
@@ -32,6 +65,7 @@ class WindowAccumulator:
         )
         self.buckets: defaultdict[int, list[WindowMessage]] = defaultdict(list)
         self.outages: list[_Outage] = []
+        self.people = PeopleCounter()
         if self.next_start < self.first_full:
             self.outages.append(_Outage(self.next_start, self.first_full))
         self.late = 0
@@ -61,12 +95,16 @@ class WindowAccumulator:
         while self.next_start + WINDOW_SECONDS + GRACE_SECONDS <= now:
             start = self.next_start
             end = start + WINDOW_SECONDS
+            available = not self._unavailable(start, end)
+            messages = self.buckets.pop(start, [])
+            authors = [m.author_hash for m in messages] if available else None
             closed.append(
                 ClosedWindow(
                     start,
                     end,
-                    not self._unavailable(start, end),
-                    window_stats(self.buckets.pop(start, [])),
+                    available,
+                    window_stats(messages),
+                    *self.people.add(start, authors),
                 )
             )
             self.next_start = end

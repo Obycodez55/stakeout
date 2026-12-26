@@ -1,4 +1,5 @@
 import uuid
+from collections import defaultdict
 
 from redis.asyncio import Redis
 from sqlalchemy import select
@@ -8,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from stakeout_contracts import ChatReplayWindow
 from stakeout_contracts import ChatWindow as ChatWindowMessage
 from stakeout_perception.chat.stats import WindowMessage, window_stats
-from stakeout_perception.chat.windows import ClosedWindow
+from stakeout_perception.chat.windows import ClosedWindow, PeopleCounter
 from stakeout_perception.common import StreamNotRegisteredError
 from stakeout_shared.bus import PERCEPTION_CHAT, publish
 from stakeout_shared.db import ChatWindow, Stream
@@ -27,6 +28,7 @@ class ChatWindowSink:
         self.engine = engine
         self.redis = redis
         self.bus = bus
+        self._replay_people: defaultdict[str, PeopleCounter] = defaultdict(PeopleCounter)
 
     async def write_replay(self, message: ChatReplayWindow) -> None:
         async with self.engine.connect() as conn:
@@ -41,11 +43,14 @@ class ChatWindowSink:
                 for m in message.messages
             ]
         )
+        available = message.chat_available is not False
+        authors = [m.author_hash for m in message.messages] if available else None
         window = ClosedWindow(
             message.window_start,
             message.window_end,
-            message.chat_available is not False,
+            available,
             stats,
+            *self._replay_people[message.stream_id].add(message.window_start, authors),
         )
         await self.write(stream_pk, message.stream_id, SOURCE_REPLAY, window)
 
@@ -68,6 +73,8 @@ class ChatWindowSink:
                     top_tokens=stats.top_tokens,
                     sample=stats.sample,
                     source=source,
+                    people_60s=window.people_60s,
+                    people_20m=window.people_20m,
                 )
                 .on_conflict_do_nothing(
                     index_elements=[ChatWindow.stream_id, ChatWindow.window_start]
@@ -81,23 +88,26 @@ class ChatWindowSink:
                     )
                 )
             ).one()
+        published = ChatWindowMessage(
+            stream_id=stream_id,
+            window_start=row.window_start,
+            window_end=row.window_end,
+            chat_available=row.chat_available,
+            message_count=row.message_count,
+            unique_authors=row.unique_authors,
+            people_60s=row.people_60s,
+            people_20m=row.people_20m,
+            emote_count=row.emote_count,
+            top_emotes=row.top_emotes,
+            top_tokens=row.top_tokens,
+            sample=row.sample,
+            source=row.source,
+        )
         await publish(
             self.redis,
             PERCEPTION_CHAT,
             CHAT_WINDOW,
             chat_window_message_id(stream_id, row.window_start),
-            ChatWindowMessage(
-                stream_id=stream_id,
-                window_start=row.window_start,
-                window_end=row.window_end,
-                chat_available=row.chat_available,
-                message_count=row.message_count,
-                unique_authors=row.unique_authors,
-                emote_count=row.emote_count,
-                top_emotes=row.top_emotes,
-                top_tokens=row.top_tokens,
-                sample=row.sample,
-                source=row.source,
-            ),
+            published.model_dump(mode="json", exclude_none=True),
             self.bus,
         )

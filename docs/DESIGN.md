@@ -218,7 +218,7 @@ A 0–100 score per ~10-second window, combining (with weights tuned on replays)
 - speech intensity (pace),
 - moment density.
 
-Each signal is a robust z-score against the stream's previous 20 minutes; an unavailable signal is dropped rather than counted as zero, and the weighted sum is mapped onto 0–100 ([RFC 0002](rfcs/0002-m3-chat-hype.md) §4). Scene changes aren't a hype signal.
+Each signal is a robust z-score against the stream's previous 20 minutes. Chat rate counts different people, not messages, takes the higher of that comparison and one with the last minute when enough people are chatting, counts a slow chat over 60 s, and is left out with chat bursts when almost nobody has chatted ([RFC 0005](rfcs/0005-stream-understanding.md) §3). An unavailable signal is dropped rather than counted as zero, and the weighted sum is mapped onto 0–100 ([RFC 0002](rfcs/0002-m3-chat-hype.md) §4). Scene changes aren't a hype signal.
 
 A sharp rise above baseline triggers "Should I tune in?" (with cooldowns).
 

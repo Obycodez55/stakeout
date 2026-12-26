@@ -41,6 +41,20 @@ class ChatWindow(BaseModel):
     ]
     message_count: Annotated[int, Field(ge=0)]
     unique_authors: Annotated[int, Field(ge=0)]
+    people_60s: Annotated[
+        int | None,
+        Field(
+            description="Different people who chatted in the 60 s ending with this window; left out until a full 60 s of chat has been held",
+            ge=0,
+        ),
+    ] = None
+    people_20m: Annotated[
+        int | None,
+        Field(
+            description="Different people who chatted in the 20 minutes ending with this window; left out until a full 20 minutes of chat has been held",
+            ge=0,
+        ),
+    ] = None
     emote_count: Annotated[int, Field(ge=0)]
     top_emotes: Annotated[
         list[TopEmote], Field(description="Up to 10 most used emotes, most used first")

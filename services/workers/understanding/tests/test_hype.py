@@ -99,7 +99,7 @@ async def seed(
                         window_end=w + 10,
                         chat_available=True,
                         message_count=msgs(i),
-                        unique_authors=2,
+                        unique_authors=msgs(i),
                         emote_count=0,
                         top_emotes=[],
                         top_tokens=[{"token": "lol", "count": 40 if spike else 1 + i % 2}],
