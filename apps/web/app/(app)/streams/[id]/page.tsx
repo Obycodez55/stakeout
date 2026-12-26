@@ -6,6 +6,7 @@ import { PushOffer } from "@/components/push-settings";
 import { StreamHeader } from "@/components/stream-header";
 import { StreamSettings } from "@/components/stream-settings";
 import { TriggersPanel } from "@/components/triggers-panel";
+import { YourAlerts } from "@/components/your-alerts";
 import { bucketFor } from "@/lib/hype";
 import { serverApi } from "@/lib/server-api";
 
@@ -24,15 +25,21 @@ export default async function StreamPage({ params }: PageProps<"/streams/[id]">)
     });
     return hype.data && { bucket, items: hype.data.items };
   });
-  const [{ data: stream, response }, { data: follows }, { data: timeline }, hype] =
-    await Promise.all([
-      streamRequest,
-      api.GET("/v1/follows"),
-      api.GET("/v1/streams/{id}/timeline", {
-        params: { path: { id }, query: { order: "desc" } },
-      }),
-      hypeRequest,
-    ]);
+  const [
+    { data: stream, response },
+    { data: follows },
+    { data: timeline },
+    { data: alerts },
+    hype,
+  ] = await Promise.all([
+    streamRequest,
+    api.GET("/v1/follows"),
+    api.GET("/v1/streams/{id}/timeline", {
+      params: { path: { id }, query: { order: "desc" } },
+    }),
+    api.GET("/v1/alerts", { params: { query: { stream_id: id } } }),
+    hypeRequest,
+  ]);
   // A malformed id is refused as invalid rather than missing.
   if (response.status === 404 || response.status === 422) notFound();
   if (!stream || !follows) throw new Error(`Couldn't load the stream (${response.status})`);
@@ -54,6 +61,11 @@ export default async function StreamPage({ params }: PageProps<"/streams/[id]">)
         hypeEnd={stream.hype_end}
       >
         <TriggersPanel streamId={stream.id} follows={follows} />
+        <YourAlerts
+          streamId={stream.id}
+          broadcastStartedAt={stream.broadcast_started_at}
+          initial={alerts}
+        />
       </LiveTimeline>
     </div>
   );

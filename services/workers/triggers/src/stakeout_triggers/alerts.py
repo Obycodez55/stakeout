@@ -142,6 +142,7 @@ def alert_message(stream: Stream, alert: AlertRow) -> Alert:
         kind=alert.kind,
         stream_time=alert.stream_time,
         created_at=created_at,
+        quiet=alert.quiet,
     )
 
 

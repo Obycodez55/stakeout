@@ -236,6 +236,7 @@ class Alert(Base):
     quote: Mapped[str | None] = mapped_column(Text)
     deep_link: Mapped[str | None] = mapped_column(Text)
     decision: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    quiet: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
     source_created_at: Mapped[datetime] = _timestamp()
     created_at: Mapped[datetime] = _timestamp(server_default=func.now())
 

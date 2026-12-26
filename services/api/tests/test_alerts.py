@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import insert, select
+from sqlalchemy import insert, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from stakeout_api.app import create_app
@@ -94,6 +94,20 @@ async def test_a_user_lists_only_their_alerts_newest_first_in_pages(
 
     rest = (await client.get("/v1/alerts", params={"cursor": page["next_cursor"]})).json()
     assert ([a["id"] for a in rest["items"]], rest["next_cursor"]) == ([str(first)], None)
+
+
+async def test_a_quiet_alert_is_listed_and_marked(
+    client: AsyncClient, database: AsyncEngine, user: uuid.UUID
+) -> None:
+    stream = await new_stream(database, "yt:one")
+    loud = await new_alert(database, user, stream, "loud")
+    quiet = await new_alert(database, user, stream, "quiet")
+    async with database.begin() as conn:
+        await conn.execute(update(Alert).where(Alert.id == quiet).values(quiet=True))
+
+    items = (await client.get("/v1/alerts")).json()["items"]
+
+    assert {a["id"]: a["quiet"] for a in items} == {str(quiet): True, str(loud): False}
 
 
 async def test_alerts_filter_by_stream(

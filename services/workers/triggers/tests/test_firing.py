@@ -4,10 +4,11 @@ from typing import Any
 import pytest
 from redis.asyncio import Redis
 from redis.exceptions import ConnectionError as RedisConnectionError
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from triggers_support import CAPTURE_ID, STREAM_ID, FakeVerifier, Seeded, alert_rows, published
 
+from stakeout_shared.db import Alert as AlertRow
 from stakeout_shared.db import (
     Stream,
     Trigger,
@@ -87,6 +88,20 @@ async def test_a_redelivery_after_a_crash_before_publishing_publishes_the_stored
     [message] = await published(redis)
     assert message.alert_id == str(alert.id)
     assert len(fake.calls) == 1
+
+
+async def test_the_message_says_whether_the_stored_alert_is_quiet(
+    seeded: Seeded, cascade: Cascade, database: AsyncEngine, redis: Redis
+) -> None:
+    await seeded.trigger("price")
+    chunk = await seeded.chunk(0, "the price is out")
+    await cascade.on_chunk(chunk)
+    async with database.begin() as conn:
+        await conn.execute(update(AlertRow).values(quiet=True))
+
+    await cascade.on_chunk(chunk)
+
+    assert [message.quiet for message in await published(redis)] == [False, True]
 
 
 async def test_a_crash_between_storing_the_decision_and_firing_still_alerts(

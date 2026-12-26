@@ -27,7 +27,7 @@ from stakeout_delivery.push import PUSH_GROUP, PushDelivery, consume_push, new_v
 from stakeout_delivery.worker import StillSending
 from stakeout_shared.bus import ALERTS, publish
 from stakeout_shared.db import Alert as AlertRow
-from stakeout_shared.db import AlertDelivery, Follow, PushSubscription, Stream, User
+from stakeout_shared.db import AlertDelivery, Follow, PushSubscription, Stream, Trigger, User
 from stakeout_shared.redis import create_redis
 from stakeout_shared.settings import Settings
 
@@ -308,6 +308,59 @@ async def test_a_stale_alert_is_recorded_as_skipped_and_not_sent(
 
     assert browser.received == []
     assert await deliveries(database) == {str(subscription): ("push", "skipped", None)}
+
+
+async def test_a_quiet_alert_is_skipped_for_every_browser(
+    delivery: PushDelivery, service: PushService, database: AsyncEngine
+) -> None:
+    alert = await seed(database, quiet=True)
+    browsers = [service.browser("laptop"), service.browser("phone")]
+    ids = [await subscribe(database, alert, service, browser) for browser in browsers]
+
+    await delivery.on_alert(alert)
+    await delivery.on_alert(alert)
+
+    assert [browser.received for browser in browsers] == [[], []]
+    assert await deliveries(database) == {str(i): ("push", "skipped", None) for i in ids}
+
+
+async def test_the_next_push_from_a_trigger_says_how_many_more_are_in_the_app(
+    delivery: PushDelivery, service: PushService, database: AsyncEngine
+) -> None:
+    first = await seed(database, kind="hype", hype_window_start=1)
+    stream = await stream_of(database, first)
+    user = uuid.UUID(first.user_id)
+    async with database.begin() as conn:
+        trigger = await conn.scalar(
+            insert(Trigger)
+            .values(
+                user_id=user,
+                stream_id=stream,
+                text="price",
+                compiled={},
+                compiler_version="1",
+                kind="repeating",
+                status="active",
+            )
+            .returning(Trigger.id)
+        )
+    for number, quiet in ((1, True), (2, True), (3, False)):
+        # Ids made in one millisecond don't sort by age, so these are set by hand.
+        alert = await seed_alert(
+            database,
+            user,
+            stream,
+            id=uuid.UUID(int=(1 << 127) + number),
+            trigger_id=trigger,
+            quiet=quiet,
+        )
+    browser = service.browser("laptop")
+    await subscribe(database, alert, service, browser)
+
+    await delivery.on_alert(alert)
+
+    [payload] = browser.payloads()
+    assert payload["body"].split("\n")[-1] == "at 1:02:13 · 15 s ago · 2 more in the app"
 
 
 async def test_a_push_channel_that_is_off_is_skipped_for_that_stream_only(

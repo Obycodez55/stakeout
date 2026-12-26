@@ -479,6 +479,8 @@ export interface components {
             decision: {
                 [key: string]: unknown;
             };
+            /** Quiet */
+            quiet: boolean;
             /**
              * Source Created At
              * Format: date-time

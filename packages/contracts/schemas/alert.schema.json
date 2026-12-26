@@ -43,6 +43,11 @@
       "type": "string",
       "format": "date-time",
       "description": "When the alert was stored (UTC)"
+    },
+    "quiet": {
+      "type": "boolean",
+      "default": false,
+      "description": "Shown in the app without notifying anyone"
     }
   }
 }

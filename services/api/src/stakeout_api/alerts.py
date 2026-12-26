@@ -27,6 +27,7 @@ class AlertOut(BaseModel):
     quote: str | None
     deep_link: str | None
     decision: dict[str, Any]
+    quiet: bool
     source_created_at: datetime
     created_at: datetime
 

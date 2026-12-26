@@ -10,6 +10,7 @@ const server = vi.hoisted(() => ({
   stream: {} as Record<string, unknown>,
   follows: [] as unknown[],
   triggers: [] as unknown[],
+  alerts: [] as unknown[],
 }));
 const api = vi.hoisted(() => ({ GET: vi.fn(), POST: vi.fn(), DELETE: vi.fn() }));
 const live = vi.hoisted(() => ({ onStatus: () => {} }));
@@ -29,12 +30,14 @@ vi.mock("@/lib/server-api", () => ({
     GET: async (path: string) =>
       path === "/v1/follows"
         ? { data: { items: server.follows }, response: { status: 200 } }
-        : path.endsWith("/timeline") || path.endsWith("/hype")
-          ? { data: { items: [], next_cursor: null }, response: { status: 200 } }
-          : {
-              data: server.status === 200 ? server.stream : undefined,
-              response: { status: server.status },
-            },
+        : path === "/v1/alerts"
+          ? { data: { items: server.alerts, next_cursor: null }, response: { status: 200 } }
+          : path.endsWith("/timeline") || path.endsWith("/hype")
+            ? { data: { items: [], next_cursor: null }, response: { status: 200 } }
+            : {
+                data: server.status === 200 ? server.stream : undefined,
+                response: { status: server.status },
+              },
   }),
 }));
 vi.mock("@/lib/browser-api", () => ({ api }));
@@ -71,6 +74,7 @@ beforeEach(() => {
   };
   server.follows = [];
   server.triggers = [];
+  server.alerts = [];
   api.GET.mockImplementation(async (path: string) => ({
     data:
       path === "/v1/follows"
@@ -209,4 +213,16 @@ test("a followed stream's settings and triggers don't wait for the browser to re
   await open();
 
   expect(screen.getByRole("heading", { name: "Triggers" })).toBeTruthy();
+});
+
+test("the server's first render already has your alerts", async () => {
+  server.alerts = [
+    { id: "a1", title: "The price is out", quote: null, stream_time: 5, quiet: true },
+  ];
+  api.GET.mockImplementation(() => new Promise(() => {}));
+
+  await open();
+
+  const alerts = screen.getByRole("region", { name: "Your alerts" });
+  expect(alerts.textContent).toMatch(/sent quietlyThe price is out/);
 });
