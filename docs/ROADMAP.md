@@ -75,6 +75,11 @@ Specialized understanding for event types, optionally combined with outside data
 - **Music**: concerts, festivals, award shows ("artist on stage", "performing that song").
 - **Launches and keynotes**: products, prices, release dates.
 - **Debates and government sessions**: speakers, topics, votes.
+- **Live fact checks** (debates first, then any event where people make checkable claims):
+  - Spot checkable claims, attribute them to a speaker, and show what trusted sources say, with links. "Not enough evidence" is the default; never a bare true/false verdict.
+  - Evidence from an event pack prepared beforehand (people, manifestos, voting records, official statistics), published fact-checks, then web search limited to trusted sites.
+  - Needs reliable speaker names first, and an evidence-search adapter in the model layer. Runs off the alert path, and is opt-in or paid because searches add cost per stream-hour.
+  - Before an RFC: an offline test on a hand-labeled political recording, measuring claims caught and wrong "contradicted" results.
 - **Earnings calls**: guidance, numbers, notable quotes.
 
 ---
@@ -95,6 +100,8 @@ Official access and new kinds of customers.
 
 - **Creator opt-in partnerships**: creators connect their channel for official, terms-friendly access; they get analytics and a "Follow on Stakeout" button.
 - **Creator dashboard**: their stream's moments, hype curve and what viewers set triggers for.
+- **Live event desk**: a workspace for teams running or covering an event, starting with newsrooms and debate organisers. Quotable lines, live updates, alerts and a recap, plus live fact checks that a person approves, edits or rejects before they're published. Customers can supply their own feed; output goes to their site or on-screen graphics.
+  - Other uses: parliament and public hearings, campaigns and advocacy groups, earnings calls, conferences and launches, sports broadcasters, PR teams, podcasts.
 - **Public API and webhooks**: newsrooms, brand monitoring, researchers, traders.
 - **Brand mentions**: alerts when a brand or product is mentioned across live streams.
 - **Clips with rights**: short clips where creators or rights holders allow it.
