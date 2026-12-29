@@ -138,6 +138,19 @@ async def test_the_21st_notification_to_one_person_from_one_stream_in_an_hour_is
     assert await firing.quiet(triggers[0], [3600]) == [False]
 
 
+async def test_a_one_time_trigger_notifies_over_the_persons_limit_and_counts_towards_it(
+    firing: Firing,
+) -> None:
+    triggers = [await firing.trigger(f"word{i}") for i in range(7)]
+    for i in range(19):
+        await firing(triggers[i % 7], i * 20)
+    first, second = [await firing.seeded.trigger(word) for word in ("launch", "landing")]
+
+    assert await firing.quiet(first, [400]) == [False]
+    assert await firing.quiet(triggers[6], [420]) == [True]
+    assert await firing.quiet(second, [440]) == [False]
+
+
 async def test_the_person_limit_counts_later_alerts_when_an_earlier_chunk_arrives(
     firing: Firing,
 ) -> None:

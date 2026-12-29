@@ -5,7 +5,15 @@ from typing import Literal
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from stakeout_shared.db import ALERT_AUTOMATIC, ALERT_HYPE, ALERT_TRIGGER, Alert, Follow, Trigger
+from stakeout_shared.db import (
+    ALERT_AUTOMATIC,
+    ALERT_HYPE,
+    ALERT_TRIGGER,
+    TRIGGER_REPEATING,
+    Alert,
+    Follow,
+    Trigger,
+)
 from stakeout_shared.settings import TriggersSettings
 
 _UNPROMPTED = (ALERT_HYPE, ALERT_AUTOMATIC)
@@ -54,17 +62,20 @@ def _over(others: Sequence[float], stream_time: float, limit: int, window_s: flo
 
 def limit(
     nearby: Sequence[tuple[uuid.UUID | None, float, bool]],
-    trigger_id: uuid.UUID,
+    trigger: Trigger,
     stream_time: float,
     settings: TriggersSettings,
 ) -> Literal["notify", "quiet", "drop"]:
     """`nearby` is (trigger, stream time, quiet) for one person's trigger alerts on one stream."""
     if any(
-        other == trigger_id and abs(stream_time - at) < settings.trigger_gap_s
+        other == trigger.id and abs(stream_time - at) < settings.trigger_gap_s
         for other, at, _ in nearby
     ):
         return "drop"
-    own = [at for other, at, quiet in nearby if other == trigger_id and not quiet]
+    # Its only alert, so there is no later one to mention a quiet one.
+    if trigger.kind != TRIGGER_REPEATING:
+        return "notify"
+    own = [at for other, at, quiet in nearby if other == trigger.id and not quiet]
     every = [at for _, at, quiet in nearby if not quiet]
     if _over(own, stream_time, settings.trigger_per_window, settings.trigger_window_s) or _over(
         every, stream_time, settings.trigger_per_hour, _HOUR_S
@@ -88,4 +99,4 @@ async def trigger_alert(
         )
     )
     nearby = [(other, at, quiet) for other, at, quiet in result]
-    return limit(nearby, trigger.id, stream_time, settings)
+    return limit(nearby, trigger, stream_time, settings)

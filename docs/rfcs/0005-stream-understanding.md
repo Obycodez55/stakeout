@@ -73,7 +73,7 @@ The model can be wrong, so code limits the damage. All limits are settings, meas
 |---|---|---|
 | Between two alerts from one trigger | 15 s | Dropped |
 | Notifications from one trigger | 3 in 5 minutes | Saved quietly |
-| Trigger notifications to one person from one stream | 20 an hour | Saved quietly |
+| Trigger notifications to one person from one stream | 20 an hour | Saved quietly, except a one-time trigger's alert, which still notifies: it is the only one that trigger sends |
 
 Unprompted alerts keep their limits: hype 15 minutes apart, automatic 10 minutes apart, 2 minutes between the two kinds, 4 an hour.
 

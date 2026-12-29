@@ -276,7 +276,7 @@ class Replay:
         trigger, at = self.triggers[label_id], chunk.stream_time_start
         if trigger.status != TRIGGER_ACTIVE:
             return
-        limited = limit(self.sent, trigger.id, at, self.settings)
+        limited = limit(self.sent, trigger, at, self.settings)
         if limited == "drop":
             return
         mark_fired(trigger, at)
