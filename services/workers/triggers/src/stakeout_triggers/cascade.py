@@ -328,22 +328,27 @@ def schedule(
     recent: bool,
 ) -> Literal["judge", "wait"] | None:
     judged = [c for c in checks if c.judged]
+    length = chunk.stream_time_end - chunk.stream_time_start
     since = chunk.stream_time_end - settings.verifier_context_s
     waiting = [
         c.at
         for c in checks
         if not c.judged
-        and since <= c.at <= chunk.stream_time_start
+        and since - length < c.at <= chunk.stream_time_start
         # One made later by an earlier chunk, or earlier by a later one, didn't read these words.
         and not any(j.at >= c.at and j.order >= c.order for j in judged)
     ]
-    length = chunk.stream_time_end - chunk.stream_time_start
-    # Silence doesn't hurry a check until the next chunk would no longer hold the words.
-    due = bool(waiting) and (chunk.has_speech or min(waiting) < since + length)
+    # The next chunk would no longer hold the words. Half a chunk keeps rounding from deciding it.
+    last_chance = bool(waiting) and min(waiting) < since + length / 2
+    due = last_chance or (bool(waiting) and chunk.has_speech)
     if not (passed or due):
         return None
     gap = settings.check_gap_s
-    if recent and any(abs(j.at - chunk.stream_time_start) < gap for j in judged):
+    if (
+        recent
+        and not last_chance
+        and any(abs(j.at - chunk.stream_time_start) < gap for j in judged)
+    ):
         return "wait" if passed else None
     return "judge"
 

@@ -253,8 +253,8 @@ async def test_a_forced_flood_stays_inside_every_limit_and_saves_the_rest_quietl
 
     rows = await alert_rows(database)
     assert_inside_every_limit(rows)
-    # For each of the 10 triggers, one every 20s up to 580s and one more at 595s, all kept.
-    assert len(rows) == 310
+    # For each of the 10 triggers, one every 30s up to 570s, all kept.
+    assert len(rows) == 200
     assert sum(not r.quiet for r in rows) == 20
     said = await published(redis)
     assert {m.alert_id: m.quiet for m in said} == {str(r.id): r.quiet for r in rows}

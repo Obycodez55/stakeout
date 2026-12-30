@@ -214,14 +214,14 @@ async def replayed(played: Run, judge: Judge, settings: TriggersSettings = SETTI
     return await walk(played, labels, records, judge, settings, nothing_reported)  # type: ignore[arg-type]
 
 
-async def test_a_re_run_judges_every_15_seconds_after_an_alert_and_takes_both_models_word() -> None:
+async def test_a_re_run_judges_every_30_seconds_after_an_alert_and_takes_both_models_word() -> None:
     judge = Saying(None, True, True, True, False)
 
-    result = await replayed(run(*["a goal"] * 7), judge)
+    result = await replayed(run(*["a goal"] * 13), judge)
 
-    # judged at 0, 15 and 30 s; the later two go to the confirmer
+    # judged at 0, 30 and 60 s; the later two go to the confirmer
     assert judge.roles == ["verifier", "verifier", "confirmer", "verifier", "confirmer"]
-    assert result.alerts == {"score": [0.0, 15.0]}
+    assert result.alerts == {"score": [0.0, 30.0]}
     assert "<alerted" in judge.prompts[1]
 
 

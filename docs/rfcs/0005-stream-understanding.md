@@ -50,8 +50,8 @@ Today a trigger inside its wait is skipped before any model sees the speech. Tha
 
 Without the skip, a long conversation full of a trigger's keywords would be judged with every 5 s of speech. So:
 
-- During the double-check period, and while a mention's conversation is open, a trigger is judged **at most once every 15 s**.
-- A keyword match inside those 15 s isn't lost. The trigger stays due and is judged with the first speech after them. Each check reads the last 30 s, so no speech is skipped.
+- During the double-check period, and while a mention's conversation is open, a trigger is judged **at most once every 30 s**. It started at 15 s; the first paid test cost $0.65 an hour on one recording, over the $0.60 limit.
+- A keyword match inside those 30 s isn't lost. The trigger stays due and is judged with the first speech after them, or at the last check that can still read the match. Each check reads the last 30 s, so no speech is skipped.
 - One call still covers every trigger due at that moment.
 
 ### Mention triggers
@@ -271,7 +271,7 @@ One run can be lucky, so small improvements stay less certain than larger ones. 
 | **Total** | **$0.44** |
 | **Limit** | **$0.45 on average, $0.60 on any one recording** |
 
-The average has almost no room, so the first paid alert test checks it. A stream that talks about someone's triggers without a break could cost about $0.12 an hour in first checks, plus second opinions. If a recording passes $0.60, the 15 s between checks becomes 30 s.
+The average has almost no room, so the first paid alert test checks it. A stream that talks about someone's triggers without a break could cost about $0.12 an hour in first checks, plus second opinions. If a recording passes $0.60, the 15 s between checks becomes 30 s. One did, at $0.65, so it is now 30 s.
 
 **Speed:** alerts within 20 s p90, and the alert engine's own share within 8 s p90 (measured at 5.8–7.0 s). Alert checks never wait for the story, a title or the chat summary.
 

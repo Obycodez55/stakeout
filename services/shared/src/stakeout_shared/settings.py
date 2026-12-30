@@ -182,7 +182,7 @@ class TriggersSettings(BaseModel):
     # for this long after a trigger's alert, a second model has to agree that an event is new
     double_check_s: float = Field(default=300, ge=0)
     # and the trigger is judged at most this often
-    check_gap_s: float = Field(default=15, ge=0)
+    check_gap_s: float = Field(default=30, ge=0)
     # a mention or excitement trigger's conversation ends after this long without its subject
     conversation_end_s: float = Field(default=120, gt=0)
     # inside a mention's conversation, even a different point alerts no sooner than this

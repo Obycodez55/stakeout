@@ -205,7 +205,7 @@ async def test_the_models_see_the_last_30_minutes_of_alerts_at_most_10(
     assert prompt.count("The price is out") == 10
 
 
-async def test_after_an_alert_a_trigger_is_judged_once_every_15_seconds(
+async def test_after_an_alert_a_trigger_is_judged_once_every_30_seconds(
     seeded: Seeded,
     cascade: Cascade,
     fake: FakeVerifier,
@@ -216,9 +216,9 @@ async def test_after_an_alert_a_trigger_is_judged_once_every_15_seconds(
     fake.answers = [said("yes", 0.95)]
     fake.answers += [said("no", 0.9)] * 4
 
-    await play(cascade, seeded, {seq: "the price" for seq in range(10)})
+    await play(cascade, seeded, {seq: "the price" for seq in range(19)})
 
-    assert checked_at(await seeded.evaluations()) == [0, 3, 6, 9]
+    assert checked_at(await seeded.evaluations()) == [0, 6, 12, 18]
     assert len(fake.calls) == 4
 
 
@@ -239,15 +239,16 @@ async def test_a_match_between_two_checks_is_judged_with_the_speech_after_them(
     def worker() -> Cascade:
         return Cascade(database, models, NO_SWEEP, redis, settings.bus)
 
-    await play(worker(), seeded, {0: "price and guest", 1: "the price, the guest", 2: "so"})
+    texts = {0: "price and guest", 1: "the price, the guest"} | {s: "so" for s in range(2, 6)}
+    await play(worker(), seeded, texts)
     assert len(fake.calls) == 1
     fake.answers = [{"results": [answer("t1", "no", ""), answer("t2", "no", "")]}]
-    await play(worker(), seeded, {3: "anyway"})
+    await play(worker(), seeded, {6: "anyway"})
 
     assert len(fake.calls) == 2
     prompt = fake.calls[1][1]
     assert "the price, the guest" in prompt and '"id": "t2"' in prompt
-    await play(worker(), seeded, {seq: "nothing" for seq in range(4, 12)})
+    await play(worker(), seeded, {seq: "nothing" for seq in range(7, 15)})
     assert len(fake.calls) == 2
 
 
@@ -284,9 +285,9 @@ async def test_excitement_triggers_are_spaced_the_same_way(
     await seeded.hype(0, 90)
     fake.answers = [said("no", 0.9)] * 2
 
-    await play(cascade, seeded, {seq: "oh wow" for seq in range(1, 6)})
+    await play(cascade, seeded, {seq: "oh wow" for seq in range(1, 9)})
 
-    assert checked_at(await seeded.evaluations()) == [1, 4]
+    assert checked_at(await seeded.evaluations()) == [1, 7]
 
 
 async def test_a_chunk_handled_late_is_spaced_from_the_checks_after_it(
@@ -295,12 +296,12 @@ async def test_a_chunk_handled_late_is_spaced_from_the_checks_after_it(
     await add_alert(database, seeded, await repeating(seeded), 0)
     fake.answers = [said("no", 0.9)] * 2
 
-    chunks = [await seeded.chunk(seq, "the price") for seq in range(1, 9)]
+    chunks = [await seeded.chunk(seq, "the price") for seq in range(1, 12)]
     by_seq = {chunk.seq: chunk for chunk in chunks}
-    for seq in (5, 4, 8):
+    for seq in (5, 4, 11):
         await cascade.on_chunk(by_seq[seq])
 
-    assert checked_at(await seeded.evaluations()) == [5, 8]
+    assert checked_at(await seeded.evaluations()) == [5, 11]
     assert "the price" in fake.calls[1][1]
 
 
@@ -324,7 +325,7 @@ async def test_a_redelivered_chunk_asks_no_model_again_and_alerts_once(
         str(row.id) for row in await alert_rows(database)
     }
     fake.answers = [said("no", 0.9)]
-    await play(cascade, seeded, {3: "so"})
+    await play(cascade, seeded, {6: "so"})
     assert len(fake.calls) == 2
 
 

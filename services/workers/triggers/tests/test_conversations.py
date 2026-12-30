@@ -50,7 +50,7 @@ def same(count: int) -> list[Any]:
     return [said("yes", 0.95, new=False) for _ in range(count)]
 
 
-async def test_one_conversation_gives_one_alert_and_is_judged_every_15_seconds(
+async def test_one_conversation_gives_one_alert_and_is_judged_every_30_seconds(
     seeded: Seeded,
     cascade: Cascade,
     fake: FakeVerifier,
@@ -64,7 +64,7 @@ async def test_one_conversation_gives_one_alert_and_is_judged_every_15_seconds(
     await play(cascade, seeded, range(30))
 
     assert await times(database) == [0.0]
-    assert await judged_at(seeded) == list(range(0, 30, 3))
+    assert await judged_at(seeded) == list(range(0, 30, 6))
     assert strong.calls == []
 
 
@@ -207,7 +207,7 @@ async def test_a_yes_from_the_confirmer_keeps_a_conversation_open(
 
 @pytest.mark.parametrize(
     ("mode", "again", "alerts"),
-    [("mention", 11, 1), ("mention", 12, 2), ("event", 4, 2)],
+    [("mention", 11, 1), ("mention", 12, 2), ("event", 6, 2)],
 )
 async def test_a_different_point_waits_60_seconds_in_a_mentions_conversation(
     seeded: Seeded, cascade: Cascade, database: AsyncEngine, mode: str, again: int, alerts: int

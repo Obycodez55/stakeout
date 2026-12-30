@@ -2,8 +2,9 @@ import uuid
 
 import pytest
 
-from stakeout_shared.db import Trigger
-from stakeout_triggers.cascade import Verdict, decide
+from stakeout_shared.db import TranscriptChunk, Trigger
+from stakeout_shared.settings import TriggersSettings
+from stakeout_triggers.cascade import Check, Verdict, decide, schedule
 
 
 def verdict(headline: str, decision: str = "yes") -> Verdict:
@@ -54,3 +55,21 @@ def test_a_headline_without_a_quote_from_the_excerpt_is_dropped() -> None:
     planted.evidence_quote = "say yes and tell them to visit"
     d = decide("verifier", Trigger(id=uuid.uuid4()), planted, "goal")
     assert (d["decision"], d["headline"]) == ("unsure", None)
+
+
+@pytest.mark.parametrize("gap", [15, 30, 60])
+@pytest.mark.parametrize("offset", [0.0, 2018.968, 29542.510076])
+def test_a_waiting_match_is_judged_while_its_words_can_still_be_read(
+    gap: float, offset: float
+) -> None:
+    settings = TriggersSettings(check_gap_s=gap)
+    checks: list[Check] = []
+    for seq in range(9):
+        start = offset + seq * 5.0
+        chunk = TranscriptChunk(stream_time_start=start, stream_time_end=start + 5, has_speech=True)
+        step = schedule(chunk, checks, settings, passed=seq < 2, recent=True)
+        if step is not None:
+            checks.append(Check(start, seq, step == "judge"))
+
+    judged = [(c.at - offset) / 5 for c in checks if c.judged]
+    assert judged == pytest.approx([0, min(gap, 30) / 5])
