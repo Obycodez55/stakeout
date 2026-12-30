@@ -279,6 +279,41 @@ def test_reroute_compares_conversation_lengths_from_the_stored_answers(
     assert result["unknown"] == {"score": []}
 
 
+@pytest.mark.parametrize(("gap_s", "alerts"), [(60, [0.0]), (15, [0.0, 50.0])])
+def test_reroute_holds_a_different_point_back_as_the_worker_does(
+    gap_s: float, alerts: list[float]
+) -> None:
+    trigger = stored_trigger()
+    trigger.compiled = {**trigger.compiled, "mode": "mention"}
+    new = {"decision": "yes", "confidence": 0.95, "new": True}
+    decisions = {
+        ("r", seq, trigger.id, stage): new for seq in (0, 10) for stage in ("verifier", "confirmer")
+    }
+    settings = TriggersSettings(sweep_s=0, conversation_gap_s=gap_s)
+
+    played = run("a goal", *[""] * 9, "a goal")
+    result = reroute(played, [label("score", 0.0)], {"score": trigger}, decisions, settings)
+
+    assert result["alerts"] == {"score": alerts}
+
+
+def test_reroute_keeps_a_conversation_open_on_the_confirmers_yes() -> None:
+    trigger = stored_trigger()
+    trigger.compiled = {**trigger.compiled, "mode": "mention"}
+    decisions = {}
+    for seq in (0, 18, 36):
+        unsure = {"decision": "unsure", "confidence": 0.8, "new": None}
+        decisions[("r", seq, trigger.id, "verifier")] = unsure
+        yes = {"decision": "yes", "confidence": 0.95, "new": False}
+        decisions[("r", seq, trigger.id, "confirmer")] = yes
+    played = run(*TWICE, *[""] * 17, "a goal")
+
+    settings = TriggersSettings(sweep_s=0)
+    result = reroute(played, [label("score", 0.0)], {"score": trigger}, decisions, settings)
+
+    assert result["alerts"] == {"score": [0.0]}
+
+
 @pytest.mark.parametrize(("level", "alerts"), [(90, [0.0]), (95, [0.0, 90.0])])
 def test_reroute_reads_an_exciting_stretch_from_the_stored_hype(
     level: int, alerts: list[float]

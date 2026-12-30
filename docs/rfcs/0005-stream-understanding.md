@@ -59,7 +59,7 @@ Without the skip, a long conversation full of a trigger's keywords would be judg
 For "tell me when they talk about X", **one conversation is one event**.
 
 - It ends after 2 minutes of `stream_time` without the subject. Code measures this from saved verdicts; the model isn't asked.
-- While it is open, only a clearly different point can alert, and it needs the confirmer.
+- While it is open, only a clearly different point can alert, and it needs the confirmer. It also waits until 60 s after the last alert: on the Starship recording both models called the next sentence of one explanation a different point, and new prompt wording didn't change that.
 - Mention triggers now see their past alerts too. Today only event triggers do.
 - Excitement triggers (`min_hype`) follow the same rule: one exciting stretch is one event, ending after 2 minutes below the trigger's level.
 
@@ -243,6 +243,7 @@ Speech like "Nice" matches no keyword, so nothing would be judged at all. A burs
 - Tests start from saved transcripts where they can, and "before" results come from saved runs.
 - If fewer than 70% of the new hype peaks are real, the 8-person minimum or the strength needed goes up.
 - The 2-minute end of a conversation is compared with 1 minute, and alert checks are run with and without recent speech.
+  - **1 or 2 minutes, compared:** both gave the same alerts on the Starship recording's saved verdicts, so 2 minutes stays. That is one recording with one mention trigger, and 20 to 29 chunks per trigger had no saved verdict to use.
 
 **Test budget: at most $5 for the whole build, with the owner's approval before each paid run.**
 

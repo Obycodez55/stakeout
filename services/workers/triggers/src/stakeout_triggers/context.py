@@ -5,7 +5,7 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from sqlalchemy import ColumnElement, select
+from sqlalchemy import ColumnElement, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from stakeout_shared.db import (
@@ -47,6 +47,8 @@ class History:
     alerted: Sequence[Alerted] = ()
     # None for a trigger that has no conversations
     open: bool | None = None
+    # too soon after an alert in the same conversation for another
+    held: bool = False
 
 
 @dataclass(frozen=True)
@@ -132,6 +134,8 @@ def history_of(
     present: Sequence[tuple[float, float]] | None,
     at: float,
     settings: TriggersSettings,
+    *,
+    mention: bool,
 ) -> History:
     recent = recent_alerts(alerts, at, settings.double_check_s)
     if present is None:
@@ -139,7 +143,8 @@ def history_of(
     current = conversation(alerts, present, at, settings.conversation_end_s)
     # an open conversation can be older than the recent alerts, and the models still compare with it
     shown = sorted({*recent, *current}, key=lambda a: a.at)[-ALERTED_MAX:]
-    return History(shown, bool(current))
+    held = mention and is_recent(current, at, settings.conversation_gap_s)
+    return History(shown, bool(current), held)
 
 
 async def _alerts(
@@ -173,13 +178,16 @@ async def _present(
     said_yes: Sequence[float] = []
     hype: list[tuple[float, float, int]] = []
     if compiled.get("mode") == "mention":
-        yes = {"trigger_id": str(trigger.id), "stage": "verifier", "decision": "yes"}
+        yes = [
+            {"trigger_id": str(trigger.id), "stage": stage, "decision": "yes"}
+            for stage in ("verifier", "confirmer")
+        ]
         said_yes = list(
             await db.scalars(
                 select(TriggerEvaluation.stream_time_start).where(
                     TriggerEvaluation.stream_id == trigger.stream_id,
                     TriggerEvaluation.stream_time_start.between(since, until),
-                    TriggerEvaluation.decisions.contains([yes]),
+                    or_(*(TriggerEvaluation.decisions.contains([y]) for y in yes)),
                 )
             )
         )
@@ -206,5 +214,6 @@ async def load_histories(
         times = [at, *(a.at for a in own)]
         # with no alert there is no conversation to keep open, so nothing more is read
         present = await _present(db, trigger, min(times), max(times)) if own else None
-        histories[trigger.id] = history_of(own, present, at, settings)
+        mention = trigger.compiled.get("mode") == "mention"
+        histories[trigger.id] = history_of(own, present, at, settings, mention=mention)
     return histories

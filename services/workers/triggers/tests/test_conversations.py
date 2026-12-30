@@ -119,6 +119,36 @@ async def test_only_a_yes_with_its_quote_keeps_a_conversation_open(
     assert len(await alert_rows(database)) == alerts
 
 
+async def test_a_yes_from_the_confirmer_keeps_a_conversation_open(
+    seeded: Seeded,
+    cascade: Cascade,
+    fake: FakeVerifier,
+    strong: FakeVerifier,
+    database: AsyncEngine,
+) -> None:
+    await mention(seeded)
+    fake.answers = [said("unsure", 0.8, new=True) for _ in range(16)]
+    strong.answers = [said("yes", 0.95, new=first) for first in [True, *[False] * 15]]
+
+    await play(cascade, seeded, range(0, 61, 4))
+
+    assert await times(database) == [0.0]
+
+
+@pytest.mark.parametrize(
+    ("mode", "again", "alerts"),
+    [("mention", 11, 1), ("mention", 12, 2), ("event", 4, 2)],
+)
+async def test_a_different_point_waits_60_seconds_in_a_mentions_conversation(
+    seeded: Seeded, cascade: Cascade, database: AsyncEngine, mode: str, again: int, alerts: int
+) -> None:
+    await seeded.trigger("price", kind="repeating", mode=mode)
+
+    await play(cascade, seeded, [0, again])
+
+    assert len(await alert_rows(database)) == alerts
+
+
 # chunk 80 is at 400 s: past the double-check period, inside the conversation
 @pytest.mark.parametrize(
     ("first", "second", "newly", "alerts", "confirms"),

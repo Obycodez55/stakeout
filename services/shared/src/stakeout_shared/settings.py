@@ -183,6 +183,8 @@ class TriggersSettings(BaseModel):
     check_gap_s: float = Field(default=15, ge=0)
     # a mention or excitement trigger's conversation ends after this long without its subject
     conversation_end_s: float = Field(default=120, gt=0)
+    # inside a mention's conversation, even a different point alerts no sooner than this
+    conversation_gap_s: float = Field(default=60, ge=0)
     # two alerts from one trigger closer than this in stream time make one
     trigger_gap_s: float = Field(default=15, ge=0)
     # past either cap an alert is saved quietly

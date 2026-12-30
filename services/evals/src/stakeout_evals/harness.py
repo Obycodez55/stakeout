@@ -265,12 +265,14 @@ class Replay:
             self.said_yes[label_id].append(chunk.stream_time_start)
 
     def history(self, label_id: str, chunk: TranscriptChunk) -> History:
+        compiled, at = self.triggers[label_id].compiled, chunk.stream_time_start
         present = present_spans(
-            self.triggers[label_id].compiled,
+            compiled,
             self.said_yes[label_id],
             ((p.window_start, p.window_end, p.score) for p in self.run.hype),
         )
-        return history_of(self.said[label_id], present, chunk.stream_time_start, self.settings)
+        mention = compiled.get("mode") == "mention"
+        return history_of(self.said[label_id], present, at, self.settings, mention=mention)
 
     def fire(self, label_id: str, chunk: TranscriptChunk, d: Mapping[str, Any]) -> None:
         trigger, at = self.triggers[label_id], chunk.stream_time_start
@@ -359,6 +361,7 @@ async def walk(
                 if call_id is not None:
                     result.call_ids.append(call_id)
                 result.decisions.append({**entry, **confirmed})
+                replay.heard(label_id, chunk, confirmed)
                 history = replay.history(label_id, chunk)
                 accepted = settle(confirmed, history, at, settings) == "fire"
                 if accepted:
@@ -510,6 +513,8 @@ def reroute(
             routed = None if verdict is None else settle(verdict, history, at, settings)
             if routed == "escalate":
                 verdict = _stored(decisions, key, "confirmer", history.alerted)
+                if verdict is not None:
+                    replay.heard(label_id, chunk, verdict)
                 routed = None if verdict is None else settle(verdict, history, at, settings)
             if verdict is None:
                 unknown[label_id].append(at)

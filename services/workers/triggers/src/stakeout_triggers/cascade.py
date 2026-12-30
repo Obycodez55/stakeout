@@ -273,6 +273,8 @@ def settle(
     d: dict[str, Any], history: History, at: float, settings: TriggersSettings
 ) -> Literal["fire", "escalate"] | None:
     """What one model's verdict leads to, given the trigger's alerts as they stand now."""
+    if history.held:
+        return None
     # once a conversation has ended, its alerts no longer hold anything back
     alerted = () if history.open is False else history.alerted
     recent = is_recent(alerted, at, settings.double_check_s)
@@ -463,18 +465,30 @@ class Cascade:
             }
             histories = await self._histories(db, list(verdicts), chunk)
         escalated: list[uuid.UUID] = []
+        raced: list[uuid.UUID] = []
         for trigger_id, d in verdicts.items():
             if trigger_id in made:
                 await publish_alert(self.redis, self.bus, made[trigger_id])
                 continue
             routed = settle(d, histories[trigger_id], chunk.stream_time_start, self.settings)
             if routed == "fire":
-                await self._fire(stream, chunk, d)
+                if not await self._fire(stream, chunk, d):
+                    raced.append(trigger_id)
             elif routed == "escalate":
                 if d["trigger_id"] in confirmed:
                     await self._fire_confirmed(stream, chunk, confirmed[d["trigger_id"]])
                 else:
                     escalated.append(trigger_id)
+        if raced:
+            # Another worker alerted while this chunk was judged, so ask again knowing that alert.
+            async with AsyncSession(self.engine) as db:
+                histories = await self._histories(db, raced, chunk)
+            at = chunk.stream_time_start
+            escalated += [
+                i
+                for i in raced
+                if settle(verdicts[i], histories[i], at, self.settings) == "escalate"
+            ]
         if escalated:
             await self._confirm(stream, chunk, escalated)
 
@@ -619,7 +633,7 @@ class Cascade:
         if settle(d, histories[trigger_id], chunk.stream_time_start, self.settings) == "fire":
             await self._fire(stream, chunk, d)
 
-    async def _fire(self, stream: Stream, chunk: TranscriptChunk, d: dict[str, Any]) -> None:
+    async def _fire(self, stream: Stream, chunk: TranscriptChunk, d: dict[str, Any]) -> bool:
         alert = await fire(
             self.engine,
             stream,
@@ -632,8 +646,10 @@ class Cascade:
             quote=d["evidence_quote"],
             seen=d.get("seen", ()),
         )
-        if alert is not None:
-            await publish_alert(self.redis, self.bus, alert)
+        if alert is None:
+            return False
+        await publish_alert(self.redis, self.bus, alert)
+        return True
 
     async def _prefilter(
         self,

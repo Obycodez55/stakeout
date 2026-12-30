@@ -144,6 +144,34 @@ async def test_later_the_verifier_is_enough_and_the_confirmer_decides_what_it_le
     assert len(strong.calls) == confirms
 
 
+@pytest.mark.parametrize(("newly", "alerts"), [(True, [0.0, 20.0]), (False, [0.0])])
+async def test_an_alert_from_another_worker_meanwhile_has_the_chunk_judged_again(
+    seeded: Seeded,
+    cascade: Cascade,
+    strong: FakeVerifier,
+    database: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+    newly: bool,
+    alerts: list[float],
+) -> None:
+    trigger = await repeating(seeded)
+    strong.answers = [said("yes", 0.95, new=newly)]
+    fire = cascade._fire
+
+    async def beaten(*args: Any) -> bool:
+        if not await alert_rows(database):
+            await add_alert(database, seeded, trigger, 0)
+        return await fire(*args)
+
+    monkeypatch.setattr(cascade, "_fire", beaten)
+
+    await play(cascade, seeded, {4: "the price"})
+
+    assert await times(database) == alerts
+    [(_, prompt)] = strong.calls
+    assert "t1 [0:00:00] The price is out" in prompt
+
+
 async def test_with_nothing_to_compare_against_the_new_answer_is_ignored(
     seeded: Seeded, cascade: Cascade, fake: FakeVerifier, database: AsyncEngine
 ) -> None:
