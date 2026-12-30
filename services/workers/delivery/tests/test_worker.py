@@ -16,7 +16,7 @@ from aiogram.exceptions import (
 )
 from aiogram.methods import SendMessage, TelegramMethod
 from redis.asyncio import Redis
-from sqlalchemy import delete, insert, select, update
+from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from stakeout_contracts import Alert
@@ -28,7 +28,7 @@ from stakeout_delivery.worker import (
 )
 from stakeout_shared.bus import ALERTS, publish
 from stakeout_shared.db import Alert as AlertRow
-from stakeout_shared.db import AlertDelivery, Follow, Stream, User
+from stakeout_shared.db import AlertDelivery, Follow, Stream, Trigger, User
 from stakeout_shared.redis import create_redis
 from stakeout_shared.settings import Settings
 from stakeout_testing.support import wait_until
@@ -331,6 +331,110 @@ async def test_an_errored_send_is_never_repeated(
 
     assert len(telegram.sent) == 1
     assert await statuses(database) == [status]
+
+
+async def new_trigger(database: AsyncEngine, alert: Alert) -> uuid.UUID:
+    async with database.begin() as conn:
+        stream = await conn.scalar(
+            select(AlertRow.stream_id).where(AlertRow.id == uuid.UUID(alert.alert_id))
+        )
+        statement = insert(Trigger).values(
+            user_id=uuid.UUID(alert.user_id),
+            stream_id=stream,
+            text="price",
+            compiled={},
+            compiler_version="1",
+            kind="repeating",
+            status="active",
+        )
+        return (await conn.execute(statement.returning(Trigger.id))).scalar_one()
+
+
+async def history(
+    database: AsyncEngine, alert: Alert, trigger: uuid.UUID, *quiet: bool
+) -> list[Alert]:
+    """More alerts like `alert` from one trigger, oldest first."""
+    async with database.begin() as conn:
+        row = dict((await conn.execute(select(AlertRow.__table__).limit(1))).mappings().one())
+        count = await conn.scalar(select(func.count()).select_from(AlertRow)) or 0
+        stored = []
+        for number, is_quiet in enumerate(quiet, start=count + 1):
+            # Ids made in one millisecond don't sort by age, so these are set by hand.
+            key = uuid.UUID(int=(1 << 127) + number)
+            await conn.execute(
+                insert(AlertRow).values(row | {"id": key, "trigger_id": trigger, "quiet": is_quiet})
+            )
+            stored.append(alert.model_copy(update={"alert_id": str(key)}))
+    return stored
+
+
+async def test_a_quiet_alert_is_recorded_as_skipped_and_not_sent(
+    delivery: TelegramDelivery, telegram: FakeTelegram, database: AsyncEngine
+) -> None:
+    alert = await seed(database, quiet=True)
+
+    await delivery.on_alert(alert)
+    await delivery.on_alert(alert)
+
+    assert telegram.sent == []
+    assert await deliveries(database) == [("telegram", str(CHAT_ID), "skipped")]
+
+
+def time_line(message: SendMessage) -> str:
+    return message.text.split("\n")[-2]
+
+
+async def test_the_next_alert_from_a_trigger_counts_the_quiet_ones_since_the_last_loud_one(
+    delivery: TelegramDelivery, telegram: FakeTelegram, database: AsyncEngine
+) -> None:
+    first = await seed(database)
+    trigger = await new_trigger(database, first)
+    other = await new_trigger(database, first)
+    await history(database, first, trigger, True, False, True)
+    await history(database, first, other, True)
+    [_, loud, _] = await history(database, first, trigger, True, False, True)
+
+    await delivery.on_alert(loud)
+
+    [message] = telegram.sent
+    assert time_line(message) == "at 1:02:13 · 15 s ago · 2 more in the app"
+
+
+async def test_an_alert_with_no_quiet_ones_before_it_says_nothing_more(
+    delivery: TelegramDelivery, telegram: FakeTelegram, database: AsyncEngine
+) -> None:
+    first = await seed(database)
+    trigger = await new_trigger(database, first)
+    await history(database, first, trigger, True, False)
+    [next_loud, _] = await history(database, first, trigger, False, True)
+
+    await delivery.on_alert(next_loud)
+
+    assert [time_line(m) for m in telegram.sent] == ["at 1:02:13 · 15 s ago"]
+
+
+async def test_an_alert_without_a_trigger_never_counts_quiet_ones(
+    delivery: TelegramDelivery, telegram: FakeTelegram, database: AsyncEngine
+) -> None:
+    await seed(database, kind="hype", quiet=True, hype_window_start=1)
+    async with database.begin() as conn:
+        row = dict((await conn.execute(select(AlertRow.__table__))).mappings().one())
+        key = uuid.UUID(int=1 << 127)
+        await conn.execute(
+            insert(AlertRow).values(row | {"id": key, "quiet": False, "hype_window_start": 2})
+        )
+    alert = Alert(
+        alert_id=str(key),
+        user_id=str(row["user_id"]),
+        stream_id="yt:x",
+        kind="hype",
+        stream_time=1,
+        created_at=NOW,
+    )
+
+    await delivery.on_alert(alert)
+
+    assert [time_line(m) for m in telegram.sent] == ["at 1:02:13 · 15 s ago"]
 
 
 @pytest.fixture

@@ -5,7 +5,11 @@ import { expect, type Page } from "@playwright/test";
 import { env } from "../playwright.config";
 
 /** Runs one of the seeding scripts here against the stack under test. */
-export function seed(script: "moments.py" | "hype.py", streamId: string, rows: unknown[]) {
+export function seed(
+  script: "moments.py" | "hype.py" | "alerts.py",
+  streamId: string,
+  rows: unknown[],
+) {
   execFileSync("uv", ["run", "python", `apps/web/e2e/${script}`, streamId, JSON.stringify(rows)], {
     cwd: "../..",
     env: { ...process.env, ...env },

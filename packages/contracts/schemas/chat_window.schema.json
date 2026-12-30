@@ -44,6 +44,16 @@
       "type": "integer",
       "minimum": 0
     },
+    "people_60s": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Different people who chatted in the 60 s ending with this window; left out until a full 60 s of chat has been held"
+    },
+    "people_20m": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Different people who chatted in the 20 minutes ending with this window; left out until a full 20 minutes of chat has been held"
+    },
     "emote_count": {
       "type": "integer",
       "minimum": 0

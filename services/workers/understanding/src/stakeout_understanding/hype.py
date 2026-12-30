@@ -40,6 +40,7 @@ MAD_SCALE = 1.4826
 MAX_EXPONENT = 700.0
 REPUBLISH_S = 180
 MIN_PACE_S = 1.0
+MINUTE_S = 60
 
 log = structlog.get_logger("stakeout.understanding.hype")
 
@@ -51,6 +52,8 @@ class WindowSignals:
     audio_energy: float | None = None
     moment_density: float | None = None
     speech_pace: float | None = None
+    people_60s: int | None = None
+    people_20m: int | None = None
 
 
 @dataclass(frozen=True)
@@ -98,15 +101,21 @@ def _top_token(counts: Mapping[str, int]) -> str:
 
 
 def window_z(
-    current: WindowSignals, baseline: Sequence[WindowSignals], hype: HypeSettings
+    current: WindowSignals,
+    baseline: Sequence[WindowSignals],
+    hype: HypeSettings,
+    *,
+    recent: Sequence[WindowSignals] = (),
+    minutes: Sequence[WindowSignals] = (),
 ) -> dict[str, tuple[float, float]]:
+    """Recent holds the windows just before the current one, minutes one window every 60 s."""
     min_samples = max(1, hype.warmup_windows // 2)
     out: dict[str, tuple[float, float]] = {}
 
     def z_of(x: float, history: Sequence[float], epsilon: float = hype.epsilon) -> float:
         return robust_z(x, history, epsilon=epsilon, low=hype.clip_low, high=hype.clip_high)
 
-    for name in ("chat_rate", "audio_energy", "moment_density", "speech_pace"):
+    for name in ("audio_energy", "moment_density", "speech_pace"):
         x: float | None = getattr(current, name)
         if x is None:
             continue
@@ -114,6 +123,32 @@ def window_z(
         if len(history) >= min_samples:
             epsilon = hype.count_epsilon if name == "moment_density" else hype.epsilon
             out[name] = (x, z_of(x, history, epsilon))
+
+    if current.people_20m is not None and current.people_20m < hype.min_people_20m:
+        return out
+
+    rates = [b.chat_rate for b in baseline if b.chat_rate is not None]
+    if current.chat_rate is not None and len(rates) >= min_samples:
+        people = current.chat_rate * hype.window_seconds
+        slow = statistics.median(rates) * hype.window_seconds < hype.slow_chat_median_people
+        readings = [m.people_60s for m in minutes if m.people_60s is not None]
+        if slow and current.people_60s is not None and len(readings) >= min_samples:
+            rate = current.people_60s / MINUTE_S
+            z = z_of(current.people_60s, readings, hype.count_epsilon)
+        else:
+            rate = current.chat_rate
+            z = z_of(rate, rates)
+            short = [b.chat_rate for b in recent if b.chat_rate is not None]
+            enough = len(short) >= max(1, hype.short_baseline_windows // 2)
+            if enough and people >= hype.short_baseline_min_people:
+                z = max(z, z_of(rate, short))
+        if (
+            slow
+            and current.people_60s is not None
+            and current.people_60s < hype.slow_chat_min_people
+        ):
+            z = min(z, 0.0)
+        out["chat_rate"] = (rate, z)
 
     if current.chat_counts is not None:
         windows = [b.chat_counts for b in baseline if b.chat_counts is not None]
@@ -131,9 +166,14 @@ def window_z(
 
 
 def score_window(
-    current: WindowSignals, baseline: Sequence[WindowSignals], hype: HypeSettings
+    current: WindowSignals,
+    baseline: Sequence[WindowSignals],
+    hype: HypeSettings,
+    *,
+    recent: Sequence[WindowSignals] = (),
+    minutes: Sequence[WindowSignals] = (),
 ) -> Point | None:
-    measured = window_z(current, baseline, hype)
+    measured = window_z(current, baseline, hype, recent=recent, minutes=minutes)
     point = score_from_z(
         {name: z for name, (_, z) in measured.items()},
         hype.weights.model_dump(),
@@ -173,8 +213,17 @@ def score_windows(
         current = signals.get(w)
         if current is None:
             continue
+        width = hype.window_seconds
         baseline = [signals[s] for s in baseline_starts(w, first, hype) if s in signals]
-        point = score_window(current, baseline, hype)
+        recent_starts = range(w - hype.short_baseline_windows * width, w, width)
+        minute_starts = range(w - MINUTE_S, w - hype.baseline_windows * width - 1, -MINUTE_S)
+        point = score_window(
+            current,
+            baseline,
+            hype,
+            recent=[signals[s] for s in recent_starts if s in signals],
+            minutes=[signals[s] for s in minute_starts if s in signals],
+        )
         if point is not None:
             out[w] = point
     return out
@@ -413,12 +462,16 @@ class HypeMeter:
             late: set[str] = set()
             chat_rate: float | None = None
             chat_counts: dict[str, int] | None = None
+            people_60s: int | None = None
+            people_20m: int | None = None
             rows = chat_rows.get(w)
             if rows is None:
                 if "chat" in present:
                     late |= {"chat_rate", "chat_burst"}
             elif all(r.chat_available for r in rows):
-                chat_rate = sum(r.message_count for r in rows) / width
+                chat_rate = sum(r.unique_authors for r in rows) / width
+                last = max(rows, key=lambda r: r.window_start)
+                people_60s, people_20m = last.people_60s, last.people_20m
                 chat_counts = defaultdict(int)
                 for r in rows:
                     for item in r.top_tokens:
@@ -456,6 +509,8 @@ class HypeMeter:
                 audio_energy=statistics.fmean(audio) if audio else None,
                 moment_density=density,
                 speech_pace=pace,
+                people_60s=people_60s,
+                people_20m=people_20m,
             )
             if late:
                 loaded.late[w] = late

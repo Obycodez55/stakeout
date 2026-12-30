@@ -105,6 +105,11 @@ class HypeSettings(BaseModel):
     hold_seconds: float = Field(default=30, ge=0)
     baseline_windows: int = Field(default=120, ge=1)
     warmup_windows: int = Field(default=18, ge=1)
+    short_baseline_windows: int = Field(default=6, ge=1)
+    short_baseline_min_people: int = Field(default=8, ge=0)
+    slow_chat_median_people: int = Field(default=4, ge=0)
+    slow_chat_min_people: int = Field(default=5, ge=0)
+    min_people_20m: int = Field(default=5, ge=0)
     clip_low: float = -3.0
     clip_high: float = 6.0
     epsilon: float = Field(default=0.1, gt=0)
@@ -171,7 +176,23 @@ class TriggersSettings(BaseModel):
     confirm_confidence: float = Field(default=0.70, ge=0, le=1)
     confirmer_context_s: float = Field(default=60, gt=0)
     expiry_grace_s: float = Field(default=60, ge=0)
+    # speech still waiting to be checked keeps triggers alive for at most this long after the end
+    expiry_max_s: float = Field(default=1800, ge=0)
     min_hype_max_age_s: float = Field(default=60, ge=0)
+    # for this long after a trigger's alert, a second model has to agree that an event is new
+    double_check_s: float = Field(default=300, ge=0)
+    # and the trigger is judged at most this often
+    check_gap_s: float = Field(default=30, ge=0)
+    # a mention or excitement trigger's conversation ends after this long without its subject
+    conversation_end_s: float = Field(default=120, gt=0)
+    # inside a mention's conversation, even a different point alerts no sooner than this
+    conversation_gap_s: float = Field(default=60, ge=0)
+    # two alerts from one trigger closer than this in stream time make one
+    trigger_gap_s: float = Field(default=15, ge=0)
+    # past either cap an alert is saved quietly
+    trigger_per_window: int = Field(default=3, ge=0)
+    trigger_window_s: float = Field(default=300, gt=0)
+    trigger_per_hour: int = Field(default=20, ge=0)
     hype_score: int = Field(default=80, ge=0, le=100)
     hype_quiet_score: int = Field(default=50, ge=0, le=100)
     hype_quiet_s: int = Field(default=180, gt=0)

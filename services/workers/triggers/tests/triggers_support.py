@@ -10,7 +10,7 @@ from sqlalchemy import insert, select
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from stakeout_contracts import Alert, TranscriptChunk
-from stakeout_shared.bus import ALERTS
+from stakeout_shared.bus import ALERTS, PERCEPTION_TRANSCRIPT, publish
 from stakeout_shared.db import Alert as AlertRow
 from stakeout_shared.db import (
     HypePoint,
@@ -19,6 +19,8 @@ from stakeout_shared.db import (
 )
 from stakeout_shared.db import TranscriptChunk as TranscriptRow
 from stakeout_shared.models.base import Completion, Message, Usage
+from stakeout_shared.settings import Settings
+from stakeout_triggers.cascade import GROUP
 
 STREAM_ID = "yt:abc123"
 CAPTURE_ID = "cap-1"
@@ -64,6 +66,7 @@ class FakeVerifier:
                     "reason": "stub",
                     "evidence_quote": word if found else "",
                     "headline": f"{word} is said" if found else "",
+                    "new": True,
                 }
             )
         return {"results": results}
@@ -75,6 +78,17 @@ class FakeVerifier:
 async def published(redis: Redis) -> list[Alert]:
     entries: Any = await redis.xrange(ALERTS)
     return [Alert.model_validate_json(fields[b"data"]) for _, fields in entries]
+
+
+async def queue(redis: Redis, settings: Settings, chunk: TranscriptChunk) -> None:
+    msg_id = f"{chunk.capture_id}:{chunk.seq}"
+    await publish(redis, PERCEPTION_TRANSCRIPT, "TranscriptChunk", msg_id, chunk, settings.bus)
+
+
+async def hand_out(redis: Redis) -> None:
+    """Delivers what is queued to a worker that never finishes it."""
+    await redis.xgroup_create(PERCEPTION_TRANSCRIPT, GROUP, id="0")
+    await redis.xreadgroup(GROUP, "gone", {PERCEPTION_TRANSCRIPT: ">"})
 
 
 async def alert_rows(engine: AsyncEngine) -> list[Any]:
@@ -165,15 +179,20 @@ def verdicts(row: Any, stage: str = "verifier") -> dict[uuid.UUID, str]:
     return {uuid.UUID(d["trigger_id"]): d["decision"] for d in row.decisions if d["stage"] == stage}
 
 
-def answer(id: str, decision: str, quote: str, confidence: float = 0.9) -> dict[str, Any]:
+def answer(
+    id: str, decision: str, quote: str, confidence: float = 0.9, new: bool | None = None
+) -> dict[str, Any]:
     return {
         "id": id,
         "decision": decision,
         "confidence": confidence,
         "reason": "r",
         "evidence_quote": quote,
+        **({} if new is None else {"new": new}),
     }
 
 
-def said(decision: str, confidence: float, quote: str = "price") -> dict[str, Any]:
-    return {"results": [answer("t1", decision, quote, confidence)]}
+def said(
+    decision: str, confidence: float, quote: str = "price", new: bool | None = None
+) -> dict[str, Any]:
+    return {"results": [answer("t1", decision, quote, confidence, new)]}

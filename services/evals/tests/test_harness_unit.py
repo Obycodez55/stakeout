@@ -2,6 +2,8 @@ import json
 import uuid
 from typing import Any
 
+import pytest
+
 from stakeout_evals.harness import Run, prefilter, rehype, reroute, verifier_calls, walk
 from stakeout_evals.labels import HypePeakLabel, Labels, Occurrence, TriggerLabel
 from stakeout_evals.report import TriggerRecord
@@ -125,7 +127,6 @@ def stored_trigger() -> Trigger:
         id=uuid.uuid4(),
         compiled=record("score", "goal").compiled,
         kind="repeating",
-        cooldown_s=120,
     )
 
 
@@ -144,7 +145,8 @@ def test_reroute_re_decides_from_the_stored_answers_and_names_what_it_cannot() -
 
     loose = reroute(a_run, labels, {"score": trigger}, decisions, SETTINGS)
     assert loose["alerts"] == {"score": [0.0]}
-    assert loose["unknown"] == {"score": []}
+    # the match at 10 s waited, and the run ended before the stored worker judged it
+    assert loose["unknown"] == {"score": [10.0]}
 
     strict = TriggersSettings(confirm_confidence=0.8)
     result = reroute(a_run, labels, {"score": trigger}, decisions, strict)
@@ -179,3 +181,170 @@ async def test_a_re_run_checks_without_a_keyword_every_30_seconds_as_the_worker_
 
     assert result.alerts == {"fail": [25.0]}
     assert verifier_calls(played, records, TriggersSettings(sweep_s=0)) == 0
+
+
+class Saying(Judge):
+    """Answers yes to every question, taking each call's `new` from a list."""
+
+    def __init__(self, *new: bool | None) -> None:
+        super().__init__()
+        self.new = list(new)
+
+    async def generate_structured(self, role: str, prompt: str, *_: Any, **kwargs: Any) -> Any:
+        self.roles.append(role)
+        self.prompts.append(prompt)
+        asked = [json.loads(line) for line in prompt.splitlines() if line.startswith('{"id"')]
+        new = self.new.pop(0)
+        results = [
+            {
+                "id": q["id"],
+                "decision": "yes",
+                "confidence": 0.95,
+                "reason": "",
+                "evidence_quote": "goal",
+                "new": new,
+            }
+            for q in asked
+        ]
+        return Structured(VerifierOutput.model_validate({"results": results}), uuid.uuid4())
+
+
+async def replayed(played: Run, judge: Judge, settings: TriggersSettings = SETTINGS) -> Any:
+    labels, records = [label("score", 0.0)], [record("score", "goal", kind="repeating")]
+    return await walk(played, labels, records, judge, settings, nothing_reported)  # type: ignore[arg-type]
+
+
+async def test_a_re_run_judges_every_30_seconds_after_an_alert_and_takes_both_models_word() -> None:
+    judge = Saying(None, True, True, True, False)
+
+    result = await replayed(run(*["a goal"] * 13), judge)
+
+    # judged at 0, 30 and 60 s; the later two go to the confirmer
+    assert judge.roles == ["verifier", "verifier", "confirmer", "verifier", "confirmer"]
+    assert result.alerts == {"score": [0.0, 30.0]}
+    assert "<alerted" in judge.prompts[1]
+
+
+async def test_a_re_run_judges_a_match_left_waiting_at_the_end_as_the_worker_does() -> None:
+    judge = Saying(None, True, True)
+
+    result = await replayed(run("a goal", "a goal", "hm"), judge, TriggersSettings(sweep_s=0))
+
+    assert judge.roles == ["verifier", "verifier", "confirmer"]
+    assert [d["at"] for d in result.decisions] == [0.0, 5.0, 5.0]
+
+
+async def test_a_re_run_saves_alerts_past_the_cap_as_quiet() -> None:
+    settings = TriggersSettings(double_check_s=0, trigger_per_window=2)
+
+    result = await replayed(run(*["a goal"] * 10), Saying(*[True] * 10), settings)
+
+    assert result.alerts == {"score": [0.0, 15.0, 30.0, 45.0]}
+    assert result.quiet == {"score": [30.0, 45.0]}
+
+
+def mention(label_id: str, keyword: str) -> TriggerRecord:
+    made = record(label_id, keyword, kind="repeating")
+    assert made.compiled is not None
+    return made.model_copy(update={"compiled": {**made.compiled, "mode": "mention"}})
+
+
+# talk at 0 s and again at 90 s, with silence between
+TWICE = ("a goal", *[""] * 17, "a goal")
+
+
+@pytest.mark.parametrize(("end_s", "alerts"), [(60, [0.0, 90.0]), (120, [0.0])])
+async def test_a_re_run_ends_a_conversation_as_the_worker_does(
+    end_s: float, alerts: list[float]
+) -> None:
+    settings = TriggersSettings(sweep_s=0, conversation_end_s=end_s)
+
+    result = await walk(
+        run(*TWICE),
+        [label("score", 0.0)],
+        [mention("score", "goal")],
+        Saying(False, False),  # type: ignore[arg-type]
+        settings,
+        nothing_reported,
+    )
+
+    assert result.alerts == {"score": alerts}
+
+
+@pytest.mark.parametrize(("end_s", "alerts"), [(60, [0.0, 90.0]), (120, [0.0])])
+def test_reroute_compares_conversation_lengths_from_the_stored_answers(
+    end_s: float, alerts: list[float]
+) -> None:
+    trigger = stored_trigger()
+    trigger.compiled = {**trigger.compiled, "mode": "mention"}
+    decisions = {}
+    for seq in (0, 18):
+        verdict = {"decision": "yes", "confidence": 0.95, "new": False}
+        decisions[("r", seq, trigger.id, "verifier")] = verdict
+    settings = TriggersSettings(sweep_s=0, conversation_end_s=end_s)
+
+    result = reroute(run(*TWICE), [label("score", 0.0)], {"score": trigger}, decisions, settings)
+
+    assert result["alerts"] == {"score": alerts}
+    assert result["unknown"] == {"score": []}
+
+
+@pytest.mark.parametrize(("gap_s", "alerts"), [(60, [0.0]), (15, [0.0, 50.0])])
+def test_reroute_holds_a_different_point_back_as_the_worker_does(
+    gap_s: float, alerts: list[float]
+) -> None:
+    trigger = stored_trigger()
+    trigger.compiled = {**trigger.compiled, "mode": "mention"}
+    new = {"decision": "yes", "confidence": 0.95, "new": True}
+    decisions = {
+        ("r", seq, trigger.id, stage): new for seq in (0, 10) for stage in ("verifier", "confirmer")
+    }
+    settings = TriggersSettings(sweep_s=0, conversation_gap_s=gap_s)
+
+    played = run("a goal", *[""] * 9, "a goal")
+    result = reroute(played, [label("score", 0.0)], {"score": trigger}, decisions, settings)
+
+    assert result["alerts"] == {"score": alerts}
+
+
+def test_reroute_keeps_a_conversation_open_on_the_confirmers_yes() -> None:
+    trigger = stored_trigger()
+    trigger.compiled = {**trigger.compiled, "mode": "mention"}
+    decisions = {}
+    for seq in (0, 18, 36):
+        unsure = {"decision": "unsure", "confidence": 0.8, "new": None}
+        decisions[("r", seq, trigger.id, "verifier")] = unsure
+        yes = {"decision": "yes", "confidence": 0.95, "new": False}
+        decisions[("r", seq, trigger.id, "confirmer")] = yes
+    played = run(*TWICE, *[""] * 17, "a goal")
+
+    settings = TriggersSettings(sweep_s=0)
+    result = reroute(played, [label("score", 0.0)], {"score": trigger}, decisions, settings)
+
+    assert result["alerts"] == {"score": [0.0]}
+
+
+@pytest.mark.parametrize(
+    ("level", "newly", "alerts"),
+    [(90, True, [0.0]), (95, True, [0.0, 90.0]), (95, False, [0.0])],
+)
+def test_reroute_reads_an_exciting_stretch_from_the_stored_hype(
+    level: int, newly: bool, alerts: list[float]
+) -> None:
+    trigger = stored_trigger()
+    trigger.compiled = {**trigger.compiled, "min_hype": level}
+    decisions = {}
+    for seq in (0, 18):
+        verdict = {"decision": "yes", "confidence": 0.95}
+        decisions[("r", seq, trigger.id, "verifier")] = {**verdict, "new": newly}
+        decisions[("r", seq, trigger.id, "confirmer")] = {**verdict, "new": False}
+    played = run(*TWICE)
+    played.hype.extend(
+        HypePoint(window_start=start, window_end=start + 10, score=90, components={})
+        for start in range(0, 100, 10)
+    )
+    settings = TriggersSettings(sweep_s=0, conversation_end_s=60, double_check_s=0)
+
+    result = reroute(played, [label("score", 0.0)], {"score": trigger}, decisions, settings)
+
+    assert result["alerts"] == {"score": alerts}

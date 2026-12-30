@@ -61,7 +61,9 @@ class TriggerRequest(BaseModel):
 class TriggerPatch(BaseModel):
     text: TriggerText | None = None
     kind: Kind | None = None
-    cooldown_s: int | None = Field(None, ge=COOLDOWN_MIN_S, le=COOLDOWN_MAX_S)
+    cooldown_s: int | None = Field(
+        None, ge=COOLDOWN_MIN_S, le=COOLDOWN_MAX_S, json_schema_extra={"deprecated": True}
+    )
     status: str | None = None
 
 
@@ -72,7 +74,7 @@ class TriggerOut(BaseModel):
     compiled: dict[str, Any]
     compiler_version: str
     kind: str
-    cooldown_s: int
+    cooldown_s: int = Field(json_schema_extra={"deprecated": True})
     status: str
     last_fired_stream_time: float | None
     created_at: datetime

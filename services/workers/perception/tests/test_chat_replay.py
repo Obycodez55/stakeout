@@ -192,6 +192,25 @@ async def test_a_window_of_a_set_without_chat_is_stored_unavailable(
     )
 
 
+@pytest.mark.usefixtures("consuming")
+async def test_replayed_windows_count_the_people_of_the_last_minute_once(
+    database: AsyncEngine, redis: Redis, settings: Settings
+) -> None:
+    await add_replay_stream(database)
+    for i in range(7):
+        await send(redis, settings, window(i * 10, ["hi"] * (3 if i == 6 else 2)))
+    await send(redis, settings, window(50, ["someone", "else", "again", "now"]))
+    published: list[ChatWindow] = await eventually(
+        lambda: read_history(redis, PERCEPTION_CHAT, ChatWindow), lambda msgs: len(msgs) == 8
+    )
+
+    rows = await stored(database, STREAM_ID)
+    assert [r.people_60s for r in rows] == [None] * 5 + [2, 3]
+    assert [r.people_20m for r in rows] == [None] * 7
+    assert published[-1] == published[5]
+    assert await redis.xlen(dlq_stream("perception")) == 0
+
+
 async def add_recorded_stream(engine: AsyncEngine) -> uuid.UUID:
     pk = uuid7()
     async with engine.begin() as conn:

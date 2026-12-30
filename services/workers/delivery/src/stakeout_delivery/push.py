@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
 
 from stakeout_contracts import Alert
-from stakeout_delivery.worker import DeliveryLog, message_lines
+from stakeout_delivery.worker import DeliveryLog, message_lines, skip_event
 from stakeout_shared.bus import ALERTS, consume
 from stakeout_shared.db import (
     CHANNEL_PUSH,
@@ -59,8 +59,8 @@ def new_vapid_keys() -> tuple[str, str]:
     return _base64url(public), _base64url(private)
 
 
-def _payload(alert: AlertRow, now: datetime) -> str:
-    body = "\n".join(message_lines(alert, now))
+def _payload(alert: AlertRow, now: datetime, more: int) -> str:
+    body = "\n".join(message_lines(alert, now, more))
     return json.dumps(
         {
             "alert_id": str(alert.id),
@@ -109,19 +109,22 @@ class PushDelivery:
         if not subscriptions:
             return
         wanted = await self.log.wanted(alert)
+        more = await self.log.quiet_before(alert)
         results = await asyncio.gather(
-            *(self._send(alert, subscription, wanted) for subscription in subscriptions),
+            *(self._send(alert, subscription, wanted, more) for subscription in subscriptions),
             return_exceptions=True,
         )
         for result in results:
             if isinstance(result, BaseException):
                 raise result
 
-    async def _send(self, alert: AlertRow, subscription: PushSubscription, wanted: bool) -> None:
+    async def _send(
+        self, alert: AlertRow, subscription: PushSubscription, wanted: bool, more: int
+    ) -> None:
         target = str(subscription.id)
         now = self.now()
         stale = (now - alert.source_created_at).total_seconds() > self.max_alert_age_s
-        skip = stale or not wanted
+        skip = alert.quiet or stale or not wanted
         claim = await self.log.claim(
             alert.id, target, DELIVERY_SKIPPED if skip else DELIVERY_SENDING
         )
@@ -129,8 +132,7 @@ class PushDelivery:
             await self.log.settle_earlier(alert.id, target)
             return
         if skip:
-            event = "delivery.skipped_stale" if stale else "delivery.skipped_off"
-            log.info(event, alert_id=str(alert.id))
+            log.info(skip_event(alert, stale), alert_id=str(alert.id))
             return
         # Only the status or the exception's type is kept: messages can hold the endpoint.
         try:
@@ -140,7 +142,7 @@ class PushDelivery:
                         "endpoint": subscription.endpoint,
                         "keys": {"p256dh": subscription.p256dh, "auth": subscription.auth},
                     },
-                    data=_payload(alert, now),
+                    data=_payload(alert, now, more),
                     vapid_private_key=self.vapid,
                     vapid_claims={"sub": self.subject},
                     ttl=TTL_SECONDS,

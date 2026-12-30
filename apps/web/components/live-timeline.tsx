@@ -149,7 +149,7 @@ export function LiveTimeline({
       >
         <JumpNotice selection={selection} onNearest={showNearest} />
       </HypeGraph>
-      {children && <div className="mb-6">{children}</div>}
+      {children && <div className="mb-6 space-y-6">{children}</div>}
       <ScrollAnchor listRef={list}>
         {data.items.length ? (
           <ol className="space-y-3">

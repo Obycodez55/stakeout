@@ -21,3 +21,6 @@ class Alert(BaseModel):
         float, Field(description="The moment the alert is about, in seconds of stream time", ge=0.0)
     ]
     created_at: Annotated[AwareDatetime, Field(description="When the alert was stored (UTC)")]
+    quiet: Annotated[
+        bool | None, Field(description="Shown in the app without notifying anyone")
+    ] = False

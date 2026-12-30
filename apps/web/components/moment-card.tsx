@@ -67,7 +67,13 @@ export function MomentCard({ moment, broadcastStartedAt, onRate, selected }: Pro
         </blockquote>
       )}
       <div className="flex flex-wrap items-center gap-2">
-        <WatchLink moment={moment} broadcastStartedAt={broadcastStartedAt} />
+        {moment.deep_link && (
+          <WatchLink
+            link={moment.deep_link}
+            streamTime={moment.stream_time_start}
+            broadcastStartedAt={broadcastStartedAt}
+          />
+        )}
         <Votes rating={moment.my_rating} onRate={onRate} />
       </div>
     </article>
@@ -123,18 +129,25 @@ function Votes({ rating, onRate }: { rating: number | null; onRate: Props["onRat
   );
 }
 
-function WatchLink({ moment, broadcastStartedAt }: Pick<Props, "moment" | "broadcastStartedAt">) {
-  if (!moment.deep_link) return null;
+export function WatchLink({
+  link,
+  streamTime,
+  broadcastStartedAt,
+}: {
+  link: string;
+  streamTime: number;
+  broadcastStartedAt: string | null;
+}) {
   return (
     <a
-      href={moment.deep_link}
+      href={link}
       target="_blank"
       rel="noreferrer"
       className="inline-block text-sm font-medium underline underline-offset-4"
       // "12 min ago" is older by the time the browser renders it than when the server did.
       suppressHydrationWarning
     >
-      {linkLabel(moment.deep_link, moment.stream_time_start, broadcastStartedAt)}
+      {linkLabel(link, streamTime, broadcastStartedAt)}
     </a>
   );
 }

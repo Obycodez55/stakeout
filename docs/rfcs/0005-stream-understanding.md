@@ -50,8 +50,8 @@ Today a trigger inside its wait is skipped before any model sees the speech. Tha
 
 Without the skip, a long conversation full of a trigger's keywords would be judged with every 5 s of speech. So:
 
-- During the double-check period, and while a mention's conversation is open, a trigger is judged **at most once every 15 s**.
-- A keyword match inside those 15 s isn't lost. The trigger stays due and is judged with the first speech after them. Each check reads the last 30 s, so no speech is skipped.
+- During the double-check period, and while a mention's conversation is open, a trigger is judged **at most once every 30 s**. It started at 15 s; the first paid test cost $0.65 an hour on one recording, over the $0.60 limit.
+- A keyword match inside those 30 s isn't lost. The trigger stays due and is judged with the first speech after them, or at the last check that can still read the match. Each check reads the last 30 s, so no speech is skipped.
 - One call still covers every trigger due at that moment.
 
 ### Mention triggers
@@ -59,9 +59,9 @@ Without the skip, a long conversation full of a trigger's keywords would be judg
 For "tell me when they talk about X", **one conversation is one event**.
 
 - It ends after 2 minutes of `stream_time` without the subject. Code measures this from saved verdicts; the model isn't asked.
-- While it is open, only a clearly different point can alert, and it needs the confirmer.
+- While it is open, only a clearly different point can alert, and it needs the confirmer. It also waits until 60 s after the last alert: on the Starship recording both models called the next sentence of one explanation a different point, and new prompt wording didn't change that.
 - Mention triggers now see their past alerts too. Today only event triggers do.
-- Excitement triggers (`min_hype`) follow the same rule: one exciting stretch is one event, ending after 2 minutes below the trigger's level.
+- Excitement triggers (`min_hype`) follow the same rule: one exciting stretch is one event, ending after 2 minutes below the trigger's level. After that, only something the models call new alerts, so a later replay stays silent.
 
 One-time triggers don't change: one alert, then finished.
 
@@ -73,7 +73,7 @@ The model can be wrong, so code limits the damage. All limits are settings, meas
 |---|---|---|
 | Between two alerts from one trigger | 15 s | Dropped |
 | Notifications from one trigger | 3 in 5 minutes | Saved quietly |
-| Trigger notifications to one person from one stream | 20 an hour | Saved quietly |
+| Trigger notifications to one person from one stream | 20 an hour | Saved quietly, except a one-time trigger's alert, which still notifies: it is the only one that trigger sends |
 
 Unprompted alerts keep their limits: hype 15 minutes apart, automatic 10 minutes apart, 2 minutes between the two kinds, 4 an hour.
 
@@ -87,7 +87,7 @@ A quiet alert is saved and shown in the app but doesn't notify anyone.
 
 ### "Your alerts"
 
-The web app has no alert list today. The stream page gets one: headline, quote, time and link, newest first, refreshed every 30 s from the existing `GET /v1/alerts?stream_id`. Quiet alerts are labelled "sent quietly". Someone who only uses Telegram gets the link to the public stream page.
+The web app has no alert list today. The stream page gets one: headline, quote, time and link, newest first, refreshed every 30 s from the existing `GET /v1/alerts?stream_id`. Quiet alerts are labelled "sent quietly". Someone who only uses Telegram reads "N more in the app" with no link: there is no public page listing a person's alerts.
 
 ### `cooldown_s`
 
@@ -243,6 +243,7 @@ Speech like "Nice" matches no keyword, so nothing would be judged at all. A burs
 - Tests start from saved transcripts where they can, and "before" results come from saved runs.
 - If fewer than 70% of the new hype peaks are real, the 8-person minimum or the strength needed goes up.
 - The 2-minute end of a conversation is compared with 1 minute, and alert checks are run with and without recent speech.
+  - **1 or 2 minutes, compared:** both gave the same alerts on the Starship recording's saved verdicts, so 2 minutes stays. That is one recording with one mention trigger, and 20 to 29 chunks per trigger had no saved verdict to use.
 
 **Test budget: at most $5 for the whole build, with the owner's approval before each paid run.**
 
@@ -270,7 +271,7 @@ One run can be lucky, so small improvements stay less certain than larger ones. 
 | **Total** | **$0.44** |
 | **Limit** | **$0.45 on average, $0.60 on any one recording** |
 
-The average has almost no room, so the first paid alert test checks it. A stream that talks about someone's triggers without a break could cost about $0.12 an hour in first checks, plus second opinions. If a recording passes $0.60, the 15 s between checks becomes 30 s.
+The average has almost no room, so the first paid alert test checks it. A stream that talks about someone's triggers without a break could cost about $0.12 an hour in first checks, plus second opinions. If a recording passes $0.60, the 15 s between checks becomes 30 s. One did, at $0.65, so it is now 30 s.
 
 **Speed:** alerts within 20 s p90, and the alert engine's own share within 8 s p90 (measured at 5.8–7.0 s). Alert checks never wait for the story, a title or the chat summary.
 

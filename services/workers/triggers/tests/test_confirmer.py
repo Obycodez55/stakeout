@@ -123,6 +123,8 @@ async def test_a_confirmed_decision_is_stored_and_fires_as_the_confirmer(
         "reason": "stub",
         "evidence_quote": "price",
         "headline": "price is said",
+        "new": True,
+        "seen": [],
     }
     async with database.connect() as conn:
         calls = list(await conn.execute(select(ModelCall).order_by(ModelCall.id)))
@@ -225,7 +227,7 @@ async def test_a_redelivered_chunk_makes_no_second_confirmer_call(
     redis: Redis,
     confirmed: str,
 ) -> None:
-    await seeded.trigger("price", kind="repeating", cooldown_s=120)
+    await seeded.trigger("price", kind="repeating")
     fake.answers = [said("yes", 0.6)]
     strong.answers = [said(confirmed, 0.9)]
     chunk = await seeded.chunk(0, "the price is out")

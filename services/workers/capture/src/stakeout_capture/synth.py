@@ -72,7 +72,7 @@ def synth_chat(patterns: Sequence[tuple[str, int]] = SYNTH_PATTERNS) -> list[Cha
                 ChatLine(
                     id=f"synth-burst-{cut}-{n}",
                     stream_time=stream_time,
-                    author_hash=f"viewer-{n % 12}",
+                    author_hash=f"viewer-{n}",
                     text=BURST_TEXTS[n % len(BURST_TEXTS)],
                     emotes=["KEKW"],
                 )

@@ -236,6 +236,7 @@ class Alert(Base):
     quote: Mapped[str | None] = mapped_column(Text)
     deep_link: Mapped[str | None] = mapped_column(Text)
     decision: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    quiet: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
     source_created_at: Mapped[datetime] = _timestamp()
     created_at: Mapped[datetime] = _timestamp(server_default=func.now())
 
@@ -426,6 +427,8 @@ class ChatWindow(Base):
     chat_available: Mapped[bool] = mapped_column(Boolean)
     message_count: Mapped[int] = mapped_column(Integer)
     unique_authors: Mapped[int] = mapped_column(Integer)
+    people_60s: Mapped[int | None] = mapped_column(Integer)
+    people_20m: Mapped[int | None] = mapped_column(Integer)
     emote_count: Mapped[int] = mapped_column(Integer)
     top_emotes: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
     top_tokens: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)

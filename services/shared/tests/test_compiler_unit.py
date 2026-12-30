@@ -57,31 +57,11 @@ def test_more_than_five_patterns_are_refused() -> None:
         validate_compiled(ok(patterns=["a", "b", "c", "d", "e", "f"]))
 
 
-@pytest.mark.parametrize(("given", "expected"), [(5, 120), (119, 120), (900, 900), (99999, 1800)])
-def test_cooldown_is_clamped(given: int, expected: int) -> None:
-    assert validate_compiled(ok(cooldown_s=given)).cooldown_s == expected
-
-
-def test_a_missing_cooldown_defaults_to_300() -> None:
-    raw = ok()
-    del raw["cooldown_s"]
-    assert validate_compiled(raw).cooldown_s == 300
-
-
-@pytest.mark.parametrize(
-    ("mode", "given", "expected"),
-    [
-        ("mention", 300, 120),
-        ("mention", None, 120),
-        ("mention", 900, 900),
-        ("event", 300, 300),
-        ("event", None, 300),
-    ],
-)
-def test_the_usual_wait_is_shorter_for_a_mention_trigger(
-    mode: str, given: int | None, expected: int
-) -> None:
-    assert validate_compiled(ok(mode=mode, cooldown_s=given)).cooldown_s == expected
+@pytest.mark.parametrize("mode", ["event", "mention"])
+def test_the_compiler_no_longer_chooses_a_cooldown(mode: str) -> None:
+    assert validate_compiled(ok(mode=mode, cooldown_s=900)).cooldown_s == 300
+    assert "cooldown" not in json.dumps(compiler.CompilerOutput.model_json_schema())
+    assert "cooldown" not in compiler.COMPILER_PROMPT
 
 
 def test_empty_keywords_without_min_hype_are_rejected() -> None:
@@ -210,10 +190,10 @@ def models_with(chat: ScriptedChat) -> Models:
 
 
 async def test_compile_returns_the_validated_form() -> None:
-    chat = ScriptedChat([ok(cooldown_s=5)])
+    chat = ScriptedChat([ok()])
     result = await compile_trigger(models_with(chat), "tell me when they announce the price")
     assert isinstance(result, CompiledTrigger)
-    assert result.cooldown_s == 120
+    assert result.cooldown_s == 300
     assert "tell me when they announce the price" in chat.prompts[0]
 
 

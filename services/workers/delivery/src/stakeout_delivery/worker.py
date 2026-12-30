@@ -15,13 +15,14 @@ from aiogram.exceptions import (
 )
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from redis.asyncio import Redis
-from sqlalchemy import and_, delete, func, select, update
+from sqlalchemy import and_, delete, func, select, true, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from stakeout_contracts import Alert
 from stakeout_shared.bus import ALERTS, consume
 from stakeout_shared.db import (
+    ALERT_TRIGGER,
     CHANNEL_PUSH,
     CHANNEL_TELEGRAM,
     DELIVERY_FAILED,
@@ -60,8 +61,8 @@ def _clock(stream_time: float) -> str:
     return f"{hours}:{minutes:02}:{seconds:02}"
 
 
-def _text(alert: AlertRow, now: datetime) -> str:
-    lines = [alert.title, *message_lines(alert, now), alert.deep_link]
+def _text(alert: AlertRow, now: datetime, more: int) -> str:
+    lines = [alert.title, *message_lines(alert, now, more), alert.deep_link]
     return "\n".join(line for line in lines if line)
 
 
@@ -74,6 +75,12 @@ def _vote_buttons(alert_id: uuid.UUID) -> InlineKeyboardMarkup:
             ]
         ]
     )
+
+
+def skip_event(alert: AlertRow, stale: bool) -> str:
+    if alert.quiet:
+        return "delivery.skipped_quiet"
+    return "delivery.skipped_stale" if stale else "delivery.skipped_off"
 
 
 class DeliveryLog:
@@ -96,6 +103,31 @@ class DeliveryLog:
                 .where(AlertRow.id == alert.id)
             )
         return bool(switch)
+
+    async def quiet_before(self, alert: AlertRow) -> int:
+        """Quiet alerts from this one's trigger since the last one that notified."""
+        if alert.kind != ALERT_TRIGGER:
+            return 0
+        # Only older ids are counted, so a redelivery gets the same number.
+        earlier = and_(
+            AlertRow.user_id == alert.user_id,
+            AlertRow.trigger_id == alert.trigger_id,
+            AlertRow.id < alert.id,
+        )
+        last_loud = (
+            select(AlertRow.id)
+            .where(earlier, ~AlertRow.quiet)
+            .order_by(AlertRow.id.desc())
+            .limit(1)
+            .scalar_subquery()
+        )
+        async with self.engine.connect() as conn:
+            count = await conn.scalar(
+                select(func.count())
+                .select_from(AlertRow)
+                .where(earlier, AlertRow.quiet, func.coalesce(AlertRow.id > last_loud, true()))
+            )
+        return count or 0
 
     async def claim(self, alert_id: uuid.UUID, target: str, status: str) -> uuid.UUID | None:
         statement = (
@@ -138,9 +170,11 @@ class DeliveryLog:
         log.info("delivery.finished", delivery_id=str(claim), status=status, error=error)
 
 
-def message_lines(alert: AlertRow, now: datetime) -> list[str]:
+def message_lines(alert: AlertRow, now: datetime, more: int) -> list[str]:
     age = (now - alert.source_created_at).total_seconds()
     when = f"at {_clock(alert.stream_time)} · {_ago(age)}"
+    if more:
+        when += f" · {more} more in the app"
     quote = f"“{alert.quote}”" if alert.quote else None
     return [line for line in (alert.context, quote, when) if line]
 
@@ -175,11 +209,12 @@ class TelegramDelivery:
         alert, chat_id = row
         if chat_id is None:
             return
+        more = await self.log.quiet_before(alert)
         while True:
             await asyncio.sleep(self.not_before.get(chat_id, 0) - time.monotonic())
             now = self.now()
             stale = (now - alert.source_created_at).total_seconds() > self.max_alert_age_s
-            skip = stale or not await self.log.wanted(alert)
+            skip = alert.quiet or stale or not await self.log.wanted(alert)
             claim = await self.log.claim(
                 alert.id, str(chat_id), DELIVERY_SKIPPED if skip else DELIVERY_SENDING
             )
@@ -187,12 +222,11 @@ class TelegramDelivery:
                 await self.log.settle_earlier(alert.id, str(chat_id))
                 return
             if skip:
-                event = "delivery.skipped_stale" if stale else "delivery.skipped_off"
-                log.info(event, alert_id=message.alert_id)
+                log.info(skip_event(alert, stale), alert_id=message.alert_id)
                 return
             try:
                 await self.bot.send_message(
-                    chat_id, _text(alert, now), reply_markup=_vote_buttons(alert.id)
+                    chat_id, _text(alert, now, more), reply_markup=_vote_buttons(alert.id)
                 )
             except TelegramRetryAfter as exc:
                 # Telegram refused it, so the claim goes and the wait happens unclaimed.

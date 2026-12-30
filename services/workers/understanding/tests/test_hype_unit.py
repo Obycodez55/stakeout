@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import pytest
 
 from stakeout_shared.settings import HypeSettings
@@ -216,3 +218,107 @@ def test_one_moment_on_a_quiet_stream_does_not_read_as_a_peak() -> None:
 def test_the_hype_window_must_be_a_multiple_of_the_chat_window() -> None:
     with pytest.raises(ValueError, match="multiple"):
         HypeSettings(window_seconds=15)
+
+
+def chat(people: int, *, minute: int | None = None, twenty: int | None = 200) -> WindowSignals:
+    return WindowSignals(
+        chat_rate=people / HYPE.window_seconds,
+        chat_counts={"lol": people},
+        people_60s=minute,
+        people_20m=twenty,
+    )
+
+
+def rate_z(signals: dict[int, WindowSignals], w: int) -> float:
+    return score_windows(signals, 0, [w], HYPE)[w].components["chat_rate"]["z"]
+
+
+def busy_history(early: int, recent: int, now: int) -> dict[int, WindowSignals]:
+    signals = {i * 10: chat(early + i % 7 * 5) for i in range(114)}
+    signals |= {i * 10: chat(recent + i % 2) for i in range(114, 120)}
+    signals[1200] = chat(now)
+    return signals
+
+
+def test_a_burst_after_a_calm_minute_counts_even_when_the_last_twenty_were_louder() -> None:
+    signals = busy_history(early=25, recent=10, now=45)
+    assert rate_z(signals, 1200) == HYPE.clip_high
+
+
+def test_the_higher_of_the_two_comparisons_is_used() -> None:
+    signals = busy_history(early=5, recent=60, now=62)
+    assert rate_z(signals, 1200) > 2
+
+
+@pytest.mark.parametrize(("people", "counts"), [(8, True), (7, False)])
+def test_the_one_minute_comparison_needs_eight_people(people: int, counts: bool) -> None:
+    signals = {i * 10: chat(6 + i % 5 * 4) for i in range(114)}
+    signals |= {i * 10: chat(4) for i in range(114, 120)}
+    signals[1200] = chat(people)
+    assert (rate_z(signals, 1200) > 2) is counts
+
+
+def slow_history(minute_now: int, *, minute_before: int = 6) -> dict[int, WindowSignals]:
+    signals = {i * 10: chat(1 + i % 2, minute=minute_before + i // 6 % 2) for i in range(120)}
+    signals[1200] = chat(2, minute=minute_now)
+    return signals
+
+
+def test_a_slow_chat_is_counted_over_the_last_minute() -> None:
+    signals = slow_history(20)
+    point = score_windows(signals, 0, [1200], HYPE)[1200]
+    assert point.components["chat_rate"]["z"] == HYPE.clip_high
+    assert point.components["chat_rate"]["raw"] == pytest.approx(20 / 60)
+    assert point.components["chat_burst"]["raw"] == 2
+
+
+def test_a_slow_chat_ignores_one_extra_person_in_ten_seconds() -> None:
+    signals = slow_history(7)
+    signals[1200] = chat(3, minute=7)
+    assert rate_z(signals, 1200) < 1
+
+
+@pytest.mark.parametrize(("people", "raises"), [(5, True), (4, False)])
+def test_a_slow_chat_needs_five_people_in_the_minute_to_raise_the_score(
+    people: int, raises: bool
+) -> None:
+    signals = slow_history(people, minute_before=1)
+    assert (rate_z(signals, 1200) > 0) is raises
+
+
+def test_a_chat_with_a_median_of_four_people_is_not_slow() -> None:
+    signals = {i * 10: chat(4, minute=10) for i in range(120)}
+    signals[1200] = chat(4, minute=60)
+    assert rate_z(signals, 1200) == 0
+
+
+def test_fewer_than_five_people_in_twenty_minutes_drops_both_chat_signals() -> None:
+    baseline = [
+        WindowSignals(chat_rate=0.1, chat_counts={"lol": 1}, audio_energy=-40.0 - i % 3)
+        for i in range(20)
+    ]
+    current = WindowSignals(
+        chat_rate=0.4, chat_counts={"lol": 30}, audio_energy=-20.0, people_20m=4
+    )
+    point = score_window(current, baseline, HYPE)
+    assert point is not None
+    assert set(point.components) == {"audio_energy"}
+    five = replace(current, people_20m=5)
+    point = score_window(five, baseline, HYPE)
+    assert point is not None
+    assert set(point.components) == {"audio_energy", "chat_rate", "chat_burst"}
+
+
+def test_without_the_new_counts_a_slow_chat_is_scored_on_ten_second_counts() -> None:
+    signals = {i * 10: chat(1 + i % 2, twenty=None) for i in range(120)}
+    signals[1200] = chat(6, twenty=None)
+    point = score_windows(signals, 0, [1200], HYPE)[1200]
+    assert point.components["chat_rate"]["z"] > 2
+    assert point.components["chat_rate"]["raw"] == pytest.approx(0.6)
+
+
+def test_a_slow_chat_with_too_few_earlier_minutes_falls_back_to_ten_second_counts() -> None:
+    signals = {i * 10: chat(1 + i % 2, minute=6) for i in range(40)}
+    signals[400] = chat(6, minute=20)
+    point = score_windows(signals, 0, [400], HYPE)[400]
+    assert point.components["chat_rate"]["raw"] == pytest.approx(0.6)

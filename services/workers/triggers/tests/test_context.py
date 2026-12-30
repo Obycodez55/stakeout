@@ -98,7 +98,7 @@ async def test_both_stages_are_told_of_alerts_however_recent(
     strong: FakeVerifier,
     database: AsyncEngine,
 ) -> None:
-    trigger = await seeded.trigger("price", kind="repeating", cooldown_s=1)
+    trigger = await seeded.trigger("price", kind="repeating")
     await add_alert(database, seeded, trigger, 190)
     fake.answers = [
         {
@@ -121,16 +121,17 @@ async def test_both_stages_are_told_of_alerts_however_recent(
         assert '"already_alerted": ["0:03:10"]' in prompt
 
 
-async def test_a_mention_trigger_is_not_told_of_its_alerts(
+async def test_a_mention_trigger_is_told_of_its_alerts_too(
     seeded: Seeded, cascade: Cascade, fake: FakeVerifier, database: AsyncEngine
 ) -> None:
-    trigger = await seeded.trigger("price", kind="repeating", cooldown_s=1, mode="mention")
+    trigger = await seeded.trigger("price", kind="repeating", mode="mention")
     await add_alert(database, seeded, trigger, 190)
 
     await cascade.on_chunk(await seeded.chunk(40, "the price"))
 
     [(_, prompt)] = fake.calls
-    assert "<alerted" not in prompt and '"mode": "mention"' in prompt
+    assert block(prompt, "alerted") == "t1 [0:03:10] the price was out"
+    assert '"mode": "mention"' in prompt
 
 
 async def test_a_quote_found_only_in_the_context_does_not_fire(

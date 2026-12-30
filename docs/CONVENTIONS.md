@@ -125,7 +125,7 @@ Rules every part of the codebase follows without re-deciding them each time. The
 - `occurrences` is required. `at` is the `HH:MM:SS` stream time the event is first said; an alert counts when its `stream_time` is between `early_s` before it (default 5) and `late_s` after it (default 60). Speed is reported separately, so a late alert is slow, not wrong.
 - `recaps` (optional) marks later retellings, each `{at}` (30 s either side) or `{start, end}`, so a false alert there is reported as a recap.
 - `"occurrences": []` is a negative case: any alert from it is false. Include some.
-- Label every occurrence, since an alert on an unlabeled one counts as false. A trigger fires once unless the compiler makes it repeating, and then at most once per cooldown (two minutes or more), so write one-time events, or label occurrences further apart than the cooldown.
+- Label every occurrence, since an alert on an unlabeled one counts as false. A trigger fires once unless the compiler makes it repeating, and then once for each thing the models call new, so label each separate event, including the outcome of an attempt, and not its replays.
 - A set may hold at most 10 triggers, the per-user limit on a stream.
 
 To score a set, with `AUTH__JWT_SECRET` set in `.env`, the model profile and provider keys chosen there, and the stack running in one terminal (`just db-upgrade` once, then `just dev`):
@@ -138,14 +138,14 @@ just eval-score <run-id>                     # rescore after editing times, with
 just replay-clean --set my-set --yes
 ```
 
-`eval-score` reuses the run's alerts, so a changed trigger text or a new trigger needs a fresh `just eval`. The run fails below 0.80 precision or 0.70 recall across its triggers, above 20 s moment-to-alert (p90, realtime pace only), or when under half of its automatic and hype alerts are within 60 s of a labeled moment or hype peak. Every run needs `AUTH__JWT_SECRET` and the triggers worker, with or without trigger labels. The report in `evals/results/<set>/<run-id>.json` holds each trigger's compiled form, to tell a compiler miss from a cascade miss. Use the default realtime pace for numbers you keep: with `--pace fast` there is no moment-to-alert time, latency includes queueing, and triggers can expire before a slow model catches up.
+`eval-score` reuses the run's alerts, so a changed trigger text or a new trigger needs a fresh `just eval`. The run fails below 0.80 precision or 0.70 recall across its triggers, above 20 s moment-to-alert (p90, realtime pace only), or when under half of its automatic and hype alerts are within 60 s of a labeled moment or hype peak. Every run needs `AUTH__JWT_SECRET` and the triggers worker, with or without trigger labels. The report in `evals/results/<set>/<run-id>.json` holds each trigger's compiled form, to tell a compiler miss from a cascade miss. Use the default realtime pace for numbers you keep: with `--pace fast` there is no moment-to-alert time, latency includes queueing, and a model more than 30 minutes behind when the replay ends loses the rest, because triggers expire then (`TRIGGERS__EXPIRY_MAX_S`).
 
 To compare a fix without replaying, these read one stored run's rows and change nothing:
 
 ```bash
 uv run stakeout-evals prefilter my-set --run <run-id> --compiled <report.json>   # which chunks pass, $0
 uv run stakeout-evals rejudge my-set --run <run-id> --compiled <report.json>     # cascade again, paid; --dry-run counts the calls
-uv run stakeout-evals reroute my-set --run <run-id> --cooldown 600               # TRIGGERS__* thresholds on stored decisions, $0
+uv run stakeout-evals reroute my-set --run <run-id>                              # TRIGGERS__* thresholds on stored decisions, $0
 uv run stakeout-evals hype my-set --run <run-id>                                 # HYPE__* weights on stored signals, $0
 ```
 

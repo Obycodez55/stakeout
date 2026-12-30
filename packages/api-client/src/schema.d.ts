@@ -479,6 +479,8 @@ export interface components {
             decision: {
                 [key: string]: unknown;
             };
+            /** Quiet */
+            quiet: boolean;
             /**
              * Source Created At
              * Format: date-time
@@ -876,7 +878,10 @@ export interface components {
             compiler_version: string;
             /** Kind */
             kind: string;
-            /** Cooldown S */
+            /**
+             * Cooldown S
+             * @deprecated
+             */
             cooldown_s: number;
             /** Status */
             status: string;
@@ -899,7 +904,10 @@ export interface components {
             text?: string | null;
             /** Kind */
             kind?: ("one_shot" | "repeating") | null;
-            /** Cooldown S */
+            /**
+             * Cooldown S
+             * @deprecated
+             */
             cooldown_s?: number | null;
             /** Status */
             status?: string | null;

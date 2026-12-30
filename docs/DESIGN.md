@@ -90,7 +90,7 @@ The core idea: **the timeline is the product.** Alerts, summaries, Q&A and recap
                                             ▼
                               ┌──────── Trigger engine ────┐
                               │ cheap filters → Haiku → Sonnet│
-                              │ dedupe, cooldowns, confidence │
+                              │ new-or-same, limits, confidence│
                               └─────────────┬───────────────┘
                                             ▼
                       Delivery: companion web app (SSE) · web push · Telegram
@@ -218,7 +218,7 @@ A 0–100 score per ~10-second window, combining (with weights tuned on replays)
 - speech intensity (pace),
 - moment density.
 
-Each signal is a robust z-score against the stream's previous 20 minutes; an unavailable signal is dropped rather than counted as zero, and the weighted sum is mapped onto 0–100 ([RFC 0002](rfcs/0002-m3-chat-hype.md) §4). Scene changes aren't a hype signal.
+Each signal is a robust z-score against the stream's previous 20 minutes. Chat rate counts different people, not messages, takes the higher of that comparison and one with the last minute when enough people are chatting, counts a slow chat over 60 s, and is left out with chat bursts when almost nobody has chatted ([RFC 0005](rfcs/0005-stream-understanding.md) §3). An unavailable signal is dropped rather than counted as zero, and the weighted sum is mapped onto 0–100 ([RFC 0002](rfcs/0002-m3-chat-hype.md) §4). Scene changes aren't a hype signal.
 
 A sharp rise above baseline triggers "Should I tune in?" (with cooldowns).
 
@@ -236,7 +236,7 @@ A sharp rise above baseline triggers "Should I tune in?" (with cooldowns).
 When a user creates a trigger, a strong-tier call compiles it into:
 - keywords/synonyms and patterns for cheap prefiltering (transcript, on-screen text, chat),
 - a precise yes/no question for the verifier,
-- the trigger's type (one-shot or repeating) and a cooldown.
+- the trigger's type (one-shot or repeating).
 
 ### 8.3 Evaluation cascade (per transcript window)
 
@@ -245,7 +245,11 @@ Plain-English triggers read transcript windows directly, not moments; the fuser 
 1. **Prefilter** (no model): keyword/pattern match and hype threshold. Most windows stop here. Every 30 s all word-based triggers go through anyway, for events nobody names.
 2. **Fast-tier verifier:** "Does this evidence satisfy the trigger? Answer yes/no/unsure with a confidence and a one-line reason."
 3. **Strong-tier confirmation** only when the result is unsure or close to the threshold.
-4. **Dedupe and cooldowns:** one event fires one alert; repeating triggers respect a cooldown.
+4. **New or the same:** the verifier and confirmer see the trigger's alerts from the last 30 minutes (at most 10) and say whether this is a different result, a next stage or another instance, or the same event again ([ADR-0008](adr/0008-the-model-decides-what-is-new.md)). For 300 s after an alert both have to say it is new, and the trigger is judged at most once every 30 s; a match in between is judged at the next check, while its words can still be read, or when the capture ends.
+5. **Conversations:** for mention and excitement triggers, one conversation is one event. It lasts until 120 s of stream time pass without the subject: a "yes" from the verifier or the confirmer for a mention, or an "unsure" of at least 0.5 that calls it not new, hype at the trigger's level for excitement. Code measures this from saved verdicts and hype points. While it is open, only a different point alerts, both models have to say it is new, and the 30 s spacing still applies. A mention also stays silent for 60 s after its last alert, because the next sentence of one explanation can pass for a different point. After it ends, a mention's subject alerts again whatever the models say about new. An excitement trigger goes back to step 4, so a replay or recap the models call the same event stays silent.
+6. **Limits:** code drops a second alert from one trigger within 15 s, and saves quietly past 3 notifications per trigger in 5 minutes or 20 per person per stream in an hour. A one-time trigger's alert always notifies, because no later one can ([RFC 0005](rfcs/0005-stream-understanding.md) §1–§2).
+
+When a stream ends, its triggers stay active until its queued speech is checked, for at most 30 minutes. Anything still unchecked then is logged.
 
 ### 8.4 Alert payload
 Title, one-line context, a quote or on-screen text as evidence, stream time, a deep link (e.g. YouTube `?t=` / DVR position), and 👍/👎 buttons for feedback.

@@ -1,5 +1,5 @@
 from stakeout_perception.chat.stats import WindowMessage
-from stakeout_perception.chat.windows import ClosedWindow, WindowAccumulator
+from stakeout_perception.chat.windows import ClosedWindow, PeopleCounter, WindowAccumulator
 
 
 def at(t: float, text: str = "hi", author: str = "a") -> WindowMessage:
@@ -100,3 +100,76 @@ def test_messages_from_the_partial_window_do_not_make_it_available() -> None:
     assert not partial.chat_available
     assert full.stats.message_count == 1
     assert acc.take_late() == 0
+
+
+def test_people_counts_are_left_out_until_a_full_span_has_been_held() -> None:
+    counter = PeopleCounter()
+    counts = [counter.add(i * 10, {"a", f"b{i}"}) for i in range(120)]
+    assert [c[0] for c in counts[:5]] == [None] * 5
+    assert counts[5][0] == 7
+    assert [c[1] for c in counts[:119]] == [None] * 119
+    assert counts[119] == (7, 121)
+    assert counter.add(1200, {"a"}) == (6, 120)
+
+
+def test_someone_chatting_all_minute_is_one_person() -> None:
+    counter = PeopleCounter()
+    for i in range(5):
+        counter.add(i * 10, ["spam"] * 50)
+    assert counter.add(50, ["spam"] * 50)[0] == 1
+
+
+def test_a_window_without_chat_leaves_the_counts_out_until_it_has_passed() -> None:
+    counter = PeopleCounter()
+    for i in range(6):
+        counter.add(i * 10, {"a"})
+    assert counter.add(60, None) == (None, None)
+    after = [counter.add(i * 10, {"a"})[0] for i in range(7, 13)]
+    assert after == [None, None, None, None, None, 1]
+
+
+def test_a_missing_window_is_not_counted_as_an_empty_one() -> None:
+    counter = PeopleCounter()
+    for i in (0, 1, 2, 4, 5):
+        counter.add(i * 10, {"a"})
+    assert counter.add(60, {"a"})[0] is None
+
+
+def test_adding_a_window_again_changes_nothing() -> None:
+    counter = PeopleCounter()
+    for i in range(6):
+        counter.add(i * 10, {f"a{i}"})
+    assert counter.add(50, {"a5"})[0] == 6
+
+
+def test_starting_over_counts_again_without_the_old_windows() -> None:
+    counter = PeopleCounter()
+    for i in range(200, 206):
+        counter.add(i * 10, {"old"})
+    counts = [counter.add(i * 10, {"a", f"b{i}"})[0] for i in range(6)]
+    assert counts == [None] * 5 + [7]
+
+
+def test_closed_windows_carry_the_people_of_the_last_minute() -> None:
+    acc = WindowAccumulator(start_at=0.0)
+    for i in range(6):
+        acc.add(at(i * 10 + 1, author="same"))
+        acc.add(at(i * 10 + 2, author=f"a{i}"))
+    closed = acc.close_ready(75)
+    assert [w.people_60s for w in closed] == [None] * 5 + [7]
+    assert closed[-1].people_20m is None
+
+
+def test_a_restarted_accumulator_leaves_the_people_counts_out() -> None:
+    acc = WindowAccumulator(start_at=47.0, last_closed_end=20)
+    closed = acc.close_ready(105)
+    assert [(w.window_start, w.people_60s) for w in closed] == [
+        (20, None),
+        (30, None),
+        (40, None),
+        (50, None),
+        (60, None),
+        (70, None),
+        (80, None),
+    ]
+    assert acc.close_ready(125)[-1].people_60s == 0
