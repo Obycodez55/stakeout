@@ -10,7 +10,7 @@
 
 **Paste a live link. Walk away. We'll watch it for you.**
 
-The system takes a link to a live stream (YouTube, Twitch, any HLS stream, and, through the browser extension, almost any site), watches it in real time, and turns it into a **structured, searchable timeline of moments**. Users get:
+The system takes a link to a live stream (YouTube, Twitch or any HLS stream), watches it in real time, and turns it into a **structured, searchable timeline of moments**. Users get:
 
 - alerts when things they care about happen (plain-English triggers),
 - "Should I tune in?" alerts when the stream gets exciting,
@@ -47,7 +47,7 @@ The core idea: **the timeline is the product.** Alerts, summaries, Q&A and recap
 ## 3. Goals and non-goals (v1)
 
 ### Goals
-1. Accept YouTube Live, Twitch and raw HLS links (server capture), and any site through the browser extension.
+1. Accept YouTube Live, Twitch and raw HLS links (server capture), and capture YouTube and Twitch through the browser extension as well.
 2. Produce a live moments timeline with timestamps that deep-link into the stream.
 3. Plain-English triggers with high accuracy, plus automatic key-moment alerts.
 4. A hype meter and "Should I tune in?" alerts.
@@ -123,7 +123,7 @@ Downstream stages never know which source produced a segment. Contracts live in 
 
 Every source publishes through one **segment publisher** in `services/shared` (`stakeout_shared.segments`): it uploads the audio and frames to deterministic object keys, builds the `MediaSegment` and publishes it with a deterministic message id (`<stream_id>:<capture_id>:<seq>`). A source only produces chunks and calls it, so keys, ids and dedupe are identical whether a segment came from a replay, server capture or the extension ingest gateway, and republishing the same `seq` is harmless. Consumers dedupe on (`stream_id`, `capture_id`, `seq`): a restarted capture is a new session whose `seq` starts again at 0.
 
-Segment media: audio is cut into exact 5.0 s chunks by sample count (80,000 samples at 16 kHz mono), so `stream_time = offset + seq × 5.0` with no drift; the last chunk may be shorter. Frames are JPEG, longest side 1280 px; a frame belongs to the segment whose `[stream_time, stream_time + duration)` contains it. Server and replay audio is `pcm_s16le` in WAV; Opus is for the extension.
+Segment media: audio is cut into exact 5.0 s chunks by sample count (80,000 samples at 16 kHz mono), so `stream_time = offset + seq × 5.0` with no drift; the last chunk may be shorter. Frames are JPEG, longest side 1280 px; a frame belongs to the segment whose `[stream_time, stream_time + duration)` contains it. All stored audio is `pcm_s16le` in WAV; the extension uploads Opus, which the API decodes before publishing.
 
 ### 5.2 Sources
 
@@ -134,9 +134,10 @@ Segment media: audio is cut into exact 5.0 s chunks by sample count (80,000 samp
 
 **ExtensionCapture** (Chrome first, Manifest V3)
 - The user clicks "Watch this for me" on a stream tab.
-- `chrome.tabCapture` plus an offscreen document captures the tab's audio and video. Audio is re-routed so the user still hears playback. Audio is encoded to Opus and frames are sampled at a low rate.
+- `chrome.tabCapture` plus an offscreen document captures the tab's audio. It is re-routed so the user still hears playback, and encoded to Opus. Frames come with vision, because tab capture sees the whole page. Details in [RFC 0006](rfcs/0006-m6-browser-extension-handover.md).
 - **Quiet mode** (the user's choice): audio isn't re-routed, so the user hears nothing while capture continues, and the stream can sit in a background tab or minimized window. Chrome's capture indicator and our "being watched" indicator stay visible. Quiet means out of the user's way, never hidden from the user or disguised from the platform.
 - A content script reads the canonical stream URL and player position (for `stream_time`).
+- While the server is watching, the extension is on standby: it keeps the last 60 s in memory and sends heartbeats, but uploads no audio.
 - Segments go to the backend over an authenticated WebSocket.
 - A clear "being watched" indicator; only the chosen tab is ever captured.
 
@@ -159,10 +160,10 @@ Segment media: audio is cut into exact 5.0 s chunks by sample count (80,000 samp
 ### 5.3 Arbitration (several sources, one stream)
 
 - A link resolves to one `stream_id`, so all users share one timeline.
-- **One primary source per stream.** Server capture is preferred when it's enabled and healthy; extensions on the same stream send heartbeats only.
-- **Failover:** if the primary stops sending segments for N seconds, the healthiest standby is promoted to primary. Coverage gaps are marked on the timeline.
+- **One primary source per stream,** chosen by a separate arbiter process ([ADR-0009](adr/0009-a-separate-arbiter-chooses-the-capture-source.md)). Server capture is preferred when it's enabled and healthy; extensions on the same stream send heartbeats only.
+- **Failover:** if the primary sends nothing for 15 s, or server capture is switched off, a standby takes over from where the sound ended. The server takes back after 2 steady minutes. Coverage gaps of 10 s or more are marked on the timeline. Details in [RFC 0006](rfcs/0006-m6-browser-extension-handover.md).
 - **Timestamps** always use `stream_time`, so deep links are right regardless of source.
-- **Trust:** extension uploads need an authenticated user, are rate-limited, and are checked for consistency against stream metadata and chat activity. Suspicious sources are demoted.
+- **Trust:** extension uploads need an authenticated user, are rate-limited, and are checked by comparing their loudness, second by second, with the server's. Sources that don't match are demoted, and ones that can't be checked are labelled on the stream page.
 
 ### 5.4 Chat (separate from capture)
 
