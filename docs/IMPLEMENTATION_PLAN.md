@@ -100,13 +100,15 @@ Design and slices: [RFC 0004](rfcs/0004-m5-companion-web-app.md). Accounts stay 
 ## M6 — Browser extension and source handover
 **Demo:** switch server capture off mid-stream; the extension takes over and the timeline keeps going.
 
+Design: [RFC 0006](rfcs/0006-m6-browser-extension-handover.md).
+
 | # | Phase | Build | Done when |
 |---|---|---|---|
 | 6.1 | Extension scaffold | TypeScript contract types (generated, with any runtime validation), WXT (Chrome, Manifest V3), sign-in pairing with the web app, detect stream page, URL and player time | The extension shows the right `stream_id` and time on YouTube and Twitch |
-| 6.2 | Tab capture | `tabCapture` + offscreen document; audio re-routed so playback continues; quiet mode (no re-routing, background tab or minimized window); Opus encoding; frame sampling | Audio and frames captured with playback unaffected; in quiet mode, capture keeps going silently from a background tab, with any pausing or quality drop on YouTube and Twitch measured |
+| 6.2 | Tab capture | `tabCapture` + offscreen document; audio re-routed so playback continues; quiet mode (no re-routing, background tab or minimized window); Opus encoding | Audio captured with playback unaffected; in quiet mode, capture keeps going silently from a background tab, with any pausing or quality drop on YouTube and Twitch measured |
 | 6.3 | Ingest gateway | Authenticated WebSocket endpoint; extension segments become standard `MediaSegment`s | An extension-captured stream produces a timeline like a server capture |
-| 6.4 | Arbitration and failover | One primary source per stream, standby heartbeats, promotion on silence, gaps marked on the timeline | Killing server capture hands over to the extension within seconds |
-| 6.5 | Trust and limits | Per-user and per-stream rate limits; consistency checks; demote suspicious sources | Fake or mismatched uploads are rejected or demoted |
+| 6.4 | Arbitration and failover | One primary source per stream, standby heartbeats, promotion on silence, hand-back to the server, gaps marked on the timeline | Killing the capture worker hands over to the extension within 20 s, and the server takes back after 2 steady minutes |
+| 6.5 | Trust and limits | Per-user and per-stream rate limits; loudness check against the server; demote sources that disagree | Fake or mismatched uploads are rejected or demoted |
 
 ---
 
