@@ -45,7 +45,7 @@ class History:
     """A trigger's past alerts as one check sees them."""
 
     alerted: Sequence[Alerted] = ()
-    # None for a trigger that has no conversations
+    # False only for a mention: its subject coming back alerts even if the models call it the same
     open: bool | None = None
     # too soon after an alert in the same conversation for another
     held: bool = False
@@ -144,7 +144,8 @@ def history_of(
     # an open conversation can be older than the recent alerts, and the models still compare with it
     shown = sorted({*recent, *current}, key=lambda a: a.at)[-ALERTED_MAX:]
     held = mention and is_recent(current, at, settings.conversation_gap_s)
-    return History(shown, bool(current), held)
+    ended = False if mention else None
+    return History(shown, True if current else ended, held)
 
 
 async def _alerts(

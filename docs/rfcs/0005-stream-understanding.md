@@ -61,7 +61,7 @@ For "tell me when they talk about X", **one conversation is one event**.
 - It ends after 2 minutes of `stream_time` without the subject. Code measures this from saved verdicts; the model isn't asked.
 - While it is open, only a clearly different point can alert, and it needs the confirmer. It also waits until 60 s after the last alert: on the Starship recording both models called the next sentence of one explanation a different point, and new prompt wording didn't change that.
 - Mention triggers now see their past alerts too. Today only event triggers do.
-- Excitement triggers (`min_hype`) follow the same rule: one exciting stretch is one event, ending after 2 minutes below the trigger's level.
+- Excitement triggers (`min_hype`) follow the same rule: one exciting stretch is one event, ending after 2 minutes below the trigger's level. After that, only something the models call new alerts, so a later replay stays silent.
 
 One-time triggers don't change: one alert, then finished.
 

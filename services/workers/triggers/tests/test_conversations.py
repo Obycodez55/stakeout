@@ -243,26 +243,35 @@ async def test_an_exciting_stretch_is_one_event_however_the_checks_answer(
     assert await times(database) == [0.0]
 
 
-# the last loud window ends at 10 s
-@pytest.mark.parametrize(("loud_again", "alerts"), [(120, 1), (130, 2)])
+# the last loud window ends at 310 s, past the double-check period
+@pytest.mark.parametrize(
+    ("loud_again", "newly", "alerts", "confirms"),
+    [(420, True, 1, 1), (430, True, 2, 0), (430, False, 1, 0)],
+)
 async def test_an_exciting_stretch_ends_after_2_minutes_below_the_level(
     seeded: Seeded,
     cascade: Cascade,
     fake: FakeVerifier,
+    strong: FakeVerifier,
     database: AsyncEngine,
     loud_again: int,
+    newly: bool,
     alerts: int,
+    confirms: int,
 ) -> None:
     await seeded.trigger("price", kind="repeating", keywords=[], min_hype=70)
-    await seeded.hype(0, 90)
-    for window in range(10, loud_again, 10):
+    for window in range(0, 310, 10):
+        await seeded.hype(window, 90)
+    for window in range(310, loud_again, 10):
         await seeded.hype(window, 69)
     await seeded.hype(loud_again, 70)
-    fake.answers = same(2)
+    fake.answers = [said("yes", 0.95), said("yes", 0.95, new=newly)]
+    strong.answers = [said("yes", 0.95, new=False)]
 
     await play(cascade, seeded, [0, loud_again // 5])
 
     assert len(await alert_rows(database)) == alerts
+    assert len(strong.calls) == confirms
 
 
 def test_a_conversation_is_the_same_whatever_order_its_times_arrive_in() -> None:

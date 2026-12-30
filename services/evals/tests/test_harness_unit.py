@@ -314,22 +314,26 @@ def test_reroute_keeps_a_conversation_open_on_the_confirmers_yes() -> None:
     assert result["alerts"] == {"score": [0.0]}
 
 
-@pytest.mark.parametrize(("level", "alerts"), [(90, [0.0]), (95, [0.0, 90.0])])
+@pytest.mark.parametrize(
+    ("level", "newly", "alerts"),
+    [(90, True, [0.0]), (95, True, [0.0, 90.0]), (95, False, [0.0])],
+)
 def test_reroute_reads_an_exciting_stretch_from_the_stored_hype(
-    level: int, alerts: list[float]
+    level: int, newly: bool, alerts: list[float]
 ) -> None:
     trigger = stored_trigger()
     trigger.compiled = {**trigger.compiled, "min_hype": level}
     decisions = {}
     for seq in (0, 18):
-        verdict = {"decision": "yes", "confidence": 0.95, "new": False}
-        decisions[("r", seq, trigger.id, "verifier")] = verdict
+        verdict = {"decision": "yes", "confidence": 0.95}
+        decisions[("r", seq, trigger.id, "verifier")] = {**verdict, "new": newly}
+        decisions[("r", seq, trigger.id, "confirmer")] = {**verdict, "new": False}
     played = run(*TWICE)
     played.hype.extend(
         HypePoint(window_start=start, window_end=start + 10, score=90, components={})
         for start in range(0, 100, 10)
     )
-    settings = TriggersSettings(sweep_s=0, conversation_end_s=60)
+    settings = TriggersSettings(sweep_s=0, conversation_end_s=60, double_check_s=0)
 
     result = reroute(played, [label("score", 0.0)], {"score": trigger}, decisions, settings)
 
