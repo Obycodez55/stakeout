@@ -99,6 +99,14 @@ def unseen(alerts: Iterable[Alerted], seen: Collection[str], at: float, within_s
     return is_recent((a for a in alerts if a.id not in seen), at, within_s)
 
 
+def shows_subject(d: Mapping[str, Any], settings: TriggersSettings) -> bool:
+    if d["decision"] == "yes":
+        return True
+    # "not new" says the subject is still the one that alerted
+    same = d["decision"] == "unsure" and d.get("new") is False
+    return same and bool(d["confidence"] >= settings.escalate_confidence)
+
+
 def present_spans(
     compiled: Mapping[str, Any],
     said_yes: Iterable[float],
@@ -173,25 +181,31 @@ async def load_alerted(
 
 
 async def _present(
-    db: AsyncSession, trigger: Trigger, since: float, until: float
+    db: AsyncSession, trigger: Trigger, since: float, until: float, settings: TriggersSettings
 ) -> list[tuple[float, float]] | None:
     compiled = trigger.compiled
     said_yes: Sequence[float] = []
     hype: list[tuple[float, float, int]] = []
     if compiled.get("mode") == "mention":
-        yes = [
-            {"trigger_id": str(trigger.id), "stage": stage, "decision": "yes"}
-            for stage in ("verifier", "confirmer")
-        ]
-        said_yes = list(
-            await db.scalars(
-                select(TriggerEvaluation.stream_time_start).where(
-                    TriggerEvaluation.stream_id == trigger.stream_id,
-                    TriggerEvaluation.stream_time_start.between(since, until),
-                    or_(*(TriggerEvaluation.decisions.contains([y]) for y in yes)),
-                )
+        own = {"trigger_id": str(trigger.id)}
+        maybe = [{**own, "decision": "yes"}, {**own, "decision": "unsure", "new": False}]
+        judged = await db.execute(
+            select(TriggerEvaluation.stream_time_start, TriggerEvaluation.decisions).where(
+                TriggerEvaluation.stream_id == trigger.stream_id,
+                TriggerEvaluation.stream_time_start.between(since, until),
+                or_(*(TriggerEvaluation.decisions.contains([m]) for m in maybe)),
             )
         )
+        said_yes = [
+            at
+            for at, decisions in judged
+            if any(
+                d["trigger_id"] == own["trigger_id"]
+                and d["stage"] in ("verifier", "confirmer")
+                and shows_subject(d, settings)
+                for d in decisions
+            )
+        ]
     if (level := compiled.get("min_hype")) is not None:
         rows = await db.execute(
             select(HypePoint.window_start, HypePoint.window_end, HypePoint.score).where(
@@ -206,15 +220,23 @@ async def _present(
 
 
 async def load_histories(
-    db: AsyncSession, triggers: Sequence[uuid.UUID], at: float, settings: TriggersSettings
+    db: AsyncSession,
+    triggers: Sequence[uuid.UUID],
+    at: float,
+    settings: TriggersSettings,
+    *,
+    unjudged: Sequence[float] = (),
 ) -> dict[uuid.UUID, History]:
+    """`unjudged` holds the times of speech nobody has checked, which may be about any mention."""
     alerts = await _alerts(db, triggers)
     histories = {}
     for trigger in await db.scalars(select(Trigger).where(Trigger.id.in_(triggers))):
         own = alerts[trigger.id]
         times = [at, *(a.at for a in own)]
         # with no alert there is no conversation to keep open, so nothing more is read
-        present = await _present(db, trigger, min(times), max(times)) if own else None
+        present = await _present(db, trigger, min(times), max(times), settings) if own else None
         mention = trigger.compiled.get("mode") == "mention"
+        if mention and present is not None:
+            present += [(t, t) for t in unjudged]
         histories[trigger.id] = history_of(own, present, at, settings, mention=mention)
     return histories

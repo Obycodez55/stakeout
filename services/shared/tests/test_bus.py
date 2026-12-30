@@ -19,9 +19,11 @@ from stakeout_shared.bus import (
     consume,
     dlq_stream,
     log_unknown_value,
+    pending_messages,
     publish,
     read_history,
     stop_on_signals,
+    unhandled_messages,
 )
 from stakeout_shared.dlq import apply_redrive, plan_redrive, read_entries
 from stakeout_shared.redis import create_redis
@@ -790,3 +792,25 @@ async def test_a_second_step_needs_a_key(redis: Any) -> None:
             bus=FAST,
             stop=asyncio.Event(),
         )
+
+
+async def test_unhandled_messages_are_the_queued_and_the_unfinished_ones(redis: Any) -> None:
+    async def numbers(read: Any) -> list[int]:
+        return [m.n for m in await read(redis, STREAM, GROUP, Ping)]
+
+    assert await numbers(unhandled_messages) == []
+    assert await numbers(pending_messages) == []
+    for n in range(5):
+        await publish(redis, STREAM, "Ping", f"m{n}", {"stream_id": "s", "n": n}, FAST)
+    assert await numbers(unhandled_messages) == [0, 1, 2, 3, 4]
+    assert await numbers(pending_messages) == []
+
+    await redis.xgroup_create(STREAM, GROUP, id="0")
+    [[_, entries]] = await redis.xreadgroup(GROUP, "c1", {STREAM: ">"}, count=3)
+    await redis.xack(STREAM, GROUP, entries[1][0])
+
+    assert await numbers(pending_messages) == [0, 2]
+    assert await numbers(unhandled_messages) == [3, 4, 0, 2]
+
+    await redis.xdel(STREAM, entries[0][0])
+    assert await numbers(pending_messages) == [2]

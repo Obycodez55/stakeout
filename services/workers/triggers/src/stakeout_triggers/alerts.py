@@ -1,11 +1,11 @@
 import uuid
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from datetime import datetime, timedelta
 from typing import Any
 
 import structlog
 from redis.asyncio import Redis
-from sqlalchemy import case, exists, func, select, update
+from sqlalchemy import and_, case, exists, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
@@ -129,16 +129,27 @@ async def insert_alert(
 
 # Transcription trails capture, so a stream has only ended for triggers once no chunk has been
 # stored for a grace period.
-async def expire_ended(engine: AsyncEngine, grace_s: float) -> None:
+async def expire_ended(
+    engine: AsyncEngine, *, grace_s: float, max_s: float, unchecked: Mapping[str, int]
+) -> None:
+    """`unchecked` counts what the cascade still has to check, by stream."""
     quiet_since = func.now() - timedelta(seconds=grace_s)
     still_arriving = exists().where(
         TranscriptRow.stream_id == Stream.id, TranscriptRow.created_at > quiet_since
     )
     ended = select(Stream.id).where(
-        Stream.status == STREAM_ENDED, Stream.updated_at <= quiet_since, ~still_arriving
+        Stream.status == STREAM_ENDED,
+        or_(
+            Stream.updated_at <= func.now() - timedelta(seconds=max_s),
+            and_(
+                Stream.updated_at <= quiet_since,
+                ~still_arriving,
+                Stream.stream_id.not_in(list(unchecked)),
+            ),
+        ),
     )
     async with engine.begin() as conn:
-        await conn.execute(
+        expired = await conn.scalars(
             update(Trigger)
             .where(Trigger.stream_id.in_(ended), Trigger.status.not_in(_FINAL))
             .values(
@@ -147,7 +158,16 @@ async def expire_ended(engine: AsyncEngine, grace_s: float) -> None:
                 ),
                 updated_at=func.now(),
             )
+            .returning(Trigger.stream_id)
         )
+        streams = await conn.scalars(select(Stream.stream_id).where(Stream.id.in_(set(expired))))
+        for stream_id in streams:
+            if stream_id in unchecked:
+                log.warning(
+                    "triggers.expired_unchecked",
+                    stream_id=stream_id,
+                    unchecked=unchecked[stream_id],
+                )
 
 
 def alert_message(stream: Stream, alert: AlertRow) -> Alert:

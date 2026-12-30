@@ -145,7 +145,8 @@ def test_reroute_re_decides_from_the_stored_answers_and_names_what_it_cannot() -
 
     loose = reroute(a_run, labels, {"score": trigger}, decisions, SETTINGS)
     assert loose["alerts"] == {"score": [0.0]}
-    assert loose["unknown"] == {"score": []}
+    # the match at 10 s waited, and the run ended before the stored worker judged it
+    assert loose["unknown"] == {"score": [10.0]}
 
     strict = TriggersSettings(confirm_confidence=0.8)
     result = reroute(a_run, labels, {"score": trigger}, decisions, strict)
@@ -222,6 +223,15 @@ async def test_a_re_run_judges_every_15_seconds_after_an_alert_and_takes_both_mo
     assert judge.roles == ["verifier", "verifier", "confirmer", "verifier", "confirmer"]
     assert result.alerts == {"score": [0.0, 15.0]}
     assert "<alerted" in judge.prompts[1]
+
+
+async def test_a_re_run_judges_a_match_left_waiting_at_the_end_as_the_worker_does() -> None:
+    judge = Saying(None, True, True)
+
+    result = await replayed(run("a goal", "a goal", "hm"), judge, TriggersSettings(sweep_s=0))
+
+    assert judge.roles == ["verifier", "verifier", "confirmer"]
+    assert [d["at"] for d in result.decisions] == [0.0, 5.0, 5.0]
 
 
 async def test_a_re_run_saves_alerts_past_the_cap_as_quiet() -> None:

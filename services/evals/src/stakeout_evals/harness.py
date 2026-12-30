@@ -3,7 +3,7 @@
 import asyncio
 import json
 import uuid
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from decimal import Decimal
 from itertools import batched
@@ -38,6 +38,7 @@ from stakeout_triggers.cascade import (
     ask,
     boundary_text,
     excerpt_of,
+    left_waiting,
     passes,
     schedule,
     settle,
@@ -51,6 +52,7 @@ from stakeout_triggers.context import (
     history_of,
     load_reported,
     present_spans,
+    shows_subject,
 )
 from stakeout_triggers.flood import limit
 from stakeout_understanding.hype import score_from_z
@@ -241,6 +243,22 @@ class Replay:
         self.checks: dict[tuple[str, str], list[Check]] = {}
         self.sent: list[tuple[uuid.UUID, float, bool]] = []
 
+    def steps(self) -> Iterator[tuple[int, list[str]]]:
+        """Each chunk with the triggers to judge there, and where a capture ends, those left."""
+        last = {chunk.capture_id: index for index, chunk in enumerate(self.run.chunks)}
+        for index, chunk in enumerate(self.run.chunks):
+            yield index, self.judged(index)
+            if index == last[chunk.capture_id]:
+                yield from self._left(chunk.capture_id)
+
+    def _left(self, capture_id: str) -> Iterator[tuple[int, list[str]]]:
+        left: dict[int, list[str]] = {}
+        for label_id, trigger in self.triggers.items():
+            check = left_waiting(self.checks.get((label_id, capture_id), []))
+            if check and trigger.status == TRIGGER_ACTIVE:
+                left.setdefault(int(check.order), []).append(label_id)
+        yield from sorted(left.items())
+
     def judged(self, index: int) -> list[str]:
         chunk = self.run.chunks[index]
         passed = _passing(self.run, index, self.triggers, self.settings)
@@ -261,7 +279,7 @@ class Replay:
         return judged
 
     def heard(self, label_id: str, chunk: TranscriptChunk, verdict: Mapping[str, Any]) -> None:
-        if verdict["decision"] == "yes":
+        if shows_subject(verdict, self.settings):
             self.said_yes[label_id].append(chunk.stream_time_start)
 
     def history(self, label_id: str, chunk: TranscriptChunk) -> History:
@@ -315,10 +333,10 @@ async def walk(
     replay = Replay(run, triggers, settings)
     result = Walk(replay.alerts, replay.quiet, [], [])
 
-    for index, chunk in enumerate(run.chunks):
-        judged = replay.judged(index)
+    for index, judged in replay.steps():
         if not judged:
             continue
+        chunk = run.chunks[index]
         excerpt = excerpt_of(
             _earlier(run, index, settings.verifier_context_s),
             chunk,
@@ -501,8 +519,9 @@ def reroute(
     }
     replay = Replay(run, triggers, settings)
     unknown: dict[str, list[float]] = {label_id: [] for label_id in triggers}
-    for index, chunk in enumerate(run.chunks):
-        for label_id in replay.judged(index):
+    for index, judged in replay.steps():
+        chunk = run.chunks[index]
+        for label_id in judged:
             trigger = triggers[label_id]
             key = (chunk.capture_id, chunk.seq, trigger.id)
             at = chunk.stream_time_start

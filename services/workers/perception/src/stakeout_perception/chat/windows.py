@@ -29,6 +29,8 @@ class PeopleCounter:
         self, window_start: int, authors: Iterable[str] | None
     ) -> tuple[int | None, int | None]:
         """Authors is None for a window without chat."""
+        if self.windows and window_start <= max(self.windows) - TWENTY_MINUTES_SECONDS:
+            self.windows.clear()
         self.windows[window_start] = None if authors is None else frozenset(authors)
         oldest = max(self.windows) - TWENTY_MINUTES_SECONDS
         for start in [s for s in self.windows if s <= oldest]:

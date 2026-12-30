@@ -142,6 +142,14 @@ def test_adding_a_window_again_changes_nothing() -> None:
     assert counter.add(50, {"a5"})[0] == 6
 
 
+def test_starting_over_counts_again_without_the_old_windows() -> None:
+    counter = PeopleCounter()
+    for i in range(200, 206):
+        counter.add(i * 10, {"old"})
+    counts = [counter.add(i * 10, {"a", f"b{i}"})[0] for i in range(6)]
+    assert counts == [None] * 5 + [7]
+
+
 def test_closed_windows_carry_the_people_of_the_last_minute() -> None:
     acc = WindowAccumulator(start_at=0.0)
     for i in range(6):

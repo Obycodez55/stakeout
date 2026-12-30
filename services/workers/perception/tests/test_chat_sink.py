@@ -112,5 +112,22 @@ async def test_the_people_counts_are_stored_and_published_when_there_are_any(
         assert [tuple(r) for r in stored] == [(None, None), (9, 40)]
 
 
+async def test_people_counts_of_replays_no_longer_playing_are_dropped(
+    database: AsyncEngine, redis: Redis, settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = 0.0
+    monkeypatch.setattr("stakeout_perception.chat.sink.time.monotonic", lambda: now)
+    sink = ChatWindowSink(database, redis, settings.bus)
+    first = sink._people("replay:a:1")
+    now = 3599.0
+    assert sink._people("replay:a:1") is first
+    now = 7198.0
+    sink._people("replay:b:1")
+    assert set(sink._replay_people) == {"replay:a:1", "replay:b:1"}
+    now = 7199.0
+    sink._people("replay:b:1")
+    assert set(sink._replay_people) == {"replay:b:1"}
+
+
 def test_the_message_id_is_stream_and_window_start() -> None:
     assert chat_window_message_id("yt:abc123", 120) == "yt:abc123:chat:120"

@@ -1,5 +1,5 @@
+import time
 import uuid
-from collections import defaultdict
 
 from redis.asyncio import Redis
 from sqlalchemy import select
@@ -17,6 +17,7 @@ from stakeout_shared.settings import BusSettings
 
 CHAT_WINDOW = "ChatWindow"
 SOURCE_REPLAY = "replay"
+REPLAY_IDLE_S = 3600.0
 
 
 def chat_window_message_id(stream_id: str, window_start: int) -> str:
@@ -28,7 +29,19 @@ class ChatWindowSink:
         self.engine = engine
         self.redis = redis
         self.bus = bus
-        self._replay_people: defaultdict[str, PeopleCounter] = defaultdict(PeopleCounter)
+        self._replay_people: dict[str, tuple[float, PeopleCounter]] = {}
+
+    def _people(self, stream_id: str) -> PeopleCounter:
+        # A replay's end can be heard before its last windows, so its counter goes once unused.
+        now = time.monotonic()
+        self._replay_people = {
+            key: (used, counter)
+            for key, (used, counter) in self._replay_people.items()
+            if now - used < REPLAY_IDLE_S
+        }
+        _, people = self._replay_people.get(stream_id, (now, PeopleCounter()))
+        self._replay_people[stream_id] = (now, people)
+        return people
 
     async def write_replay(self, message: ChatReplayWindow) -> None:
         async with self.engine.connect() as conn:
@@ -50,7 +63,7 @@ class ChatWindowSink:
             message.window_end,
             available,
             stats,
-            *self._replay_people[message.stream_id].add(message.window_start, authors),
+            *self._people(message.stream_id).add(message.window_start, authors),
         )
         await self.write(stream_pk, message.stream_id, SOURCE_REPLAY, window)
 

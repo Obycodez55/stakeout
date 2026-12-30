@@ -98,19 +98,63 @@ async def publish(
     return entry_id
 
 
-async def read_history[M: BaseModel](redis: Redis, stream: str, model: type[M]) -> list[M]:
+def _parsed[M: BaseModel](stream: str, entries: Any, model: type[M]) -> list[M]:
     messages: list[M] = []
-    start = "-"
+    for entry_id, fields in entries:
+        try:
+            messages.append(model.model_validate_json(_field(fields, "data") or ""))
+        except ValidationError:
+            log.warning("bus.history_skipped", stream=stream, entry_id=_text(entry_id))
+    return messages
+
+
+async def read_history[M: BaseModel](
+    redis: Redis, stream: str, model: type[M], *, start: str = "-"
+) -> list[M]:
+    messages: list[M] = []
     while True:
         page: Any = await redis.xrange(stream, min=start, count=HISTORY_PAGE)
-        for entry_id, fields in page:
-            try:
-                messages.append(model.model_validate_json(_field(fields, "data") or ""))
-            except ValidationError:
-                log.warning("bus.history_skipped", stream=stream, entry_id=_text(entry_id))
+        messages += _parsed(stream, page, model)
         if len(page) < HISTORY_PAGE:
             return messages
         start = f"({_text(page[-1][0])}"
+
+
+async def pending_messages[M: BaseModel](
+    redis: Redis, stream: str, group: str, model: type[M]
+) -> list[M]:
+    """The messages a group has been handed and hasn't finished."""
+    messages: list[M] = []
+    start = "-"
+    while True:
+        try:
+            page = await redis.xpending_range(stream, group, min=start, max="+", count=HISTORY_PAGE)
+        except ResponseError as exc:
+            if "NOGROUP" not in str(exc):
+                raise
+            return messages
+        for item in page:
+            entry_id = _text(item["message_id"])
+            entries = await redis.xrange(stream, min=entry_id, max=entry_id)
+            messages += _parsed(stream, entries, model)
+        if len(page) < HISTORY_PAGE:
+            return messages
+        start = f"({_text(page[-1]['message_id'])}"
+
+
+async def unhandled_messages[M: BaseModel](
+    redis: Redis, stream: str, group: str, model: type[M]
+) -> list[M]:
+    """The messages a group still has to finish, handed out or not. One may be listed twice."""
+    if not await redis.exists(stream):
+        return []
+    start = "-"
+    for info in await redis.xinfo_groups(stream):
+        if _text(info["name"]) == group:
+            start = f"({_text(info['last-delivered-id'])}"
+    # In this order, a message handed out in between is still in one of the two.
+    undelivered = await read_history(redis, stream, model, start=start)
+    return undelivered + await pending_messages(redis, stream, group, model)
 
 
 def _text(value: Any) -> str:

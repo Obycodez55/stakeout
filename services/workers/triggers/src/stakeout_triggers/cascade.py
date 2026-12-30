@@ -2,8 +2,10 @@ import asyncio
 import json
 import re
 import uuid
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from datetime import timedelta
 from itertools import batched
 from pathlib import Path
 from typing import Any, Literal
@@ -11,16 +13,22 @@ from typing import Any, Literal
 import structlog
 from pydantic import BaseModel, ConfigDict
 from redis.asyncio import Redis
-from sqlalchemy import select
+from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from stakeout_contracts import TranscriptChunk
-from stakeout_shared.bus import PERCEPTION_TRANSCRIPT, consume
+from stakeout_shared.bus import (
+    PERCEPTION_TRANSCRIPT,
+    consume,
+    pending_messages,
+    unhandled_messages,
+)
 from stakeout_shared.db import (
     ALERT_TRIGGER,
     TRIGGER_ACTIVE,
     TRIGGER_REPEATING,
+    CaptureSession,
     HypePoint,
     Stream,
     Trigger,
@@ -272,7 +280,9 @@ def confirms(d: dict[str, Any], settings: TriggersSettings) -> bool:
 def settle(
     d: dict[str, Any], history: History, at: float, settings: TriggersSettings
 ) -> Literal["fire", "escalate"] | None:
-    """What one model's verdict leads to, given the trigger's alerts as they stand now."""
+    """What one model's verdict leads to, given the trigger's alerts as they stand now.
+
+    A confirmer's verdict escalates when an alert it didn't know about has to be asked about."""
     if history.held:
         return None
     # once a conversation has ended, its alerts no longer hold anything back
@@ -284,8 +294,10 @@ def settle(
             return None
         if history.open and new is not True:
             return None
+        if recent and new is None:
+            return None
         stale = unseen(alerted, d.get("seen", ()), at, settings.double_check_s)
-        return None if recent and (new is None or stale) else "fire"
+        return "escalate" if stale else "fire"
     routed = route(d, settings)
     if routed is None or not alerted:
         return routed
@@ -334,6 +346,17 @@ def schedule(
     if recent and any(abs(j.at - chunk.stream_time_start) < gap for j in judged):
         return "wait" if passed else None
     return "judge"
+
+
+def left_waiting(checks: Sequence[Check]) -> Check | None:
+    """The latest check still waiting if no more chunks come. It stays that once judged itself."""
+    waits = [c for c in checks if not c.judged]
+    if not waits:
+        return None
+    last = max(waits, key=lambda c: c.at)
+    if any(c.judged and c.at > last.at and c.order >= last.order for c in checks):
+        return None
+    return last
 
 
 def _waited(trigger: Trigger) -> dict[str, Any]:
@@ -385,6 +408,13 @@ def _prefilter_pass(trigger: Trigger) -> dict[str, Any]:
     }
 
 
+def _same_answer(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    if (a["stage"], a["trigger_id"]) != (b["stage"], b["trigger_id"]):
+        return False
+    # the confirmer may be asked again once there is another alert to compare with
+    return a["stage"] != "confirmer" or set(a.get("seen", ())) == set(b.get("seen", ()))
+
+
 class Cascade:
     def __init__(
         self,
@@ -400,6 +430,7 @@ class Cascade:
         self.redis = redis
         self.bus = bus
         self._confirms = asyncio.Semaphore(MAX_CONFIRMS_IN_FLIGHT)
+        self._judged_waiting: set[tuple[str, int, uuid.UUID]] = set()
 
     async def on_chunk(self, chunk: TranscriptChunk) -> None:
         with structlog.contextvars.bound_contextvars(capture_id=chunk.capture_id, seq=chunk.seq):
@@ -450,7 +481,10 @@ class Cascade:
         verdicts = {uuid.UUID(d["trigger_id"]): d for d in decisions if d["stage"] == "verifier"}
         if not verdicts:
             return
-        confirmed = {d["trigger_id"]: d for d in decisions if d["stage"] == "confirmer"}
+        confirmed: dict[uuid.UUID, list[dict[str, Any]]] = {}
+        for d in decisions:
+            if d["stage"] == "confirmer":
+                confirmed.setdefault(uuid.UUID(d["trigger_id"]), []).append(d)
         async with AsyncSession(self.engine) as db:
             made = {
                 row.trigger_id: alert_message(stream, row)
@@ -466,6 +500,7 @@ class Cascade:
             histories = await self._histories(db, list(verdicts), chunk)
         escalated: list[uuid.UUID] = []
         raced: list[uuid.UUID] = []
+        overtaken: list[uuid.UUID] = []
         for trigger_id, d in verdicts.items():
             if trigger_id in made:
                 await publish_alert(self.redis, self.bus, made[trigger_id])
@@ -475,10 +510,11 @@ class Cascade:
                 if not await self._fire(stream, chunk, d):
                     raced.append(trigger_id)
             elif routed == "escalate":
-                if d["trigger_id"] in confirmed:
-                    await self._fire_confirmed(stream, chunk, confirmed[d["trigger_id"]])
-                else:
+                answers = confirmed.get(trigger_id, [])
+                if not answers:
                     escalated.append(trigger_id)
+                elif await self._fire_confirmed(stream, chunk, answers[-1]) and len(answers) == 1:
+                    overtaken.append(trigger_id)
         if raced:
             # Another worker alerted while this chunk was judged, so ask again knowing that alert.
             async with AsyncSession(self.engine) as db:
@@ -490,12 +526,50 @@ class Cascade:
                 if settle(verdicts[i], histories[i], at, self.settings) == "escalate"
             ]
         if escalated:
-            await self._confirm(stream, chunk, escalated)
+            overtaken += await self._confirm(stream, chunk, escalated)
+        if overtaken:
+            log.info("cascade.confirming_again", triggers=[str(i) for i in overtaken])
+            await self._confirm(stream, chunk, overtaken)
 
     async def _histories(
         self, db: AsyncSession, triggers: Sequence[uuid.UUID], chunk: TranscriptChunk
     ) -> dict[uuid.UUID, History]:
-        return await load_histories(db, triggers, chunk.stream_time_start, self.settings)
+        at = chunk.stream_time_start
+        histories = await load_histories(db, triggers, at, self.settings)
+        if not any(h.open is False and h.alerted for h in histories.values()):
+            return histories
+        # After a restart, earlier speech can still be waiting to be redelivered.
+        pending = await pending_messages(self.redis, PERCEPTION_TRANSCRIPT, GROUP, TranscriptChunk)
+        unjudged = [
+            c.stream_time_start
+            for c in pending
+            if c.stream_id == chunk.stream_id and c.has_speech and c.stream_time_start < at
+        ]
+        if not unjudged:
+            return histories
+        return await load_histories(db, triggers, at, self.settings, unjudged=unjudged)
+
+    async def _checks(
+        self, db: AsyncSession, stream: uuid.UUID, capture_id: str, first: int, last: int
+    ) -> dict[str, list[Check]]:
+        rows = await db.execute(
+            select(
+                TriggerEvaluation.stream_time_start,
+                TriggerEvaluation.created_at,
+                TriggerEvaluation.decisions,
+            ).where(
+                TriggerEvaluation.stream_id == stream,
+                TriggerEvaluation.capture_id == capture_id,
+                TriggerEvaluation.seq.between(first, last),
+            )
+        )
+        checks: dict[str, list[Check]] = {}
+        for at, created_at, decisions in rows:
+            for d in decisions:
+                if d["stage"] in ("verifier", "deferred"):
+                    check = Check(at, created_at.timestamp(), d["stage"] == "verifier")
+                    checks.setdefault(d["trigger_id"], []).append(check)
+        return checks
 
     async def _schedule(
         self,
@@ -505,23 +579,8 @@ class Cascade:
         passed: Sequence[Trigger],
         chunk: TranscriptChunk,
     ) -> tuple[list[Trigger], list[Trigger]]:
-        rows = await db.execute(
-            select(
-                TriggerEvaluation.stream_time_start,
-                TriggerEvaluation.created_at,
-                TriggerEvaluation.decisions,
-            ).where(
-                TriggerEvaluation.stream_id == stream,
-                TriggerEvaluation.capture_id == chunk.capture_id,
-                TriggerEvaluation.seq.between(chunk.seq - NEARBY_CHUNKS, chunk.seq + NEARBY_CHUNKS),
-            )
-        )
-        checks: dict[str, list[Check]] = {}
-        for at, created_at, decisions in rows:
-            for d in decisions:
-                if d["stage"] in ("verifier", "deferred"):
-                    check = Check(at, created_at.timestamp(), d["stage"] == "verifier")
-                    checks.setdefault(d["trigger_id"], []).append(check)
+        first, last = chunk.seq - NEARBY_CHUNKS, chunk.seq + NEARBY_CHUNKS
+        checks = await self._checks(db, stream, chunk.capture_id, first, last)
         repeating = [t.id for t in triggers if t.kind == TRIGGER_REPEATING]
         histories = await self._histories(db, repeating, chunk)
         judged, waiting = [], []
@@ -555,7 +614,8 @@ class Cascade:
 
     async def _confirm(
         self, stream: Stream, chunk: TranscriptChunk, escalated: list[uuid.UUID]
-    ) -> None:
+    ) -> list[uuid.UUID]:
+        """Returns the triggers that alerted elsewhere while the confirmer was deciding."""
         context_s = self.settings.confirmer_context_s
         async with AsyncSession(self.engine) as db:
             triggers = list(
@@ -572,9 +632,13 @@ class Cascade:
             *(self._confirm_one(stream, chunk, t, excerpt, context) for t in triggers),
             return_exceptions=True,
         )
-        for outcome in outcomes:
+        overtaken = []
+        for trigger, outcome in zip(triggers, outcomes, strict=True):
             if isinstance(outcome, BaseException):
                 raise outcome
+            if outcome:
+                overtaken.append(trigger.id)
+        return overtaken
 
     async def _confirm_one(
         self,
@@ -583,7 +647,7 @@ class Cascade:
         trigger: Trigger,
         excerpt: Sequence[tuple[float, str]],
         context: Context,
-    ) -> None:
+    ) -> bool:
         async with self._confirms:
             [decision], call_id = await ask(
                 self.models,
@@ -594,16 +658,18 @@ class Cascade:
                 context,
                 stream_id=stream.id,
             )
-        stored = await self._store_confirmation(stream, chunk, decision, call_id)
-        await self._fire_confirmed(stream, chunk, stored)
+        stored = await self._append(stream, chunk, [decision], [call_id] if call_id else [])
+        answer = next(d for d in stored if _same_answer(d, decision))
+        return await self._fire_confirmed(stream, chunk, answer)
 
-    async def _store_confirmation(
+    async def _append(
         self,
         stream: Stream,
         chunk: TranscriptChunk,
-        decision: dict[str, Any],
-        call_id: uuid.UUID | None,
-    ) -> dict[str, Any]:
+        decisions: list[dict[str, Any]],
+        call_ids: list[uuid.UUID],
+    ) -> list[dict[str, Any]]:
+        """Adds answers to a chunk's stored ones, keeping the first of any given twice."""
         async with AsyncSession(self.engine) as db, db.begin():
             row = (
                 await db.scalars(
@@ -616,22 +682,28 @@ class Cascade:
                     .with_for_update()
                 )
             ).one()
-            for stored in row.decisions:
-                if (stored["stage"], stored["trigger_id"]) == ("confirmer", decision["trigger_id"]):
-                    return stored
-            row.decisions = [*row.decisions, decision]
-            if call_id is not None:
-                row.model_call_ids = [*row.model_call_ids, call_id]
-        return decision
+            stored = row.decisions
+            new = [d for d in decisions if not any(_same_answer(d, s) for s in stored)]
+            if new:
+                row.decisions = [*stored, *new]
+                row.model_call_ids = [*row.model_call_ids, *call_ids]
+            return [*stored, *new]
 
     async def _fire_confirmed(
         self, stream: Stream, chunk: TranscriptChunk, d: dict[str, Any]
-    ) -> None:
+    ) -> bool:
+        """True if another alert came first, so the confirmer has to be asked about that one."""
+        if await self._settled(chunk, d) == "fire" and await self._fire(stream, chunk, d):
+            return False
+        return await self._settled(chunk, d) == "escalate"
+
+    async def _settled(
+        self, chunk: TranscriptChunk, d: dict[str, Any]
+    ) -> Literal["fire", "escalate"] | None:
         trigger_id = uuid.UUID(d["trigger_id"])
         async with AsyncSession(self.engine) as db:
             histories = await self._histories(db, [trigger_id], chunk)
-        if settle(d, histories[trigger_id], chunk.stream_time_start, self.settings) == "fire":
-            await self._fire(stream, chunk, d)
+        return settle(d, histories[trigger_id], chunk.stream_time_start, self.settings)
 
     async def _fire(self, stream: Stream, chunk: TranscriptChunk, d: dict[str, Any]) -> bool:
         alert = await fire(
@@ -676,17 +748,16 @@ class Cascade:
         sweep = sweeps(earlier, chunk, self.settings.sweep_s)
         return [t for t in triggers if passes(t, before, chunk, hype, sweep=sweep)]
 
-    async def _verify(
+    async def _ask_verifier(
         self,
         stream: Stream,
         chunk: TranscriptChunk,
         judged: Sequence[Trigger],
-        waiting: Sequence[Trigger],
         earlier: Sequence[TranscriptRow],
         context: Context,
-    ) -> None:
+    ) -> tuple[list[dict[str, Any]], list[uuid.UUID]]:
         excerpt = excerpt_of(earlier, chunk, self.settings.verifier_context_s)
-        decisions = [_prefilter_pass(t) for t in judged] + [_waited(t) for t in waiting]
+        decisions = [_prefilter_pass(t) for t in judged]
         call_ids: list[uuid.UUID] = []
         for batch in batched(judged, self.settings.max_per_call):
             asked = {f"t{i}": trigger for i, trigger in enumerate(batch, 1)}
@@ -696,6 +767,19 @@ class Cascade:
             if call_id is not None:
                 call_ids.append(call_id)
             decisions += verdicts
+        return decisions, call_ids
+
+    async def _verify(
+        self,
+        stream: Stream,
+        chunk: TranscriptChunk,
+        judged: Sequence[Trigger],
+        waiting: Sequence[Trigger],
+        earlier: Sequence[TranscriptRow],
+        context: Context,
+    ) -> None:
+        decisions, call_ids = await self._ask_verifier(stream, chunk, judged, earlier, context)
+        decisions += [_waited(t) for t in waiting]
         async with self.engine.begin() as conn:
             await conn.execute(
                 insert(TriggerEvaluation)
@@ -716,6 +800,125 @@ class Cascade:
                 )
             )
         log.info("cascade.evaluated", judged=len(judged), waiting=len(waiting), calls=len(call_ids))
+
+    async def close_captures(self) -> Counter[str]:
+        """Judges the matches left waiting where a capture ended.
+
+        Returns how much there still is to check, by stream."""
+        unhandled = await unhandled_messages(
+            self.redis, PERCEPTION_TRANSCRIPT, GROUP, TranscriptChunk
+        )
+        unchecked = Counter(c.stream_id for c in unhandled)
+        busy = {c.capture_id for c in unhandled}
+        quiet_since = func.now() - timedelta(seconds=self.settings.expiry_grace_s)
+        rows = exists().where(
+            TranscriptRow.stream_id == CaptureSession.stream_id,
+            TranscriptRow.capture_id == CaptureSession.id,
+        )
+        all_in = or_(
+            rows.where(TranscriptRow.seq == CaptureSession.last_seq),
+            and_(
+                CaptureSession.ended_at <= quiet_since,
+                ~rows.where(TranscriptRow.created_at > quiet_since),
+            ),
+        )
+        async with AsyncSession(self.engine) as db:
+            ended = (
+                await db.execute(
+                    select(Stream, CaptureSession.id, all_in)
+                    .join(Stream, Stream.id == CaptureSession.stream_id)
+                    .where(
+                        CaptureSession.ended_at
+                        > func.now() - timedelta(seconds=self.settings.expiry_max_s),
+                        exists().where(
+                            Trigger.stream_id == Stream.id, Trigger.status == TRIGGER_ACTIVE
+                        ),
+                    )
+                )
+            ).all()
+        captures = {capture_id for _, capture_id, _ in ended}
+        self._judged_waiting = {j for j in self._judged_waiting if j[0] in captures}
+        for stream, capture_id, complete in ended:
+            if capture_id in busy:
+                continue
+            if not complete:
+                unchecked[stream.stream_id] += 1
+                continue
+            try:
+                await self._close(stream, capture_id)
+            except Exception:
+                log.exception("cascade.close_failed", capture_id=capture_id)
+                unchecked[stream.stream_id] += 1
+        return unchecked
+
+    async def _close(self, stream: Stream, capture_id: str) -> None:
+        async with AsyncSession(self.engine) as db:
+            last = await db.scalar(
+                select(func.max(TriggerEvaluation.seq)).where(
+                    TriggerEvaluation.stream_id == stream.id,
+                    TriggerEvaluation.capture_id == capture_id,
+                )
+            )
+            if last is None:
+                return
+            checks = await self._checks(db, stream.id, capture_id, last - NEARBY_CHUNKS, last)
+            waiting: dict[float, list[Trigger]] = {}
+            for trigger in await db.scalars(
+                select(Trigger)
+                .where(Trigger.stream_id == stream.id, Trigger.status == TRIGGER_ACTIVE)
+                .order_by(Trigger.created_at, Trigger.id)
+            ):
+                if check := left_waiting(checks.get(str(trigger.id), [])):
+                    waiting.setdefault(check.at, []).append(trigger)
+            rows = await db.scalars(
+                select(TranscriptRow)
+                .where(
+                    TranscriptRow.stream_id == stream.id,
+                    TranscriptRow.capture_id == capture_id,
+                    TranscriptRow.stream_time_start.in_(list(waiting)),
+                )
+                .order_by(TranscriptRow.seq)
+            )
+            chunks = [
+                TranscriptChunk(
+                    stream_id=stream.stream_id,
+                    capture_id=capture_id,
+                    seq=row.seq,
+                    stream_time_start=row.stream_time_start,
+                    stream_time_end=row.stream_time_end,
+                    text=row.text,
+                    has_speech=row.has_speech,
+                    created_at=row.created_at,
+                )
+                for row in rows
+            ]
+        for chunk in chunks:
+            keys = {t: (capture_id, chunk.seq, t.id) for t in waiting[chunk.stream_time_start]}
+            triggers = [t for t, key in keys.items() if key not in self._judged_waiting]
+            if triggers:
+                await self._judge_waiting(stream, chunk, triggers)
+                self._judged_waiting |= set(keys.values())
+
+    async def _judge_waiting(
+        self, stream: Stream, chunk: TranscriptChunk, triggers: Sequence[Trigger]
+    ) -> None:
+        with structlog.contextvars.bound_contextvars(capture_id=chunk.capture_id, seq=chunk.seq):
+            async with AsyncSession(self.engine) as db:
+                stored = await self._decisions(db, stream.id, chunk) or []
+                # judged before a crash, so only what follows from it may be missing
+                judged = {d["trigger_id"] for d in stored if d["stage"] == "verifier"}
+                asked = [t for t in triggers if str(t.id) not in judged]
+                context_s = self.settings.verifier_context_s
+                earlier = await _earlier(db, stream.id, chunk, context_s)
+                context = await self._context(db, stream.id, chunk, asked)
+            if asked:
+                decisions, call_ids = await self._ask_verifier(
+                    stream, chunk, asked, earlier, context
+                )
+                stored = await self._append(stream, chunk, decisions, call_ids)
+                log.info("cascade.judged_waiting", judged=len(asked), calls=len(call_ids))
+            own = {str(t.id) for t in triggers}
+            await self._act(stream, chunk, [d for d in stored if d["trigger_id"] in own])
 
 
 async def consume_cascade(

@@ -176,6 +176,8 @@ class TriggersSettings(BaseModel):
     confirm_confidence: float = Field(default=0.70, ge=0, le=1)
     confirmer_context_s: float = Field(default=60, gt=0)
     expiry_grace_s: float = Field(default=60, ge=0)
+    # speech still waiting to be checked keeps triggers alive for at most this long after the end
+    expiry_max_s: float = Field(default=1800, ge=0)
     min_hype_max_age_s: float = Field(default=60, ge=0)
     # for this long after a trigger's alert, a second model has to agree that an event is new
     double_check_s: float = Field(default=300, ge=0)

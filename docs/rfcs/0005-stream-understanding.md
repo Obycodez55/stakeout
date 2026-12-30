@@ -87,7 +87,7 @@ A quiet alert is saved and shown in the app but doesn't notify anyone.
 
 ### "Your alerts"
 
-The web app has no alert list today. The stream page gets one: headline, quote, time and link, newest first, refreshed every 30 s from the existing `GET /v1/alerts?stream_id`. Quiet alerts are labelled "sent quietly". Someone who only uses Telegram gets the link to the public stream page.
+The web app has no alert list today. The stream page gets one: headline, quote, time and link, newest first, refreshed every 30 s from the existing `GET /v1/alerts?stream_id`. Quiet alerts are labelled "sent quietly". Someone who only uses Telegram reads "N more in the app" with no link: there is no public page listing a person's alerts.
 
 ### `cooldown_s`
 

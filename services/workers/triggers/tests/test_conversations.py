@@ -4,7 +4,7 @@ from typing import Any
 import pytest
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncEngine
-from triggers_support import FakeVerifier, Seeded, alert_rows, said
+from triggers_support import FakeVerifier, Seeded, alert_rows, hand_out, queue, said
 
 from stakeout_contracts import TranscriptChunk
 from stakeout_shared.models import Models
@@ -117,6 +117,76 @@ async def test_only_a_yes_with_its_quote_keeps_a_conversation_open(
     await play(cascade, seeded, [0, 20, 40])
 
     assert len(await alert_rows(database)) == alerts
+
+
+@pytest.mark.parametrize(
+    ("confidence", "new", "alerts"), [(0.5, False, 1), (0.49, False, 2), (0.5, None, 2)]
+)
+async def test_a_confident_unsure_that_is_not_new_keeps_a_conversation_open(
+    seeded: Seeded,
+    cascade: Cascade,
+    fake: FakeVerifier,
+    strong: FakeVerifier,
+    database: AsyncEngine,
+    confidence: float,
+    new: bool | None,
+    alerts: int,
+) -> None:
+    await mention(seeded)
+    fake.answers = [*same(1), said("unsure", confidence, new=new), *same(1)]
+    strong.answers = [said("no", 0.9)]
+
+    await play(cascade, seeded, [0, 20, 40])
+
+    assert len(await alert_rows(database)) == alerts
+    assert len(strong.calls) == int(new is None)
+
+
+@pytest.mark.parametrize(
+    ("late_seq", "text", "alerts"),
+    [(12, "the price", [0.0]), (12, "", [0.0, 120.0]), (30, "the price", [0.0, 120.0])],
+)
+async def test_earlier_speech_still_queued_may_be_the_same_conversation(
+    seeded: Seeded,
+    cascade: Cascade,
+    fake: FakeVerifier,
+    database: AsyncEngine,
+    redis: Redis,
+    settings: Settings,
+    late_seq: int,
+    text: str,
+    alerts: list[float],
+) -> None:
+    await mention(seeded)
+    fake.answers = same(3)
+    await play(cascade, seeded, [0])
+    late = await seeded.chunk(late_seq, text)
+    await queue(redis, settings, late)
+    await hand_out(redis)
+
+    await play(cascade, seeded, [24])
+    await cascade.on_chunk(late)
+
+    assert await times(database) == alerts
+
+
+async def test_queued_speech_too_far_back_does_not_join_two_conversations(
+    seeded: Seeded,
+    cascade: Cascade,
+    fake: FakeVerifier,
+    database: AsyncEngine,
+    redis: Redis,
+    settings: Settings,
+) -> None:
+    await mention(seeded)
+    fake.answers = same(2)
+    await play(cascade, seeded, [0])
+    await queue(redis, settings, await seeded.chunk(4, "the price"))
+    await hand_out(redis)
+
+    await play(cascade, seeded, [40])
+
+    assert await times(database) == [0.0, 200.0]
 
 
 async def test_a_yes_from_the_confirmer_keeps_a_conversation_open(

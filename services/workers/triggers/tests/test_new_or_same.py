@@ -360,7 +360,42 @@ async def test_a_verdict_stored_before_a_crash_is_confirmed_if_an_alert_came_sin
     assert (len(fake.calls), len(strong.calls)) == (1, 1)
 
 
-async def test_a_confirmation_that_missed_a_newer_alert_sends_nothing(
+@pytest.mark.parametrize(("new", "alerts"), [(True, [0.0, 30.0, 50.0]), (False, [0.0, 30.0])])
+async def test_an_alert_the_confirmer_missed_has_it_asked_once_more(
+    seeded: Seeded,
+    cascade: Cascade,
+    fake: FakeVerifier,
+    strong: FakeVerifier,
+    database: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+    new: bool,
+    alerts: list[float],
+) -> None:
+    trigger = await repeating(seeded)
+    await add_alert(database, seeded, trigger, 0)
+    fake.answers = [said("yes", 0.95, new=True)]
+    strong.answers = [said("yes", 0.9, new=True), said("yes", 0.9, new=new)]
+    chunk = await seeded.chunk(10, "the price")
+
+    async def crash(*_: object) -> None:
+        raise Crash
+
+    with monkeypatch.context() as patched:
+        patched.setattr(cascade, "_fire_confirmed", crash)
+        with pytest.raises(Crash):
+            await cascade.on_chunk(chunk)
+    await add_alert(database, seeded, trigger, 30, quote="the second price")
+
+    await cascade.on_chunk(chunk)
+    await cascade.on_chunk(chunk)
+
+    assert await times(database) == alerts
+    assert (len(fake.calls), len(strong.calls)) == (1, 2)
+    assert "the second price" not in strong.calls[0][1]
+    assert "the second price" in strong.calls[1][1]
+
+
+async def test_an_alert_made_while_the_confirmer_decides_does_not_drop_the_event(
     seeded: Seeded,
     cascade: Cascade,
     fake: FakeVerifier,
@@ -371,19 +406,18 @@ async def test_a_confirmation_that_missed_a_newer_alert_sends_nothing(
     trigger = await repeating(seeded)
     await add_alert(database, seeded, trigger, 0)
     fake.answers = [said("yes", 0.95, new=True)]
-    strong.answers = [said("yes", 0.9, new=True)]
+    strong.answers = [said("yes", 0.9, new=True)] * 3
+    complete, meanwhile = strong.complete, iter([25.0, 30.0, 35.0])
+
+    async def overtaken(*args: Any) -> Any:
+        await add_alert(database, seeded, trigger, next(meanwhile))
+        return await complete(*args)
+
+    monkeypatch.setattr(strong, "complete", overtaken)
     chunk = await seeded.chunk(10, "the price")
-
-    async def crash(*_: object) -> None:
-        raise Crash
-
-    with monkeypatch.context() as patched:
-        patched.setattr(cascade, "_fire_confirmed", crash)
-        with pytest.raises(Crash):
-            await cascade.on_chunk(chunk)
-    await add_alert(database, seeded, trigger, 30)
-
+    await cascade.on_chunk(chunk)
     await cascade.on_chunk(chunk)
 
-    assert await times(database) == [0.0, 30.0]
-    assert (len(fake.calls), len(strong.calls)) == (1, 1)
+    # overtaken twice, it stops asking
+    assert await times(database) == [0.0, 25.0, 30.0]
+    assert len(strong.calls) == 2

@@ -10,7 +10,7 @@ from sqlalchemy import insert, select
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from stakeout_contracts import Alert, TranscriptChunk
-from stakeout_shared.bus import ALERTS
+from stakeout_shared.bus import ALERTS, PERCEPTION_TRANSCRIPT, publish
 from stakeout_shared.db import Alert as AlertRow
 from stakeout_shared.db import (
     HypePoint,
@@ -19,6 +19,8 @@ from stakeout_shared.db import (
 )
 from stakeout_shared.db import TranscriptChunk as TranscriptRow
 from stakeout_shared.models.base import Completion, Message, Usage
+from stakeout_shared.settings import Settings
+from stakeout_triggers.cascade import GROUP
 
 STREAM_ID = "yt:abc123"
 CAPTURE_ID = "cap-1"
@@ -76,6 +78,17 @@ class FakeVerifier:
 async def published(redis: Redis) -> list[Alert]:
     entries: Any = await redis.xrange(ALERTS)
     return [Alert.model_validate_json(fields[b"data"]) for _, fields in entries]
+
+
+async def queue(redis: Redis, settings: Settings, chunk: TranscriptChunk) -> None:
+    msg_id = f"{chunk.capture_id}:{chunk.seq}"
+    await publish(redis, PERCEPTION_TRANSCRIPT, "TranscriptChunk", msg_id, chunk, settings.bus)
+
+
+async def hand_out(redis: Redis) -> None:
+    """Delivers what is queued to a worker that never finishes it."""
+    await redis.xgroup_create(PERCEPTION_TRANSCRIPT, GROUP, id="0")
+    await redis.xreadgroup(GROUP, "gone", {PERCEPTION_TRANSCRIPT: ">"})
 
 
 async def alert_rows(engine: AsyncEngine) -> list[Any]:

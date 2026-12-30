@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 import structlog
+from redis.asyncio import Redis
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
@@ -276,8 +277,23 @@ async def test_a_set_without_chat_publishes_unavailable_windows(
 
 
 async def test_recorded_chat_is_published_per_window_after_playback_passes_its_end(
-    replay_set: Path, settings: Settings, bucket: str, redis: Any, tmp_path: Path
+    replay_set: Path,
+    settings: Settings,
+    bucket: str,
+    redis: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # Entry ids of different streams can tie within a millisecond, so they don't give the order.
+    order: list[tuple[str, str]] = []
+    xadd = Redis.xadd
+
+    async def recorded(self: Any, name: str, fields: Any, **options: Any) -> Any:
+        entry_id = await xadd(self, name, fields, **options)
+        order.append((name, entry_id.decode()))
+        return entry_id
+
+    monkeypatch.setattr(Redis, "xadd", recorded)
     lines = [
         ChatLine(id="a", stream_time=1.0, author_hash="h1", text="hello", emotes=[":wave:"]),
         ChatLine(id="b", stream_time=9.99, author_hash="h2", text="bye"),
@@ -295,9 +311,11 @@ async def test_recorded_chat_is_published_per_window_after_playback_passes_its_e
         (9.99, "h2", "bye", []),
     ]
     entries = {seg.seq: entry_id for entry_id, seg in await segment_entries(redis)}
-    assert entries[1] < window_entry < entries[2]
     ended = (await redis.xrange(CAPTURE_ENDED))[0][0].decode()
-    assert window_entry < ended
+    window_at = order.index((CHAT_REPLAY, window_entry))
+    assert order.index((CAPTURE_SEGMENT, entries[1])) < window_at
+    assert window_at < order.index((CAPTURE_SEGMENT, entries[2]))
+    assert window_at < order.index((CAPTURE_ENDED, ended))
 
 
 async def segment_entries(redis: Any) -> list[tuple[str, MediaSegment]]:
