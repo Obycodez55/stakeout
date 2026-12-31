@@ -270,6 +270,18 @@ class PushSubscription(Base):
     created_at: Mapped[datetime] = _timestamp(server_default=func.now())
 
 
+class Browser(Base):
+    __tablename__ = "browsers"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True, default=uuid7)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    name: Mapped[str] = mapped_column(Text)
+    key_hash: Mapped[str] = mapped_column(Text, unique=True)
+    created_at: Mapped[datetime] = _timestamp(server_default=func.now())
+    last_used_at: Mapped[datetime | None] = _timestamp()
+    revoked_at: Mapped[datetime | None] = _timestamp()
+
+
 class Feedback(Base):
     __tablename__ = "feedback"
     __table_args__ = (

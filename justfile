@@ -58,6 +58,10 @@ gen-api-client:
 build-web:
     pnpm --filter web build
 
+# Load apps/extension/.output/chrome-mv3 unpacked in Chrome
+build-extension:
+    pnpm --filter extension build
+
 # Sign-in and other browser flows against a real API; needs `just infra-up` and `just db-upgrade`
 web-e2e *args:
     pnpm --filter web exec playwright test {{args}}

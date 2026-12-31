@@ -79,6 +79,7 @@ jobs:
               - '.github/workflows/ci.yml'
             web_e2e:
               - 'apps/web/**'
+              - 'apps/extension/**'
               - 'packages/api-client/**'
               - 'packages/contracts/**'
               - 'services/api/**'
@@ -198,6 +199,7 @@ jobs:
       - run: just typecheck-ts
       - run: just test-ts
       - run: just build-web
+      - run: just build-extension
 
   web-e2e:
     needs: changes

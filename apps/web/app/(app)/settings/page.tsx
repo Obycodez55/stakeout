@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 import type { ReactNode } from "react";
 
 import { auth, signOut } from "@/auth";
+import { ConnectedBrowsers } from "@/components/connected-browsers";
 import { PushSwitch } from "@/components/push-settings";
 import { SignOutButton } from "@/components/sign-out-button";
 import { TelegramSettings } from "@/components/telegram-settings";
@@ -31,6 +32,9 @@ export default async function Settings() {
       </Section>
       <Section title="Telegram">
         <TelegramSettings initial={me} />
+      </Section>
+      <Section title="Browsers">
+        <ConnectedBrowsers />
       </Section>
       <SignOutButton signOutAction={leave} />
     </div>

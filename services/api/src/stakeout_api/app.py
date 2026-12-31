@@ -7,6 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from stakeout_api.alerts import router as alerts_router
 from stakeout_api.auth import router as auth_router
+from stakeout_api.browsers import router as browsers_router
 from stakeout_api.errors import install_error_handlers
 from stakeout_api.events import Hub
 from stakeout_api.events import router as events_router
@@ -72,5 +73,6 @@ def create_app(
     app.include_router(triggers_router)
     app.include_router(alerts_router)
     app.include_router(push_router)
+    app.include_router(browsers_router)
     app.include_router(telegram_router)
     return app

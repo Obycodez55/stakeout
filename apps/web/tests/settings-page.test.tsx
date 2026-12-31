@@ -4,7 +4,11 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import Settings from "../app/(app)/settings/page";
 
-const server = vi.hoisted(() => ({ userId: "user-1" as string | null, connected: false }));
+const server = vi.hoisted(() => ({
+  userId: "user-1" as string | null,
+  connected: false,
+  browsers: [] as { id: string; name: string; created_at: string; last_used_at: null }[],
+}));
 const api = vi.hoisted(() => ({ GET: vi.fn(), POST: vi.fn(), DELETE: vi.fn() }));
 
 vi.mock("@/auth", () => ({
@@ -33,21 +37,26 @@ const tab = { opener: {} as unknown, location: { href: "" }, close: vi.fn() };
 beforeEach(() => {
   server.userId = "user-1";
   server.connected = false;
+  server.browsers = [];
   tab.location.href = "";
   vi.stubGlobal(
     "open",
     vi.fn(() => tab),
   );
-  api.GET.mockReset().mockImplementation(async () => ({
-    data: { email: "ada@example.com", telegram_connected: server.connected },
+  api.GET.mockReset().mockImplementation(async (path: string) => ({
+    data:
+      path === "/v1/browsers"
+        ? { items: server.browsers, next_cursor: null }
+        : { email: "ada@example.com", telegram_connected: server.connected },
     response: { ok: true },
   }));
   api.POST.mockReset().mockResolvedValue({
     data: { url: "https://t.me/stakeout_bot?start=code" },
     response: { ok: true },
   });
-  api.DELETE.mockReset().mockImplementation(async () => {
-    server.connected = false;
+  api.DELETE.mockReset().mockImplementation(async (path: string) => {
+    if (path === "/v1/browsers/{browser_id}") server.browsers = [];
+    else server.connected = false;
     return { response: { ok: true } };
   });
 });
@@ -99,6 +108,21 @@ test("a connected account can be disconnected", async () => {
 
   expect(await screen.findByRole("button", { name: "Connect Telegram" })).toBeTruthy();
   expect(api.DELETE).toHaveBeenCalledWith("/v1/telegram");
+});
+
+test("a connected browser is listed and can be disconnected", async () => {
+  server.browsers = [
+    { id: "b1", name: "Chrome on macOS", created_at: "2026-12-30T10:00:00Z", last_used_at: null },
+  ];
+  await show();
+  expect(await screen.findByText("Chrome on macOS")).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "Disconnect Chrome on macOS" }));
+
+  expect(await screen.findByText(/No browsers are connected/)).toBeTruthy();
+  expect(api.DELETE).toHaveBeenCalledWith("/v1/browsers/{browser_id}", {
+    params: { path: { browser_id: "b1" } },
+  });
 });
 
 test("signed out, it sends you to sign in", async () => {

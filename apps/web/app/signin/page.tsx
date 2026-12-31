@@ -12,11 +12,15 @@ const ERRORS: Record<string, string> = {
   AccessDenied: "Google hasn't verified that email address. Sign in with an email link instead.",
 };
 
-async function start(provider: "google" | "nodemailer", formData?: FormData) {
+// Only pages listed here, so a sign-in link can't send anyone to another site.
+const destination = (next: unknown) => (next === "/extension/connect" ? next : "/");
+
+async function start(provider: "google" | "nodemailer", formData: FormData) {
+  const next = destination(formData.get("next"));
   try {
-    await signIn(provider, { redirectTo: "/", email: formData?.get("email")?.toString() ?? "" });
+    await signIn(provider, { redirectTo: next, email: formData.get("email")?.toString() ?? "" });
   } catch (error) {
-    if (error instanceof AuthError) redirect(`/signin?error=${error.type}`);
+    if (error instanceof AuthError) redirect(`/signin?error=${error.type}&next=${next}`);
     throw error;
   }
 }
@@ -24,15 +28,16 @@ async function start(provider: "google" | "nodemailer", formData?: FormData) {
 export default async function SignIn({
   searchParams,
 }: {
-  searchParams: Promise<{ error?: string }>;
+  searchParams: Promise<{ error?: string; next?: string }>;
 }) {
+  const { error, next: asked } = await searchParams;
+  const next = destination(asked);
   // Signing in again while signed in would link the new Google account to the current user.
-  if ((await auth())?.user) redirect("/");
-  const { error } = await searchParams;
+  if ((await auth())?.user) redirect(next);
 
-  async function google() {
+  async function google(formData: FormData) {
     "use server";
-    await start("google");
+    await start("google", formData);
   }
 
   async function emailLink(formData: FormData) {
@@ -51,9 +56,11 @@ export default async function SignIn({
         </p>
       )}
       <form action={google}>
+        <input type="hidden" name="next" value={next} />
         <button className={`${button} border`}>Continue with Google</button>
       </form>
       <form action={emailLink} className="space-y-3">
+        <input type="hidden" name="next" value={next} />
         <label className="block space-y-1">
           <span>Email</span>
           <input

@@ -276,6 +276,18 @@ The API listens on `http://127.0.0.1:8000`. Check it with `curl localhost:8000/h
 
 To sign in to the web app, set `AUTH_SECRET` and `AUTH__JWT_SECRET` in `.env`. Sign-in emails land in Mailpit at `http://localhost:8025`.
 
+### Connect the browser extension
+
+With `just dev` running:
+
+```bash
+just build-extension
+```
+
+In Chrome, open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked** and pick `apps/extension/.output/chrome-mv3`. Click the Stakeout icon, then **Connect**, and confirm on the page that opens. **Settings** in the web app lists connected browsers and disconnects them.
+
+The extension is built for `http://localhost:3000` and `http://localhost:8000`. For other addresses, set `AUTH_URL` and `NEXT_PUBLIC_API_URL` and build it again. Its id is the same on every machine, fixed by the public key in `apps/extension/wxt.config.ts`.
+
 ### Follow a live stream
 
 Paste the link into the web app, or use the API. In the API, following a stream needs a signed-in user. Set `AUTH__JWT_SECRET` (at least 32 bytes) in `.env` and restart `just dev`. Then create a user and a token, which lasts an hour:
@@ -325,6 +337,7 @@ just replay _synthetic   # play it at realtime pace, onto the bus
 | `just test` | Unit and integration tests (Testcontainers for Postgres, Redis and MinIO) |
 | `just test-unit` | Unit tests only, no containers |
 | `just test-contract` | Contract tests against real platform APIs (nightly) |
+| `just build-extension` | Build the Chrome extension into `apps/extension/.output` |
 | `just web-e2e` | Browser tests; run `just web-e2e-install` once first |
 | `just gen-api-client` | Regenerate the web app's API types after an API change |
 | `just gen-contracts` | Regenerate Python models from `packages/contracts` |
