@@ -31,6 +31,8 @@ def main() -> None:
         port=8000,
         log_config=None,
         timeout_graceful_shutdown=5,
+        # an audio chunk is at most 64 KB, and the server buffers a message before reading it
+        ws_max_size=128 * 1024,
     )
 
 

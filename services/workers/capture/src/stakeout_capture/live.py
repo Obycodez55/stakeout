@@ -17,7 +17,6 @@ from sqlalchemy import and_, exists, func, insert, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
-from stakeout_capture.ended import publish_capture_ended
 from stakeout_capture.pipeline import (
     CHUNK_SECONDS,
     SAMPLE_RATE,
@@ -58,7 +57,11 @@ from stakeout_shared.platforms import (
     youtube_watch_url,
 )
 from stakeout_shared.redis import create_redis
-from stakeout_shared.segments import SegmentFrame, publish_segment
+from stakeout_shared.segments import (
+    SegmentFrame,
+    publish_capture_ended,
+    publish_segment,
+)
 from stakeout_shared.settings import Settings
 from stakeout_shared.storage import S3Client, create_s3_client
 
@@ -227,7 +230,8 @@ class CaptureWorker:
             return
         switches = await capture_switches(self.redis, self.settings.capture)
         if not switches[stream.platform]:
-            await self._set_status(stream.id, STREAM_CAPTURE_DISABLED)
+            if not await self._has_open_session(stream.id):
+                await self._set_status(stream.id, STREAM_CAPTURE_DISABLED)
             log.info("capture.disabled", stream_id=msg.stream_id, platform=stream.platform)
             return
         await self.start(
@@ -458,6 +462,19 @@ class CaptureWorker:
                 capture_id=session_id,
                 last_seq=ended[0],
                 reason=reason,
+            )
+
+    async def _has_open_session(self, stream_pk: uuid.UUID) -> bool:
+        async with AsyncSession(self.engine) as db:
+            return bool(
+                await db.scalar(
+                    select(
+                        exists().where(
+                            CaptureSession.stream_id == stream_pk,
+                            CaptureSession.ended_at.is_(None),
+                        )
+                    )
+                )
             )
 
     async def _set_status(self, stream_pk: uuid.UUID, status: str) -> None:

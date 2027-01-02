@@ -66,7 +66,7 @@ A badge on the extension icon shows the same state, and Chrome shows its own cap
 
 - **Sound:** resampled to 16 kHz mono and cut into exact 80,000-sample chunks (5.0 s), as on the server.
 - **Memory:** the last **60 s** are kept as raw samples (about 2 MB), and nothing is written to disk.
-- **Upload:** each chunk is a self-contained Ogg Opus file at 24 kbit/s, about 15 KB, or 11 MB an hour. The API decodes it to the WAV every consumer already reads and refuses a chunk that isn't the length it claims.
+- **Upload:** each chunk is a self-contained Ogg Opus file at 64 kbit/s, about 42 KB, or 30 MB an hour. The API decodes it to the WAV every consumer already reads and refuses a chunk that isn't the length it claims.
 - **Playback:** Chrome mutes a captured tab, so the extension plays the sound back. Quiet mode sets that volume to zero.
 
 ### Only live playback counts
@@ -76,7 +76,7 @@ A content script reads the player every second. Sound is usable only when the pl
 | Check | YouTube | Twitch |
 |---|---|---|
 | Playing | `video.paused` is false and its time advances | same |
-| At the live edge | within 60 s of the end of the seekable range | the page is the channel, not a recording |
+| At the live edge | within 60 s of live by the player's own progress figures (the video element's seekable range runs about an hour past live) | the page is the channel, not a recording |
 | Audible | not muted, volume above 0 | same |
 | Not in an ad | no ad marker on the player | no ad label on the page |
 
@@ -164,7 +164,8 @@ An unchecked browser places its sound by the clock, as the server does today, an
 
 Following a stream makes the server look it up on the platform, which fails if the platform has blocked the server. So with `capture: "browser"`:
 
-- **A stream Stakeout already knows and has as live** is joined without a lookup. This is the handover case.
+- **A stream Stakeout already knows and captured in the last 5 minutes** is joined without a lookup, even if server capture was switched off or gave up. This is the handover case. One marked as ended is never joined this way.
+- **An older YouTube stream that isn't marked as ended** is joined if the lookup fails, because a YouTube id names one broadcast. A Twitch channel's address doesn't, so Twitch keeps the 5-minute limit.
 - **A new stream** still needs the lookup, because a Twitch stream's id includes a broadcast id that the page address doesn't have. If the lookup fails, the popup says "Stakeout can't check this stream right now".
 - **A failed check is never read as "the broadcast is over".** While a browser is sending live sound, the stream stays live.
 
@@ -251,9 +252,9 @@ Someone could play the real stream while on standby and send fake sound after ta
 ## Open questions
 
 - Is 12 hours a day the right limit for a person's browser as the only source? It's a starting value.
-- Can the extension read Twitch's broadcast id from the page? If so, new Twitch streams could be added even when the server is blocked. The detection slice finds out.
+- Can the extension read Twitch's broadcast id from the page? No: it appears only in network responses, not in the page, so a new Twitch stream still needs the lookup.
 - Should the extension press play when a player stops by itself? Not for now: tell the user, and count how often it happens during the hour-long tests.
-- Does Opus at 24 kbit/s transcribe as well as the server's audio? It's measured in the ingest slice, and the bitrate goes up if not.
+- Does Opus transcribe as well as the server's audio? Not quite. Against the original audio's transcript, local Whisper differed in 10.8% of words at 24 kbit/s and 5.3% at 64 kbit/s, over about 40 minutes of 8 recordings (0.6% with only inaudible noise added). There is no hand-checked text, so this measures change rather than error. The upload is 64 kbit/s, the highest tested.
 - YouTube's player reports when the current picture reached YouTube (`ingestionTime`). That would place an unchecked browser more precisely, but it's undocumented. Worth using later if clock errors show.
 
 ## Slices

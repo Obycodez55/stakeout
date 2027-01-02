@@ -9,13 +9,15 @@ from datetime import UTC, datetime
 import structlog
 from redis.asyncio import Redis
 
-from stakeout_contracts import Audio, Frame, MediaSegment
-from stakeout_shared.bus import CAPTURE_SEGMENT, publish
+from stakeout_contracts import Audio, CaptureEnded, Frame, MediaSegment
+from stakeout_shared.bus import CAPTURE_ENDED, CAPTURE_SEGMENT, publish
 from stakeout_shared.settings import BusSettings
 from stakeout_shared.storage import S3Client
 
 MEDIA_SEGMENT = "MediaSegment"
 REPLAY_PREFIX = "replay:"
+SAMPLE_RATE = 16_000
+CHUNK_SECONDS = 5.0
 
 log = structlog.get_logger("stakeout.segments")
 
@@ -38,9 +40,9 @@ def raw_chat_key(stream_pk: uuid.UUID, minute: int) -> str:
 def key_prefix(
     stream_id: str, source: str, capture_id: str, stream_pk: uuid.UUID | None = None
 ) -> str:
-    if source == "server":
+    if source in ("server", "extension"):
         if stream_pk is None:
-            raise ValueError("server segments need the stream's database id")
+            raise ValueError("live segments need the stream's database id")
         return f"live/{stream_pk}/{capture_id}"
     if source == "file":
         suffix = f":{capture_id}"
@@ -77,6 +79,40 @@ def wav_audio(uri: str, data: bytes) -> Audio:
             sample_rate=w.getframerate(),
             duration=w.getnframes() / w.getframerate(),
         )
+
+
+def wav_bytes(pcm: bytes) -> bytes:
+    """16 kHz 16-bit mono PCM as the WAV file consumers read."""
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(SAMPLE_RATE)
+        w.writeframes(pcm)
+    return buffer.getvalue()
+
+
+def ended_message_id(stream_id: str, capture_id: str) -> str:
+    return f"{stream_id}:{capture_id}:ended"
+
+
+async def publish_capture_ended(
+    redis: Redis,
+    bus: BusSettings,
+    *,
+    stream_id: str,
+    capture_id: str,
+    last_seq: int | None,
+    reason: str,
+) -> None:
+    await publish(
+        redis,
+        CAPTURE_ENDED,
+        "CaptureEnded",
+        ended_message_id(stream_id, capture_id),
+        CaptureEnded(stream_id=stream_id, capture_id=capture_id, last_seq=last_seq, reason=reason),
+        bus,
+    )
 
 
 async def publish_segment(

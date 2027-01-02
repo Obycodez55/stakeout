@@ -377,6 +377,53 @@ async def test_the_kill_switch_stops_running_captures_and_refuses_new_ones(
     assert await stream_status(database, other) == "capture_disabled"
 
 
+async def add_browser_session(engine: AsyncEngine, stream_pk: uuid.UUID) -> str:
+    session_id = str(uuid7())
+    async with engine.begin() as conn:
+        await conn.execute(
+            insert(CaptureSession).values(
+                id=session_id,
+                stream_id=stream_pk,
+                source="extension",
+                last_heartbeat_at=datetime.now(UTC) - timedelta(minutes=5),
+            )
+        )
+    return session_id
+
+
+async def test_a_browser_session_is_neither_ended_nor_captured_over(
+    make_worker: MakeWorker, database: AsyncEngine, redis: Any
+) -> None:
+    pk = await add_stream(database)
+    await follow(database, pk)
+    browser_session = await add_browser_session(database, pk)
+    worker = await make_worker()
+
+    await worker.tick()
+    await worker.handle_request(request())
+    await worker.tick()
+
+    [session] = await sessions(database)
+    assert (session.id, session.ended_at) == (browser_session, None)
+    assert worker.captures == {}
+    assert await ended(redis) == []
+
+
+async def test_a_switched_off_platform_leaves_a_stream_a_browser_is_capturing_live(
+    make_worker: MakeWorker, database: AsyncEngine, redis: Any
+) -> None:
+    pk = await add_stream(database)
+    await follow(database, pk)
+    await add_browser_session(database, pk)
+    worker = await make_worker()
+    await set_switch(redis, "youtube", "off")
+
+    await worker.handle_request(request())
+    await worker.tick()
+
+    assert await stream_status(database, pk) == "live"
+
+
 async def test_a_dead_pipeline_restarts_as_a_new_session(
     make_worker: MakeWorker, database: AsyncEngine, redis: Any
 ) -> None:

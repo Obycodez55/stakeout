@@ -45,6 +45,8 @@ test-contract:
 gen-contracts:
     find packages/contracts/python/src/stakeout_contracts -name '*.py' -delete
     uv run datamodel-codegen
+    find packages/contracts/typescript -name '*.d.ts' -delete
+    pnpm --filter @stakeout/contracts run generate
 
 # The web app's types for the API, from the app's own OpenAPI schema; no server needed
 gen-api-client:
@@ -57,6 +59,10 @@ gen-api-client:
 
 build-web:
     pnpm --filter web build
+
+# Load apps/extension/.output/chrome-mv3 unpacked in Chrome
+build-extension:
+    pnpm --filter extension build
 
 # Sign-in and other browser flows against a real API; needs `just infra-up` and `just db-upgrade`
 web-e2e *args:

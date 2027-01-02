@@ -52,6 +52,7 @@ jobs:
               - 'packages/contracts/**'
               - 'pyproject.toml'
               - 'uv.lock'
+              - 'pnpm-lock.yaml'
               - 'justfile'
               - '.github/workflows/ci.yml'
             api_client:
@@ -79,10 +80,12 @@ jobs:
               - '.github/workflows/ci.yml'
             web_e2e:
               - 'apps/web/**'
+              - 'apps/extension/**'
               - 'packages/api-client/**'
               - 'packages/contracts/**'
               - 'services/api/**'
               - 'services/shared/**'
+              - 'services/workers/**'
               - 'infra/**'
               - 'pnpm-lock.yaml'
               - 'uv.lock'
@@ -198,6 +201,7 @@ jobs:
       - run: just typecheck-ts
       - run: just test-ts
       - run: just build-web
+      - run: just build-extension
 
   web-e2e:
     needs: changes
@@ -229,6 +233,11 @@ jobs:
       - run: corepack enable
       - run: uv sync --frozen
       - run: pnpm install --frozen-lockfile
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          ffmpeg -version
       - run: just web-e2e-install --with-deps
       - run: just infra-up
       - run: just db-upgrade
@@ -251,6 +260,12 @@ jobs:
         with:
           just-version: ${{ env.JUST_VERSION }}
       - run: uv sync --frozen
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
       - run: just gen-contracts
       - name: Fail if generated contracts are out of date
         run: |
@@ -259,12 +274,6 @@ jobs:
             echo "::error::Generated contracts are out of date. Run 'just gen-contracts' and commit the result."
             exit 1
           fi
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: .nvmrc
-          package-manager-cache: false
-      - run: corepack enable
-      - run: pnpm install --frozen-lockfile
       - run: just gen-api-client
       - name: Fail if the generated API client is out of date
         run: |

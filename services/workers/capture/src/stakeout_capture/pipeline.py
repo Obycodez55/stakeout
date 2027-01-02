@@ -1,12 +1,10 @@
 import asyncio
 import contextlib
-import io
 import os
 import shutil
 import signal
 import sys
 import tempfile
-import wave
 from collections import deque
 from datetime import UTC, datetime
 from pathlib import Path
@@ -23,9 +21,10 @@ from stakeout_capture.build import (
     SCENE_TIME,
 )
 from stakeout_capture.frames import SCENE_CHANGE, pick_window
+from stakeout_shared.segments import CHUNK_SECONDS as CHUNK_SECONDS
+from stakeout_shared.segments import SAMPLE_RATE as SAMPLE_RATE
+from stakeout_shared.segments import wav_bytes as wav_bytes
 
-SAMPLE_RATE = 16_000
-CHUNK_SECONDS = 5.0
 CHUNK_BYTES = int(SAMPLE_RATE * CHUNK_SECONDS) * 2
 FRAME_INTERVAL_MS = 20_000
 FRAME_WAIT_SECONDS = 2.0
@@ -181,16 +180,6 @@ def stream_time_offset(first_sample_at: datetime, broadcast_started_at: datetime
     if broadcast_started_at is None:
         return 0.0
     return max(0.0, (first_sample_at - broadcast_started_at).total_seconds())
-
-
-def wav_bytes(pcm: bytes) -> bytes:
-    buffer = io.BytesIO()
-    with wave.open(buffer, "wb") as w:
-        w.setnchannels(1)
-        w.setsampwidth(2)
-        w.setframerate(SAMPLE_RATE)
-        w.writeframes(pcm)
-    return buffer.getvalue()
 
 
 class Pipeline:

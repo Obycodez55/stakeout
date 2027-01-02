@@ -42,7 +42,8 @@ export default defineConfig({
       timeout: 60_000,
     },
     {
-      command: `pnpm exec next build && pnpm exec next start --port ${webPort}`,
+      // Built once here: test workers building it themselves would overwrite each other's copy.
+      command: `pnpm --filter extension run build --mode e2e && pnpm exec next build && pnpm exec next start --port ${webPort}`,
       url: `${web}/signin`,
       env,
       timeout: 240_000,
