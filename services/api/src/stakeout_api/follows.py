@@ -1,5 +1,6 @@
 import uuid
 from datetime import datetime
+from typing import Literal
 
 from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel
@@ -38,6 +39,10 @@ class FollowList(BaseModel):
     items: list[FollowOut]
 
 
+class FollowRequest(StreamRequest):
+    capture: Literal["browser"] | None = None
+
+
 class FollowPatch(BaseModel):
     auto_alerts: bool | None = None
     hype_alerts: bool = True
@@ -70,12 +75,12 @@ def _not_found(stream: uuid.UUID) -> ApiError:
 
 @router.post("", status_code=201)
 async def follow_stream(
-    body: StreamRequest,
+    body: FollowRequest,
     request: Request,
     response: Response,
     user: CurrentUser,
 ) -> FollowOut:
-    registered, _ = await register(request, body.url)
+    registered, _ = await register(request, body.url, browser=body.capture == "browser")
     async with AsyncSession(request.app.state.engine) as db, db.begin():
         inserted = await db.scalar(
             insert(Follow)

@@ -48,8 +48,13 @@ async function accept(message: unknown, origin: string | undefined): Promise<boo
   return true;
 }
 
+type Session =
+  | { status: "disconnected" }
+  | { status: "unreachable"; email: string | null }
+  | { status: "signed_in"; email: string | null; api: ReturnType<typeof createClient> };
+
 /** Swaps the key for a token each time, so a disconnect in Settings shows at once. */
-export async function loadState(): Promise<ConnectionState> {
+async function signIn(): Promise<Session> {
   const { key, email = null } = await browser.storage.local.get<Stored>(["key", "email"]);
   if (!key) return { status: "disconnected" };
   const unreachable = { status: "unreachable", email } as const;
@@ -63,12 +68,48 @@ export async function loadState(): Promise<ConnectionState> {
     }
     if (!swap.data) return unreachable;
     token = swap.data.token;
-    const me = await api.GET("/v1/me");
+    return { status: "signed_in", email, api };
+  } catch {
+    return unreachable;
+  }
+}
+
+export async function loadState(): Promise<ConnectionState> {
+  const session = await signIn();
+  if (session.status !== "signed_in") return session;
+  const unreachable = { status: "unreachable", email: session.email } as const;
+  try {
+    const me = await session.api.GET("/v1/me");
     if (!me.data) return unreachable;
     await browser.storage.local.set({ email: me.data.email });
     return { status: "connected", email: me.data.email };
   } catch {
     return unreachable;
+  }
+}
+
+/** The outcome of following the stream at `url`; `refused` says why it didn't. */
+export interface FollowResult {
+  url: string;
+  refused?: string;
+}
+
+const UNREACHABLE = "Can't reach Stakeout right now.";
+
+export async function followStream(url: string): Promise<FollowResult> {
+  const session = await signIn();
+  if (session.status === "disconnected")
+    return { url, refused: "This browser isn't connected to Stakeout." };
+  if (session.status === "unreachable") return { url, refused: UNREACHABLE };
+  try {
+    const { response, error } = await session.api.POST("/v1/follows", {
+      body: { url, capture: "browser" },
+    });
+    if (response.ok) return { url };
+    const reason = (error as { error?: { message?: string } } | undefined)?.error?.message;
+    return { url, refused: reason ?? UNREACHABLE };
+  } catch {
+    return { url, refused: UNREACHABLE };
   }
 }
 

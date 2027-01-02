@@ -24,3 +24,7 @@ button {
   font: inherit;
   font-weight: 600;
 }
+
+p:empty {
+  display: none;
+}

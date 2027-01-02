@@ -36,6 +36,9 @@ importers:
       dotenv-cli:
         specifier: ^11.1.0
         version: 11.1.0
+      jsdom:
+        specifier: ^31.3.0
+        version: 31.3.0
       vitest:
         specifier: ^5.1.2
         version: 5.1.2(@types/node@24.19.5)(jsdom@31.3.0)(vite@8.4.4(@types/node@24.19.5)(jiti@2.7.0))

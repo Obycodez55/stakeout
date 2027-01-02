@@ -689,6 +689,13 @@ export interface components {
              */
             telegram: boolean;
         };
+        /** FollowRequest */
+        FollowRequest: {
+            /** Url */
+            url: string;
+            /** Capture */
+            capture?: "browser" | null;
+        };
         /** FollowedStream */
         FollowedStream: {
             /**
@@ -1621,7 +1628,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["StreamRequest"];
+                "application/json": components["schemas"]["FollowRequest"];
             };
         };
         responses: {
