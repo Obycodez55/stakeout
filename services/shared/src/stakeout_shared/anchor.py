@@ -4,7 +4,7 @@ from datetime import datetime
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from stakeout_shared.db import SOURCE_SERVER, CaptureSession, Stream
+from stakeout_shared.db import SOURCE_EXTENSION, SOURCE_SERVER, CaptureSession, Stream
 
 
 async def stream_anchor(conn: AsyncConnection, stream_pk: uuid.UUID) -> datetime | None:
@@ -16,6 +16,6 @@ async def stream_anchor(conn: AsyncConnection, stream_pk: uuid.UUID) -> datetime
     return await conn.scalar(
         select(func.min(CaptureSession.started_at)).where(
             CaptureSession.stream_id == stream_pk,
-            CaptureSession.source == SOURCE_SERVER,
+            CaptureSession.source.in_((SOURCE_SERVER, SOURCE_EXTENSION)),
         )
     )

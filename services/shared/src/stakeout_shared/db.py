@@ -58,6 +58,7 @@ DELIVERY_SKIPPED = "skipped"
 
 SOURCE_FILE = "file"
 SOURCE_SERVER = "server"
+SOURCE_EXTENSION = "extension"
 
 ENDED_STREAM_ENDED = "stream_ended"
 ENDED_PIPELINE_ERROR = "pipeline_error"
@@ -65,6 +66,7 @@ ENDED_WORKER_LOST = "worker_lost"
 ENDED_KILL_SWITCH = "kill_switch"
 ENDED_REPLAY_DONE = "replay_done"
 ENDED_NO_FOLLOWERS = "no_followers"
+ENDED_BROWSER_STOPPED = "browser_stopped"
 
 SUMMARY_MINUTE = "minute"
 
@@ -329,6 +331,7 @@ class CaptureSession(Base):
     last_seq: Mapped[int | None] = mapped_column(Integer)
     tool_versions: Mapped[dict[str, str] | None] = mapped_column(JSONB)
     request_id: Mapped[str | None] = mapped_column(Text)
+    browser_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("browsers.id"))
 
 
 class ModelCall(Base):

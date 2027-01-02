@@ -1,7 +1,9 @@
 import argparse
 import re
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import jwt
 from pydantic import SecretStr
@@ -23,18 +25,18 @@ def mint_token(
     ttl: timedelta,
     now: datetime | None = None,
     audience: str = AUDIENCE,
+    browser: uuid.UUID | None = None,
 ) -> str:
     issued = (now or datetime.now(UTC)).replace(microsecond=0)
-    return jwt.encode(
-        {"sub": str(subject), "iat": issued, "exp": issued + ttl, "aud": audience},
-        secret.get_secret_value(),
-        algorithm=ALGORITHM,
-    )
+    claims = {"sub": str(subject), "iat": issued, "exp": issued + ttl, "aud": audience}
+    if browser is not None:
+        claims["bid"] = str(browser)
+    return jwt.encode(claims, secret.get_secret_value(), algorithm=ALGORITHM)
 
 
-def verify_subject(secret: SecretStr, token: str, audience: str = AUDIENCE) -> str:
+def _claims(secret: SecretStr, token: str, audience: str) -> dict[str, Any]:
     try:
-        claims = jwt.decode(
+        claims: dict[str, Any] = jwt.decode(
             token,
             secret.get_secret_value(),
             algorithms=[ALGORITHM],
@@ -43,7 +45,30 @@ def verify_subject(secret: SecretStr, token: str, audience: str = AUDIENCE) -> s
         )
     except jwt.InvalidTokenError as exc:
         raise InvalidTokenError(str(exc)) from exc
-    return str(claims["sub"])
+    return claims
+
+
+def verify_subject(secret: SecretStr, token: str, audience: str = AUDIENCE) -> str:
+    return str(_claims(secret, token, audience)["sub"])
+
+
+@dataclass(frozen=True)
+class BrowserClaims:
+    user: uuid.UUID
+    browser: uuid.UUID
+    expires_at: datetime
+
+
+def verify_browser_token(secret: SecretStr, token: str) -> BrowserClaims:
+    claims = _claims(secret, token, AUDIENCE)
+    try:
+        return BrowserClaims(
+            user=uuid.UUID(claims["sub"]),
+            browser=uuid.UUID(claims["bid"]),
+            expires_at=datetime.fromtimestamp(claims["exp"], UTC),
+        )
+    except (KeyError, ValueError) as exc:
+        raise InvalidTokenError("not a connected browser's token") from exc
 
 
 def verify_token(secret: SecretStr, token: str) -> uuid.UUID:

@@ -6,6 +6,7 @@ dependencies = [
     "fastapi>=0.115",
     "stakeout-shared[anthropic,groq,ollama]",
     "uvicorn>=0.32",
+    "websockets>=14",
 ]
 
 [project.scripts]
