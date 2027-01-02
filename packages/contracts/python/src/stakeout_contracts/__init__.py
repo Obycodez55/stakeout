@@ -5,6 +5,15 @@ from __future__ import annotations
 from .transcript_chunk_schema import TranscriptChunk
 from .moment_schema import Moment
 from .media_segment_schema import Audio, Frame, MediaSegment
+from .ingest_server_message_schema import (
+    IngestAck,
+    IngestCapture,
+    IngestEnded,
+    IngestReady,
+    IngestRefused,
+    IngestServerMessage,
+)
+from .ingest_client_message_schema import IngestAuth, IngestClientMessage, IngestStart, IngestStop
 from .hype_point_schema import HypePoint
 from .chat_window_schema import ChatWindow, SampleItem, TopEmote, TopToken
 from .chat_replay_window_schema import ChatReplayMessage, ChatReplayWindow
@@ -24,6 +33,16 @@ __all__ = [
     "ChatWindow",
     "Frame",
     "HypePoint",
+    "IngestAck",
+    "IngestAuth",
+    "IngestCapture",
+    "IngestClientMessage",
+    "IngestEnded",
+    "IngestReady",
+    "IngestRefused",
+    "IngestServerMessage",
+    "IngestStart",
+    "IngestStop",
     "MediaSegment",
     "Moment",
     "SampleItem",

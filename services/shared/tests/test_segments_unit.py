@@ -55,8 +55,13 @@ def test_file_source_rejects_a_stream_id_that_is_not_its_replay(
 
 
 def test_a_source_without_a_key_layout_is_rejected() -> None:
-    with pytest.raises(ValueError, match="extension"):
-        key_prefix("yt:abc", "extension", "c1")
+    with pytest.raises(ValueError, match="webcam"):
+        key_prefix("yt:abc", "webcam", "c1")
+
+
+def test_browser_sound_is_kept_where_server_sound_is() -> None:
+    pk = uuid.UUID("0193b0d0-0000-7000-8000-000000000001")
+    assert key_prefix("yt:abc", "extension", "cap-1", pk) == f"live/{pk}/cap-1"
 
 
 def test_live_keys_live_under_the_stream_uuid_and_capture() -> None:

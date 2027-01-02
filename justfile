@@ -45,6 +45,8 @@ test-contract:
 gen-contracts:
     find packages/contracts/python/src/stakeout_contracts -name '*.py' -delete
     uv run datamodel-codegen
+    find packages/contracts/typescript -name '*.d.ts' -delete
+    pnpm --filter @stakeout/contracts run generate
 
 # The web app's types for the API, from the app's own OpenAPI schema; no server needed
 gen-api-client:

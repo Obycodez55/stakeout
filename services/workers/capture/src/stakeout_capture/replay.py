@@ -13,7 +13,6 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from stakeout_capture.chat import ReplayWindow, ReplayWindows, read_chat
-from stakeout_capture.ended import publish_capture_ended
 from stakeout_contracts import ChatReplayMessage, ChatReplayWindow
 from stakeout_shared.bus import CHAT_REPLAY, publish
 from stakeout_shared.db import (
@@ -33,7 +32,12 @@ from stakeout_shared.replays import (
     read_manifest,
     verify_media,
 )
-from stakeout_shared.segments import SegmentFrame, publish_segment, replay_stream_id
+from stakeout_shared.segments import (
+    SegmentFrame,
+    publish_capture_ended,
+    publish_segment,
+    replay_stream_id,
+)
 from stakeout_shared.settings import Settings
 from stakeout_shared.storage import create_s3_client
 

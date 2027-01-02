@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Obycodez55/stakeout/packages/contracts/ingest_server_message.schema.json",
+  "title": "IngestServerMessage",
+  "description": "A JSON text message the API sends on /v1/ingest.",
+  "oneOf": [
+    { "$ref": "#/$defs/IngestReady" },
+    { "$ref": "#/$defs/IngestCapture" },
+    { "$ref": "#/$defs/IngestAck" },
+    { "$ref": "#/$defs/IngestRefused" },
+    { "$ref": "#/$defs/IngestEnded" }
+  ],
+  "$defs": {
+    "IngestReady": {
+      "type": "object",
+      "description": "A token was accepted.",
+      "required": ["type", "expires_at"],
+      "properties": {
+        "type": { "const": "ready" },
+        "expires_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "The connection closes then unless a newer token arrives first"
+        }
+      }
+    },
+    "IngestCapture": {
+      "type": "object",
+      "description": "Send the stream's sound as this capture session.",
+      "required": ["type", "stream_id", "capture_id"],
+      "properties": {
+        "type": { "const": "capture" },
+        "stream_id": { "type": "string" },
+        "capture_id": { "type": "string" }
+      }
+    },
+    "IngestAck": {
+      "type": "object",
+      "description": "The chunk is published; it needn't be kept.",
+      "required": ["type", "capture_id", "seq"],
+      "properties": {
+        "type": { "const": "ack" },
+        "capture_id": { "type": "string" },
+        "seq": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "IngestRefused": {
+      "type": "object",
+      "description": "A request or chunk was refused. Sending the same one again gets the same answer, except ahead_of_clock once the clock has caught up.",
+      "required": ["type", "reason"],
+      "properties": {
+        "type": { "const": "refused" },
+        "reason": {
+          "type": "string",
+          "description": "Known values: bad_message, unknown_stream, not_following, stream_ended, already_watched, capture_disabled, unknown_session, replaced, session_ended, too_large, undecodable, wrong_length, before_start, ahead_of_clock; other values are valid.",
+          "examples": ["replaced", "wrong_length", "already_watched"]
+        },
+        "stream_id": { "type": "string" },
+        "capture_id": { "type": "string" },
+        "seq": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "IngestEnded": {
+      "type": "object",
+      "description": "The capture session has ended; stop sending it.",
+      "required": ["type", "capture_id", "reason"],
+      "properties": {
+        "type": { "const": "ended" },
+        "capture_id": { "type": "string" },
+        "reason": {
+          "type": "string",
+          "description": "Known values: browser_stopped, kill_switch; other values are valid.",
+          "examples": ["browser_stopped", "kill_switch"]
+        }
+      }
+    }
+  }
+}

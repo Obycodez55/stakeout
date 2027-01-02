@@ -11,6 +11,9 @@ from stakeout_shared.settings import CaptureSettings, get_settings
 
 SWITCHES_KEY = "stakeout:capture:switches"
 PLATFORMS = ("youtube", "twitch", "hls")
+# every browser's capture, whatever the platform; no platform's switch stops it
+BROWSER = "browser"
+SWITCHES = (*PLATFORMS, BROWSER)
 
 log = structlog.get_logger("stakeout.capture_switch")
 
@@ -22,8 +25,8 @@ def _text(value: Any) -> str:
 def resolve_switches(settings: CaptureSettings, overrides: Mapping[Any, Any]) -> dict[str, bool]:
     states: dict[str, bool] = {}
     values = {_text(k): _text(v) for k, v in overrides.items()}
-    for platform in PLATFORMS:
-        states[platform] = getattr(settings.server, platform).enabled
+    for platform in SWITCHES:
+        states[platform] = platform == BROWSER or getattr(settings.server, platform).enabled
         value = values.get(platform)
         if value in ("on", "off"):
             states[platform] = value == "on"
@@ -41,8 +44,8 @@ async def capture_enabled(redis: Redis, settings: CaptureSettings, platform: str
 
 
 async def set_switch(redis: Redis, platform: str, state: str) -> None:
-    if platform not in PLATFORMS:
-        raise ValueError(f"unknown platform {platform!r}; expected one of {', '.join(PLATFORMS)}")
+    if platform not in SWITCHES:
+        raise ValueError(f"unknown platform {platform!r}; expected one of {', '.join(SWITCHES)}")
     if state == "clear":
         await redis.hdel(SWITCHES_KEY, platform)
     elif state in ("on", "off"):

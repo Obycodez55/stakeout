@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Obycodez55/stakeout/packages/contracts/ingest_client_message.schema.json",
+  "title": "IngestClientMessage",
+  "description": "A JSON text message a browser sends on /v1/ingest. Audio goes in binary messages: see packages/contracts/ingest.md.",
+  "oneOf": [
+    { "$ref": "#/$defs/IngestAuth" },
+    { "$ref": "#/$defs/IngestStart" },
+    { "$ref": "#/$defs/IngestStop" }
+  ],
+  "$defs": {
+    "IngestAuth": {
+      "type": "object",
+      "description": "The first message, within 5 s of connecting, and again before the token expires.",
+      "required": ["type", "token"],
+      "properties": {
+        "type": { "const": "auth" },
+        "token": { "type": "string", "description": "From POST /v1/browsers/token" }
+      }
+    },
+    "IngestStart": {
+      "type": "object",
+      "description": "Asks to send the sound of a stream the user follows.",
+      "required": ["type", "stream_id"],
+      "properties": {
+        "type": { "const": "start" },
+        "stream_id": { "type": "string", "description": "Canonical stream ID" }
+      }
+    },
+    "IngestStop": {
+      "type": "object",
+      "description": "No more chunks come for this capture session.",
+      "required": ["type", "capture_id"],
+      "properties": {
+        "type": { "const": "stop" },
+        "capture_id": { "type": "string" }
+      }
+    }
+  }
+}

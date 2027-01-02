@@ -340,11 +340,11 @@ just replay _synthetic   # play it at realtime pace, onto the bus
 | `just build-extension` | Build the Chrome extension into `apps/extension/.output` |
 | `just web-e2e` | Browser tests; run `just web-e2e-install` once first |
 | `just gen-api-client` | Regenerate the web app's API types after an API change |
-| `just gen-contracts` | Regenerate Python models from `packages/contracts` |
+| `just gen-contracts` | Regenerate Python models and TypeScript types from `packages/contracts` |
 | `just replay-build <video> <name>` | Turn a local video file into a replay set |
 | `just replay-record <stream-id> <name>` | Save a live capture session as a replay set |
 | `just eval <set>` | Replay a set through the pipeline and score it against its labels |
-| `just capture-switch <platform> on\|off\|clear` | Turn server capture for a platform on or off at runtime |
+| `just capture-switch <platform\|browser> on\|off\|clear` | Turn server capture for a platform, or all browser capture, on or off at runtime |
 | `just bus-tail <stream>` | Follow one stream's bus messages |
 
 ### Configuration

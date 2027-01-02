@@ -115,20 +115,23 @@ async def browser_token(body: TokenIn, request: Request, response: Response) -> 
     if settings.auth.jwt_secret is None:
         raise RuntimeError("AUTH__JWT_SECRET is not set")
     async with AsyncSession(request.app.state.engine) as db, db.begin():
-        user = await db.scalar(
+        result = await db.execute(
             update(Browser)
             .where(
                 Browser.key_hash == _hash(body.key.get_secret_value()),
                 Browser.revoked_at.is_(None),
             )
             .values(last_used_at=func.now())
-            .returning(Browser.user_id)
+            .returning(Browser.user_id, Browser.id)
         )
-    if user is None:
+        row = result.one_or_none()
+    if row is None:
         raise ApiError(401, "UNAUTHENTICATED", "This browser isn't connected.")
     issued = datetime.now(UTC).replace(microsecond=0)
     response.headers["Cache-Control"] = "no-store"
     return BrowserToken(
-        token=mint_token(settings.auth.jwt_secret, user, TOKEN_TTL, now=issued),
+        token=mint_token(
+            settings.auth.jwt_secret, row.user_id, TOKEN_TTL, now=issued, browser=row.id
+        ),
         expires_at=issued + TOKEN_TTL,
     )

@@ -30,7 +30,15 @@ async def test_off_on_and_clear(settings: Settings, redis: Any) -> None:
         "youtube": True,
         "twitch": True,
         "hls": True,
+        "browser": True,
     }
+
+
+async def test_browser_capture_has_its_own_switch(settings: Settings, redis: Any) -> None:
+    await set_switch(redis, "browser", "off")
+    states = await capture_switches(redis, settings.capture)
+    assert states["browser"] is False
+    assert states["youtube"] is True
 
 
 async def test_a_flushed_redis_falls_back_to_settings(settings: Settings, redis: Any) -> None:
