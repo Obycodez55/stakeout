@@ -28,3 +28,11 @@ button {
 p:empty {
   display: none;
 }
+
+label {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  min-height: 2.5rem;
+  cursor: pointer;
+}

@@ -11,8 +11,17 @@ export const test = base.extend<{ context: BrowserContext }>({
   context: async ({ baseURL }, provide) => {
     const context = await chromium.launchPersistentContext("", {
       channel: "chromium",
+      // A muted Chrome hands a tab capture silence, so it plays to no device instead.
+      ignoreDefaultArgs: ["--mute-audio"],
       baseURL,
-      args: [`--disable-extensions-except=${built}`, `--load-extension=${built}`],
+      args: [
+        `--disable-extensions-except=${built}`,
+        `--load-extension=${built}`,
+        // Chrome lets a tab be captured only after a click on the toolbar, which a test can't make.
+        `--allowlisted-extension-id=${EXTENSION_ID}`,
+        "--autoplay-policy=no-user-gesture-required",
+        "--disable-audio-output",
+      ],
     });
     await provide(context);
     await context.close();

@@ -85,6 +85,7 @@ jobs:
               - 'packages/contracts/**'
               - 'services/api/**'
               - 'services/shared/**'
+              - 'services/workers/**'
               - 'infra/**'
               - 'pnpm-lock.yaml'
               - 'uv.lock'
@@ -232,6 +233,11 @@ jobs:
       - run: corepack enable
       - run: uv sync --frozen
       - run: pnpm install --frozen-lockfile
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          ffmpeg -version
       - run: just web-e2e-install --with-deps
       - run: just infra-up
       - run: just db-upgrade

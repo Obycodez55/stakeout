@@ -2,7 +2,13 @@ import { beforeEach, expect, test, vi } from "vitest";
 import { browser } from "wxt/browser";
 import { fakeBrowser } from "wxt/testing/fake-browser";
 
-import { followStream, handleWebMessage, loadState, startConnect } from "../lib/connection";
+import {
+  browserToken,
+  followStream,
+  handleWebMessage,
+  loadState,
+  startConnect,
+} from "../lib/connection";
 
 const WEB = "http://localhost:3000";
 const API = "http://localhost:8000";
@@ -162,9 +168,11 @@ const STREAM = "https://www.twitch.tv/lofigirl";
 
 test("follows a stream as a browser that can capture it", async () => {
   await hand(await connect());
-  answer = (request) => (request.url === `${API}/v1/follows` ? json({}, 201) : connected(request));
+  const followed = { stream: { stream_id: "twitch:lofigirl/1" } };
+  answer = (request) =>
+    request.url === `${API}/v1/follows` ? json(followed, 201) : connected(request);
 
-  expect(await followStream(STREAM)).toEqual({ url: STREAM });
+  expect(await followStream(STREAM)).toEqual({ url: STREAM, streamId: "twitch:lofigirl/1" });
   expect(await requests[1]!.json()).toEqual({ url: STREAM, capture: "browser" });
   expect(requests[1]!.headers.get("Authorization")).toBe("Bearer a-token");
 });
@@ -196,6 +204,19 @@ test.each([
     url: STREAM,
     refused: "Can't reach Stakeout right now.",
   });
+});
+
+test("hands out a fresh token with the time it expires", async () => {
+  await hand(await connect());
+
+  expect(await browserToken()).toEqual({
+    token: "a-token",
+    expiresAt: Date.parse("2027-01-01T00:10:00Z"),
+  });
+});
+
+test("a browser that isn't connected has no token", async () => {
+  expect(await browserToken()).toBe("disconnected");
 });
 
 test("a disconnected browser can't follow", async () => {

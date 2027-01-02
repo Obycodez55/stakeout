@@ -10,7 +10,8 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@stakeout/api-client": "workspace:*"
+    "@stakeout/api-client": "workspace:*",
+    "@stakeout/contracts": "workspace:*"
   },
   "devDependencies": {
     "@types/chrome": "^0.3.10",

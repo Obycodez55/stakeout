@@ -16,10 +16,16 @@ export default defineConfig({
   }),
   manifest: {
     name: "Stakeout",
-    description: "Follows the YouTube and Twitch streams you open, in your Stakeout account.",
+    description:
+      "Watches a YouTube or Twitch stream you open, by its sound, for your Stakeout account.",
     // Fixes the extension's id on every machine; the web app sends its key to that id only.
     key: "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAweW8TkIu5/SZj+NOfnANwGiu6eNMFX1JWKRfVXcOBwmxyxy4JBPO2E7W5b8Yil5IHsJqhqr852d7ZFBXg0tQF/cqOluCataa9FVeMqSkNK5G2IkrThx6TLg1t1975976SCUhQTxlkqyVPZXoFzwbTEbYvlpSPlFIi+7KwR8c1PXs4znYRzx8Cod4M9L/3ka8K6EzrXjoGYJM4J52DUCpezKNxauODs5Lz6SwjsMB8Lm8waPBIEw1tw3gV6pywCEnpCWV1nBpqWSbHMSabiCR/s3ao5QMm9zAxTNerrJeci2bydk6SS+BsJSQblnwLOf/45iAcSfiXYdlherXE1dGFwIDAQAB", // gitleaks:allow (a public key)
-    permissions: ["storage"],
+    permissions: [
+      "storage", // the browser's key, quiet mode and what is being watched
+      "tabCapture", // the sound of the tab, after the user's click
+      "offscreen", // a page to hold the capture, since the background worker is stopped when idle
+      "notifications", // to say why capture stopped while the user was elsewhere
+    ],
     host_permissions: [pattern(api)],
     externally_connectable: { matches: [pattern(web)] },
   },

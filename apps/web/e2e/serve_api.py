@@ -28,12 +28,13 @@ async def compile_stub(
 
 
 # The streams the extension's local pages pretend to show, so no platform is asked about them.
-STAND_INS = {"https://www.youtube.com/watch?v=e2eLiveTest", "https://www.twitch.tv/e2e_channel"}
+# A YouTube id starting "e2e" is a test's own, so that one run can't find another's capture open.
+STAND_INS = ("https://www.youtube.com/watch?v=e2e", "https://www.twitch.tv/e2e_channel")
 
 
 async def resolve_stub(url: str) -> ResolvedStream:
     parsed = parse_url(url)
-    if parsed.url not in STAND_INS:
+    if not parsed.url.startswith(STAND_INS):
         return await resolve(url)
     return ResolvedStream(
         stream_id=parsed.stream_id or "twitch:e2e_channel/1",

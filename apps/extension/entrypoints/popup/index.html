@@ -14,7 +14,11 @@
       <section id="tab" hidden>
         <p id="stream"></p>
         <p id="message" aria-live="polite"></p>
-        <button id="watch" type="button" hidden>Watch this for me</button>
+        <button id="watch" type="button" hidden></button>
+        <div id="controls" hidden>
+          <label><input id="quiet" type="checkbox" /> Quiet mode: silence the tab for me</label>
+          <button id="stop" type="button">Stop watching</button>
+        </div>
       </section>
     </main>
     <script type="module" src="./main.ts"></script>

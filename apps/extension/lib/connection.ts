@@ -1,6 +1,8 @@
 import { createClient } from "@stakeout/api-client";
 import { browser } from "wxt/browser";
 
+import type { Token } from "./link";
+
 export type ConnectionState =
   | { status: "disconnected" }
   | { status: "connected"; email: string | null }
@@ -51,7 +53,13 @@ async function accept(message: unknown, origin: string | undefined): Promise<boo
 type Session =
   | { status: "disconnected" }
   | { status: "unreachable"; email: string | null }
-  | { status: "signed_in"; email: string | null; api: ReturnType<typeof createClient> };
+  | {
+      status: "signed_in";
+      email: string | null;
+      token: string;
+      expiresAt: string;
+      api: ReturnType<typeof createClient>;
+    };
 
 /** Swaps the key for a token each time, so a disconnect in Settings shows at once. */
 async function signIn(): Promise<Session> {
@@ -68,7 +76,7 @@ async function signIn(): Promise<Session> {
     }
     if (!swap.data) return unreachable;
     token = swap.data.token;
-    return { status: "signed_in", email, api };
+    return { status: "signed_in", email, token, expiresAt: swap.data.expires_at, api };
   } catch {
     return unreachable;
   }
@@ -91,6 +99,7 @@ export async function loadState(): Promise<ConnectionState> {
 /** The outcome of following the stream at `url`; `refused` says why it didn't. */
 export interface FollowResult {
   url: string;
+  streamId?: string;
   refused?: string;
 }
 
@@ -102,15 +111,22 @@ export async function followStream(url: string): Promise<FollowResult> {
     return { url, refused: "This browser isn't connected to Stakeout." };
   if (session.status === "unreachable") return { url, refused: UNREACHABLE };
   try {
-    const { response, error } = await session.api.POST("/v1/follows", {
+    const { data, error } = await session.api.POST("/v1/follows", {
       body: { url, capture: "browser" },
     });
-    if (response.ok) return { url };
+    if (data) return { url, streamId: data.stream.stream_id };
     const reason = (error as { error?: { message?: string } } | undefined)?.error?.message;
     return { url, refused: reason ?? UNREACHABLE };
   } catch {
     return { url, refused: UNREACHABLE };
   }
+}
+
+/** A fresh API token, for the connection that sends a tab's sound. */
+export async function browserToken(): Promise<Token> {
+  const session = await signIn();
+  if (session.status !== "signed_in") return session.status;
+  return { token: session.token, expiresAt: Date.parse(session.expiresAt) };
 }
 
 async function forget(key: string): Promise<void> {

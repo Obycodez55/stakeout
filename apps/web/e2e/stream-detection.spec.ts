@@ -3,8 +3,11 @@ import { expect, type BrowserContext, type Page } from "@playwright/test";
 import { popup, pressConnect, test } from "./extension-browser";
 import { freshEmail, signIn } from "./sign-in";
 
-const YOUTUBE = "https://www.youtube.com/watch?v=e2eLiveTest";
-const TWITCH = "https://www.twitch.tv/e2e_channel";
+// A browser that closes leaves its capture session open, so each run watches streams of its own.
+const RUN = crypto.randomUUID().slice(0, 8);
+const YOUTUBE = `https://www.youtube.com/watch?v=e2e${RUN}`;
+const TWITCH = `https://www.twitch.tv/e2e_channel_${RUN}`;
+const WATCHING = "Your browser is watching for everyone following this stream.";
 
 // A moving picture drawn in the page, so the player's time advances with no media file.
 const PLAY = `
@@ -92,7 +95,7 @@ test("shows a YouTube stream, says what's wrong with it, and follows it", async 
 
   await player(stream, 'document.querySelector("#movie_player").classList.remove("ad-showing")');
   await watch.click();
-  await expect(message).toHaveText("You're following this stream.");
+  await expect(message).toHaveText(WATCHING, { timeout: 20_000 });
   await expect(watch).toBeHidden();
 });
 
@@ -105,15 +108,25 @@ test("follows the tab through a change of page without a reload", async ({ conte
 
   await expect(title).toHaveText("LocalChannel: a local live stream · Twitch");
   await watch.click();
-  await expect(message).toHaveText("You're following this stream.");
+  await expect(message).toHaveText(WATCHING, { timeout: 20_000 });
 
   await stream.evaluate(() => {
-    history.pushState({}, "", "/another_one");
+    history.pushState({}, "", `${location.pathname}_two`);
     document.querySelector("h1")!.textContent = "AnotherOne";
   });
+  // It goes on naming what it captures, and offers the tab's new stream instead.
+  await expect(title).toHaveText("LocalChannel: a local live stream · Twitch");
+  await expect(message).toHaveText(
+    "The tab isn't showing this stream. Go back to it. Nothing is being sent.",
+  );
+
+  await toolbar.getByRole("button", { name: "Switch to this tab's stream" }).click();
   await expect(title).toHaveText("AnotherOne: a local live stream · Twitch");
-  await expect(message).toHaveText("");
+  await expect(message).toHaveText(WATCHING, { timeout: 20_000 });
+
+  await toolbar.getByRole("button", { name: "Stop watching" }).click();
   await expect(watch).toBeVisible();
+  await expect(message).toHaveText("");
 
   await stream.evaluate(() => history.pushState({}, "", "/directory"));
   await expect(message).toHaveText("Open a live stream on YouTube or Twitch.");
