@@ -17,6 +17,8 @@ from stakeout_contracts import CaptureRequested
 from stakeout_shared.bus import CAPTURE_REQUESTED, publish
 from stakeout_shared.capture_switch import capture_enabled
 from stakeout_shared.db import (
+    STREAM_CAPTURE_DISABLED,
+    STREAM_ERROR,
     STREAM_LIVE,
     CaptureSession,
     Follow,
@@ -25,6 +27,7 @@ from stakeout_shared.db import (
     uuid7,
 )
 from stakeout_shared.platforms import (
+    ParsedUrl,
     ResolvedStream,
     StreamNotLiveError,
     UnsupportedUrlError,
@@ -37,6 +40,11 @@ CaptureState = Literal["capturing", "stalled", "none"]
 
 STALLED_AFTER = timedelta(seconds=30)
 RESOLVE_TIMEOUT_SECONDS = 30.0
+# A broadcast that hasn't ended can still be followed after the server stops capturing it.
+JOINABLE = (STREAM_LIVE, STREAM_CAPTURE_DISABLED, STREAM_ERROR)
+# A stream keeps its status after its broadcast is over unless capture saw the end, so only
+# recent capture shows that a channel is still on the broadcast in the database.
+KNOWN_LIVE_WITHIN = timedelta(minutes=5)
 MAX_PREVIEWS_PER_MINUTE = 30
 
 router = APIRouter(prefix="/v1/streams")
@@ -143,14 +151,57 @@ async def _resolve(request: Request, url: str) -> ResolvedStream:
         ) from exc
 
 
-async def register(request: Request, url: str) -> tuple[StreamOut, bool]:
+async def _joinable(db: AsyncSession, parsed: ParsedUrl) -> Stream | None:
+    if parsed.stream_id is not None:
+        same = Stream.stream_id == parsed.stream_id
+    elif parsed.platform == "twitch":
+        # The address has no broadcast id, so the channel's newest broadcast stands for it.
+        same = Stream.url == parsed.url
+    else:
+        return None
+    stream = await db.scalar(select(Stream).where(same).order_by(Stream.id.desc()).limit(1))
+    return stream if stream is not None and stream.status in JOINABLE else None
+
+
+async def _captured_recently(db: AsyncSession, stream: Stream) -> bool:
+    seen = await db.scalar(
+        select(
+            func.max(
+                func.coalesce(
+                    CaptureSession.ended_at,
+                    CaptureSession.last_heartbeat_at,
+                    CaptureSession.started_at,
+                )
+            )
+        ).where(CaptureSession.stream_id == stream.id)
+    )
+    return seen is not None and datetime.now(UTC) - seen <= KNOWN_LIVE_WITHIN
+
+
+async def _join_unchecked(request: Request, parsed: ParsedUrl) -> StreamOut:
+    # A YouTube id names one broadcast, so a known one is right however long ago it was captured.
+    if parsed.platform == "youtube":
+        async with AsyncSession(request.app.state.engine) as db:
+            if stream := await _joinable(db, parsed):
+                return await stream_out(db, stream)
+    raise ApiError(503, "STREAM_UNCHECKABLE", "Stakeout can't check this stream right now.")
+
+
+async def register(request: Request, url: str, *, browser: bool = False) -> tuple[StreamOut, bool]:
     settings: Settings = request.app.state.settings
     redis = request.app.state.redis
     try:
-        platform = parse_url(url).platform
+        parsed = parse_url(url)
     except UnsupportedUrlError as exc:
         raise _unsupported(url) from exc
-    if not await capture_enabled(redis, settings.capture, platform):
+    platform = parsed.platform
+    if browser:
+        # The platform may be blocking the server, which is when a browser is needed.
+        async with AsyncSession(request.app.state.engine) as db:
+            stream = await _joinable(db, parsed)
+            if stream and await _captured_recently(db, stream):
+                return await stream_out(db, stream), False
+    elif not await capture_enabled(redis, settings.capture, platform):
         raise ApiError(
             503,
             "CAPTURE_DISABLED",
@@ -163,7 +214,14 @@ async def register(request: Request, url: str) -> tuple[StreamOut, bool]:
         raise _unsupported(url) from exc
     except StreamNotLiveError as exc:
         log.info("streams.not_live", url=url, reason=str(exc))
+        # yt-dlp fails the same way when blocked, and the viewer can see that it's live.
+        if browser:
+            return await _join_unchecked(request, parsed), False
         raise _not_live({}) from exc
+    except ApiError as exc:
+        if browser and exc.code == "PLATFORM_TIMEOUT":
+            return await _join_unchecked(request, parsed), False
+        raise
     if not resolved.live:
         raise _not_live({"stream_id": resolved.stream_id})
 

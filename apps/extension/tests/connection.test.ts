@@ -2,7 +2,7 @@ import { beforeEach, expect, test, vi } from "vitest";
 import { browser } from "wxt/browser";
 import { fakeBrowser } from "wxt/testing/fake-browser";
 
-import { handleWebMessage, loadState, startConnect } from "../lib/connection";
+import { followStream, handleWebMessage, loadState, startConnect } from "../lib/connection";
 
 const WEB = "http://localhost:3000";
 const API = "http://localhost:8000";
@@ -156,4 +156,52 @@ test("a refusal of an old key doesn't drop a new one", async () => {
   await loadState();
 
   expect(await requests[0]!.json()).toEqual({ key: "new" });
+});
+
+const STREAM = "https://www.twitch.tv/lofigirl";
+
+test("follows a stream as a browser that can capture it", async () => {
+  await hand(await connect());
+  answer = (request) => (request.url === `${API}/v1/follows` ? json({}, 201) : connected(request));
+
+  expect(await followStream(STREAM)).toEqual({ url: STREAM });
+  expect(await requests[1]!.json()).toEqual({ url: STREAM, capture: "browser" });
+  expect(requests[1]!.headers.get("Authorization")).toBe("Bearer a-token");
+});
+
+test("a refused follow gives the API's reason", async () => {
+  await hand(await connect());
+  const message = "Stakeout can't check this stream right now.";
+  answer = (request) =>
+    request.url === `${API}/v1/follows`
+      ? json({ error: { code: "STREAM_UNCHECKABLE", message } }, 503)
+      : connected(request);
+
+  expect(await followStream(STREAM)).toEqual({ url: STREAM, refused: message });
+});
+
+test.each([
+  [
+    "the network is down",
+    () => {
+      throw new TypeError("Failed to fetch");
+    },
+  ],
+  ["the API answers with nothing readable", () => new Response("", { status: 502 })],
+])("when %s a follow says so", async (_, failure) => {
+  await hand(await connect());
+  answer = failure;
+
+  expect(await followStream(STREAM)).toEqual({
+    url: STREAM,
+    refused: "Can't reach Stakeout right now.",
+  });
+});
+
+test("a disconnected browser can't follow", async () => {
+  expect(await followStream(STREAM)).toEqual({
+    url: STREAM,
+    refused: "This browser isn't connected to Stakeout.",
+  });
+  expect(requests).toEqual([]);
 });

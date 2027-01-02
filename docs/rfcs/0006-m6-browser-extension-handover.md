@@ -76,7 +76,7 @@ A content script reads the player every second. Sound is usable only when the pl
 | Check | YouTube | Twitch |
 |---|---|---|
 | Playing | `video.paused` is false and its time advances | same |
-| At the live edge | within 60 s of the end of the seekable range | the page is the channel, not a recording |
+| At the live edge | within 60 s of live by the player's own progress figures (the video element's seekable range runs about an hour past live) | the page is the channel, not a recording |
 | Audible | not muted, volume above 0 | same |
 | Not in an ad | no ad marker on the player | no ad label on the page |
 
@@ -164,7 +164,8 @@ An unchecked browser places its sound by the clock, as the server does today, an
 
 Following a stream makes the server look it up on the platform, which fails if the platform has blocked the server. So with `capture: "browser"`:
 
-- **A stream Stakeout already knows and has as live** is joined without a lookup. This is the handover case.
+- **A stream Stakeout already knows and captured in the last 5 minutes** is joined without a lookup, even if server capture was switched off or gave up. This is the handover case. One marked as ended is never joined this way.
+- **An older YouTube stream that isn't marked as ended** is joined if the lookup fails, because a YouTube id names one broadcast. A Twitch channel's address doesn't, so Twitch keeps the 5-minute limit.
 - **A new stream** still needs the lookup, because a Twitch stream's id includes a broadcast id that the page address doesn't have. If the lookup fails, the popup says "Stakeout can't check this stream right now".
 - **A failed check is never read as "the broadcast is over".** While a browser is sending live sound, the stream stays live.
 
@@ -251,7 +252,7 @@ Someone could play the real stream while on standby and send fake sound after ta
 ## Open questions
 
 - Is 12 hours a day the right limit for a person's browser as the only source? It's a starting value.
-- Can the extension read Twitch's broadcast id from the page? If so, new Twitch streams could be added even when the server is blocked. The detection slice finds out.
+- Can the extension read Twitch's broadcast id from the page? No: it appears only in network responses, not in the page, so a new Twitch stream still needs the lookup.
 - Should the extension press play when a player stops by itself? Not for now: tell the user, and count how often it happens during the hour-long tests.
 - Does Opus at 24 kbit/s transcribe as well as the server's audio? It's measured in the ingest slice, and the bitrate goes up if not.
 - YouTube's player reports when the current picture reached YouTube (`ingestionTime`). That would place an unchecked browser more precisely, but it's undocumented. Worth using later if clock errors show.
